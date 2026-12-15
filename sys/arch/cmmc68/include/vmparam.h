@@ -17,35 +17,39 @@
 #ifndef _CMMC68_VMPARAM_H_
 #define _CMMC68_VMPARAM_H_
 
+#include <machine/cmmc68_mem.h>
+
 /*
- * CMMC68 Virtual Address Space Layout (MC68010, 24-bit, custom MMU)
- * 12:3:1 split — User : Kernel : I/O
+ * CMMC68 virtual address space (MC68010, 24-bit, custom MMU with 128
+ * hardware contexts).  All boundaries come from <machine/cmmc68_mem.h>.
  *
- * VA 0x000000-0xBFFFFF  User space (12MB, per-process dynamic mapping)
- * VA 0xC00000-0xEFFFFF  Kernel (3MB text/data/bss + free KVA)
- * VA 0xF00000-0xFFFFFF  I/O hardware (1MB, identity mapped, supervisor-only)
- *
- * Ramdisk is mapped by bootloader at VA 0x800000 (supervisor-only,
- * no PTE_U) and accessed by md(4) through that pointer.
+ * VA 0x000000-0x6FFFFF  User space (7 MB, per MMU context)
+ * VA 0x700000-0xBFFFFF  FS window: root image in MRAM, supervisor
+ *                       read-only, used by md(4).  Temporary until real
+ *                       storage exists; userland built for this layout
+ *                       stays below it and keeps working afterwards.
+ * VA 0xC00000-0xEFFFFF  Kernel (text/rodata in MRAM, data/bss in SRAM,
+ *                       then free KVA)
+ * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped,
+ *                       supervisor-only)
  */
 
 /*
  * User and kernel address space boundaries
  */
 #define	VM_MIN_USER_ADDRESS	((vaddr_t)0x00000000)
-#define	VM_MAX_USER_ADDRESS	((vaddr_t)0x00C00000)
-#define	VM_MAXUSER_ADDRESS	((vaddr_t)0x00C00000)
+#define	VM_MAX_USER_ADDRESS	((vaddr_t)CMMC68_USER_END)
+#define	VM_MAXUSER_ADDRESS	((vaddr_t)CMMC68_USER_END)
 #define	VM_MIN_ADDRESS		((vaddr_t)0x00000000)
-
-#define	VM_MIN_KERNEL_ADDRESS	((vaddr_t)0x00C00000)
-#define	VM_MAX_KERNEL_ADDRESS	((vaddr_t)0x00F00000)
+#define	VM_MIN_KERNEL_ADDRESS	((vaddr_t)CMMC68_KERNBASE)
+#define	VM_MAX_KERNEL_ADDRESS	((vaddr_t)CMMC68_KVA_END)
 
 /*
  * MMU and device address space (identity mapped, supervisor-only)
  */
-#define	MMU_CTRL_PHYS		((paddr_t)0x00FD0000)
+#define	MMU_CTRL_PHYS		((paddr_t)(CMMC68_MMU_CTRL & ~1))
 #define	MMU_CTRL_REGION_SIZE	0x2000		/* 8 KB */
-#define	MMU_PAGETABLE_PHYS	((paddr_t)0x00FD2000)
+#define	MMU_PAGETABLE_PHYS	((paddr_t)CMMC68_MMU_PTW)
 #define	MMU_PAGETABLE_REGION_SIZE	0x2000	/* 8 KB */
 #define	MMU_CTRL_VIRT		((vaddr_t)0x00FD0000)
 #define	MMU_PAGETABLE_VIRT	((vaddr_t)0x00FD2000)
@@ -57,7 +61,7 @@
 
 /*
  * User address space layout
- * USRSTACK at top of user VA (0xC00000), stack grows down.
+ * USRSTACK at top of user VA (CMMC68_USER_END), stack grows down.
  * Programs link at VA 0x1000 (page 1); page 0 is null guard.
  * Low placement enables m68k short addressing modes.
  *
@@ -69,8 +73,8 @@
  * growth).  USRSTACK - MAXSSIZ must stay above the highest
  * plausible program end.
  */
-#define	USRSTACK		0x00C00000	/* Top of user stack */
-#define	MAXSSIZ			(2*1024*1024)	/* 2 MB — noaccess base at 0xA00000 */
+#define	USRSTACK		CMMC68_USER_END	/* Top of user stack */
+#define	MAXSSIZ			(1*1024*1024)	/* 1 MB — noaccess base at 0x600000 */
 #define	DFLSSIZ			(512*1024)	/* 512 KB initial accessible stack */
 #define	MAXDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
 #define	DFLDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
@@ -80,13 +84,15 @@
  *
  * The default VM_DEFAULT_ADDRESS_BOTTOMUP computes:
  *   round_page(data_addr + maxdmap)
- * On a 24-bit address space (12 MB user VA), maxdmap = MAXDSIZ can push
+ * On a 24-bit address space (7 MB user VA), maxdmap = MAXDSIZ pushes
  * the hint past VM_MAXUSER_ADDRESS, causing mmap(0,...) to fail with
- * ENOMEM.  Override to hint right after the data segment and let the
- * uvm allocator find free space.
+ * ENOMEM.  Use a fixed gap above the data segment instead.  The hint is
+ * not only advisory: exec maps the ELF interpreter (ld.elf_so) at
+ * exactly this address, so it must clear the program's data+bss
+ * (hinting at the data segment itself made every dynamic exec fail).
  */
 #define	VM_DEFAULT_ADDRESS_BOTTOMUP(da, sz) \
-	round_page((vaddr_t)(da))
+	round_page((vaddr_t)(da) + CMMC68_MMAP_GAP)
 
 /*
  * Kernel map sizing
@@ -116,16 +122,6 @@
  * Kernel map
  */
 #define	VM_MAP_SIZE(vmsize)	round_page((vmsize) / 4)
-
-/*
- * Kernel PA offset: the physical address that VA KERNBASE maps to.
- *   PA = (VA - KERNBASE) + kernel_pa_offset
- *   VA = (PA - kernel_pa_offset) + KERNBASE
- * Auto-detected from MMU hardware during bootstrap.
- */
-#ifdef _KERNEL
-extern paddr_t kernel_pa_offset;
-#endif
 
 /*
  * Page size range for userspace (jemalloc).

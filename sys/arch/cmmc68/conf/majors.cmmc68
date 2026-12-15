@@ -10,7 +10,6 @@ device-major	swap		char 3   block 3	vmswap
 device-major	pts		char 4			pty
 device-major	ptc		char 5			pty
 device-major	log		char 6
-device-major	mfpcon		char 7
 
 # Block devices
 device-major	rd		char 8   block 0	rd

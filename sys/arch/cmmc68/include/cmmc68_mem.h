@@ -1,0 +1,161 @@
+/*	$NetBSD$	*/
+
+/*
+ * CMMC68 machine constants — the single source of truth.
+ *
+ * This header is shared by:
+ *   - the kernel (C and locore/ctx_subr assembly, via <machine/cmmc68_mem.h>)
+ *   - the bootloader (stand/boot/boot.S, via a relative #include)
+ *   - the MRAM image builder (stand/mkmram.sh parses the MRAM_* and
+ *     BH_* lines below with a simple "#define NAME value" scanner, so keep
+ *     those as plain hexadecimal literals on one line each)
+ *
+ * Only plain #defines with integer literals or simple arithmetic belong
+ * here: no casts, no C types, nothing the assembler cannot digest.
+ */
+
+#ifndef _CMMC68_MEM_H_
+#define _CMMC68_MEM_H_
+
+/* ------------------------------------------------------------------ */
+/* Hardware page size (MMU) */
+#define	CMMC68_PGSHIFT		12
+#define	CMMC68_NBPG		0x1000
+
+/* ------------------------------------------------------------------ */
+/*
+ * Physical memory.
+ *
+ * MRAM is nonvolatile and zero-wait-state.  SRAM is volatile and also
+ * zero-wait-state.  Read-only, persistent things (kernel text/rodata,
+ * root filesystem images) execute/are read in place from MRAM.  All
+ * writable kernel state lives in SRAM.  Unused MRAM past the image
+ * slots is handed to UVM as ordinary page memory.
+ */
+#define	CMMC68_MRAM_PA		0x000000
+#define	CMMC68_MRAM_SIZE	0x800000	/* 8 MB */
+#define	CMMC68_SRAM_PA		0x800000
+#define	CMMC68_SRAM_SIZE	0x400000	/* 4 MB */
+#define	CMMC68_RAM_END		0xC00000	/* end of all RAM (exclusive) */
+#define	CMMC68_NRAMPAGES	0xC00		/* CMMC68_RAM_END >> 12 */
+
+/* Monitor ROM/SRAM (identity mapped, owned by the ROM monitor) */
+#define	CMMC68_MON_ROM_PA	0xFE0000
+#define	CMMC68_MON_ENTRY	0xFE0200	/* monitor cold start */
+#define	CMMC68_MON_SRAM_PA	0xFF0000
+
+/* ------------------------------------------------------------------ */
+/* I/O (identity mapped VA == PA, supervisor only, in every context) */
+#define	CMMC68_IO_VA		0xF00000
+#define	CMMC68_IO_VPN		0xF00
+#define	CMMC68_MMU_CTRL		0xFD0001	/* write-only: ENABLE|CTX */
+#define	CMMC68_MMU_ENABLE	0x80
+#define	CMMC68_MMU_CTX_MASK	0x7F
+#define	CMMC68_MMU_PTW		0xFD2000	/* PTE window (current ctx) */
+#define	CMMC68_NCONTEXTS	128
+#define	CMMC68_DUART_PA		0xFD9000
+#define	CMMC68_PIT_PA		0xFDC000
+
+/* ------------------------------------------------------------------ */
+/*
+ * Console: DUART channel A, 3.6864 MHz crystal.
+ * 38400 baud = ACR[7]=0 (BRG set 1), CSR code 0xCC
+ * (same table as examples/common/cmmc68.h in the hardware repo).
+ */
+#define	CMMC68_CONS_BAUD	38400
+#define	CMMC68_DUART_ACR	0x00
+#define	CMMC68_DUART_CSR	0xCC
+
+/* ------------------------------------------------------------------ */
+/*
+ * MRAM image layout.  Offsets are relative to the image base, which is
+ * normally PA 0 (the bootloader computes it from its own PC, so the
+ * image is position independent).  Every slot is fixed so each one can
+ * be re-downloaded on its own with the monitor without touching the
+ * others.  Slots must be page aligned.
+ */
+#define	MRAM_BOOT_OFF		0x000000	/* 4 KB header + bootloader */
+#define	MRAM_BOOT_SIZE		0x001000
+#define	MRAM_KERN_OFF		0x001000	/* netbsd.bin (text/rodata XIP + .data image) */
+#define	MRAM_KERN_SIZE		0x13F000
+#define	MRAM_INITRD_OFF		0x140000	/* initrd.fs (static rescue root) */
+#define	MRAM_INITRD_SIZE	0x140000
+#define	MRAM_ROOTFS_OFF		0x280000	/* rootfs.fs (normal root) */
+#define	MRAM_ROOTFS_SIZE	0x500000
+#define	MRAM_FREE_OFF		0x780000	/* residual MRAM, to end of MRAM */
+
+/* Give residual MRAM (MRAM_FREE_OFF .. end of MRAM) to UVM as page memory */
+#define	CMMC68_MRAM_FREE_TO_UVM	1
+
+/* ------------------------------------------------------------------ */
+/*
+ * Virtual address space (12:3:1 user:kernel:I/O at the hardware level).
+ *
+ *   0x000000 - 0x6FFFFF  user (per-context)
+ *   0x700000 - 0xBFFFFF  FS window: root filesystem image in MRAM,
+ *                        supervisor-only, read-only, identical in every
+ *                        context.  Temporary until real storage exists;
+ *                        user space never maps here.
+ *   0xC00000 - 0xEFFFFF  kernel
+ *   0xF00000 - 0xFFFFFF  I/O, identity mapped
+ */
+#define	CMMC68_KERNBASE		0xC00000
+#define	CMMC68_KERN_VPN		0xC00
+#define	CMMC68_KVA_END		0xF00000
+#define	CMMC68_FSWIN_VA		0x700000
+#define	CMMC68_FSWIN_SIZE	0x500000
+#define	CMMC68_USER_END		0x700000	/* == CMMC68_FSWIN_VA */
+
+/*
+ * Kernel physical placement: text+rodata stay in the MRAM kernel slot
+ * (read-only mappings); .data/.bss and the boot-time allocations that
+ * follow _end (lwp0 u-area, message buffer) live in SRAM starting at
+ * CMMC68_KDATA_PA.  CMMC68_KSTATIC_EXTRA is how much the bootloader maps
+ * past _end for those allocations; pmap_bootstrap panics if it is short.
+ */
+#define	CMMC68_KDATA_PA		0x800000	/* == CMMC68_SRAM_PA */
+#define	CMMC68_KSTATIC_EXTRA	0x4000		/* USPACE (8K) + MSGBUFSIZE (<=8K) */
+
+/* User stack guard gap below the stack reservation (kernel default 1 MB) */
+#define	CMMC68_USER_STACK_GUARD	0x10000		/* 64 KB */
+
+/*
+ * Room left for a program's data+bss+brk heap before the first
+ * mmap(2)/ld.elf_so placement (VM_DEFAULT_ADDRESS_BOTTOMUP).  The ELF
+ * interpreter is mapped at exactly this offset from the data segment,
+ * so it must exceed the largest data+bss of any dynamic program.
+ * libc's malloc uses mmap, so brk growth beyond this is rarely needed.
+ */
+#define	CMMC68_MMAP_GAP		0x100000	/* 1 MB */
+
+/* ------------------------------------------------------------------ */
+/*
+ * Bootloader -> kernel handoff, in registers at the jump to KERNBASE:
+ *   %d1  MRAM image base PA
+ *   %d2  boot flags (CMMC68_BOOT_*)
+ *   %d3  root image size in bytes (0 = none)
+ *   %d4  root image VA (CMMC68_FSWIN_VA, 0 = none)
+ *   %d5  root image PA
+ */
+#define	CMMC68_BOOT_ROOT_INITRD	0x01		/* root is the initrd slot */
+#define	CMMC68_BOOT_SINGLE	0x02		/* boot single user */
+
+/* ------------------------------------------------------------------ */
+/*
+ * Boot header (docs/bootloader_image_format.md in the hardware repo).
+ * Offsets 0x134-0x13F are the standard NetBSD fields; 0x140-0x15F is
+ * the NetBSD MRAM descriptor, filled in by stand/mkmram.sh.
+ */
+#define	BH_KERN_SIZE		0x134	/* bytes of netbsd.bin in the kernel slot */
+#define	BH_RAMDISK_SIZE		0x138	/* bytes of initrd.fs (legacy field) */
+#define	BH_BAUD			0x13C	/* console baud rate */
+#define	BH_MRAM_MAGIC		0x140	/* CMMC68_MRAM_MAGIC when the descriptor is valid */
+#define	BH_DATA_OFF		0x144	/* __data_start - KERNBASE (page aligned) */
+#define	BH_KERN_MEMSZ		0x148	/* _end - KERNBASE (includes .bss) */
+#define	BH_INITRD_SIZE		0x14C	/* bytes of initrd.fs (0 = slot empty) */
+#define	BH_ROOTFS_SIZE		0x150	/* bytes of rootfs.fs (0 = slot empty) */
+#define	BH_FLAGS		0x154	/* default CMMC68_BOOT_* flags */
+#define	BH_KERN_SUM		0x158	/* 32-bit sum of netbsd.bin longwords (0 = skip) */
+#define	CMMC68_MRAM_MAGIC	0x4E424D52	/* "NBMR" */
+
+#endif /* _CMMC68_MEM_H_ */

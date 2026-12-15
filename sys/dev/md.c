@@ -60,6 +60,7 @@ __KERNEL_RCSID(0, "$NetBSD: md.c,v 1.87 2023/01/13 15:46:40 hannken Exp $");
 #include <sys/proc.h>
 #include <sys/conf.h>
 #include <sys/disklabel.h>
+#include <sys/fcntl.h>
 
 #include <uvm/uvm_extern.h>
 
@@ -311,6 +312,19 @@ mdopen(dev_t dev, int flag, int fmt, struct lwp *l)
 		return ENXIO;
 	}
 
+#ifdef MEMORY_DISK_RDONLY
+	/*
+	 * Fixed (boot-loaded) images are read-only: the image may sit in
+	 * memory the kernel must not modify (e.g. a write-protected
+	 * mapping of nonvolatile RAM).  Refuse write opens up front so a
+	 * read-write mount fails with EROFS instead of faulting.
+	 */
+	if (sc->sc_type == MD_KMEM_FIXED && (flag & FWRITE) != 0) {
+		mutex_exit(&md_device_lock);
+		return EROFS;
+	}
+#endif
+
 ok:
 	/* XXX duplicates code in dk_open().  Call dk_open(), instead? */
 	mutex_enter(&dk->dk_openlock);
@@ -448,6 +462,12 @@ mdstrategy(struct buf *bp)
 		if (xfer > (sc->sc_size - off))
 			xfer = (sc->sc_size - off);
 		addr = (char *)sc->sc_addr + off;
+#ifdef MEMORY_DISK_RDONLY
+		if (!is_read && sc->sc_type == MD_KMEM_FIXED) {
+			bp->b_error = EROFS;
+			break;
+		}
+#endif
 		disk_busy(&sc->sc_dkdev);
 		if (is_read) {
 			memcpy(bp->b_data, addr, xfer);

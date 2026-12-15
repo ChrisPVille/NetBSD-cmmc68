@@ -124,7 +124,7 @@
  * Adjust MFP_XTAL_HZ to match the crystal on your board.
  * Timer C/D must NOT be used — they provide UART baud rate.
  */
-#define	MFP_XTAL_HZ		2457600	/* 2.4576 MHz (common for MC68901) */
+#define	MFP_XTAL_HZ		3686400	/* 3.6864 MHz crystal */
 #define	MFP_TIMER_HZ		100	/* desired interrupt frequency */
 #define	MFP_TIMER_PRESCALER	200	/* /200 divisor */
 #define	MFP_TIMER_COUNT		(MFP_XTAL_HZ / (MFP_TIMER_PRESCALER * MFP_TIMER_HZ))

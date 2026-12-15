@@ -115,59 +115,21 @@ duart_chbase(int channel)
 #define CH_THR	0x07	/* TX Holding Register (write) */
 
 /*
- * Early hardware initialization (called before autoconfig).
- * Installs the interrupt vector and does basic chip reset.
+ * Program the chip and initialise the softc: reset both channels, 8N1 at
+ * DUART_CONS_BAUD (see duartreg.h), install the interrupt vector, enable
+ * channel A RX+TX (A is also the polled kernel console: duart_cnputc
+ * spins on TxRDY and a TX reset clears TxRDY until TX is re-enabled) and
+ * channel B RX (its TX is enabled on open), all interrupts masked.
  */
-void
-duart_hw_init(void)
-{
-	volatile uint8_t *du = DUART_REGS;
-	volatile uint8_t *ch;
-	extern char intrhand_autovec[];
-	int i;
-
-	/* Reset both channels */
-	for (i = 0; i < 2; i++) {
-		ch = duart_chbase(i);
-		ch[CH_CR] = CR_RST_MR;
-		ch[CH_CR] = CR_RST_RX;
-		ch[CH_CR] = CR_RST_TX;
-		ch[CH_CR] = CR_RST_ERR;
-	}
-
-	/* Disable all interrupts */
-	du[DU_IMR] = 0;
-
-	/* Set Interrupt Vector Register */
-	du[DU_IVR] = DUART_VEC;
-
-	/* Install interrupt handler at vector 0x51 */
-	vec_set_entry(DUART_VEC, intrhand_autovec);
-
-	printf("duart0: MC68681 DUART, 2 channels\n");
-}
-
-/* ------------------------------------------------------------------ */
-
-static int
-duart_match(device_t parent, cfdata_t cf, void *aux)
-{
-	return (duart_sc == NULL);
-}
-
 static void
-duart_attach(device_t self, device_t parent, void *aux)
+duart_setup(struct duart_softc *sc)
 {
-	struct duart_softc *sc = device_private(self);
 	volatile uint8_t *du = DUART_REGS;
 	volatile uint8_t *ch;
 	extern char intrhand_autovec[];
 	int i;
 
-	sc->sc_dev = self;
-	duart_sc = sc;
-
-	/* Reset both channels */
+	du[DU_IMR] = 0;
 	for (i = 0; i < 2; i++) {
 		struct duart_chan *dc = &sc->sc_chan[i];
 		dc->channel = i;
@@ -181,38 +143,72 @@ duart_attach(device_t self, device_t parent, void *aux)
 		ch[CH_CR] = CR_RST_TX;		/* Reset transmitter */
 		ch[CH_CR] = CR_RST_ERR;	/* Reset error status */
 
-		/* Configure 19200 8N1 */
+		/* Configure 8N1 */
 		ch[CH_CR] = CR_RST_MR;		/* Point to MR1 */
 		ch[CH_MR] = MR1_CS8 | MR1_PNONE; /* MR1: 8-bit, no parity */
 		ch[CH_MR] = MR2_STOP1;		/* MR2: 1 stop bit */
 	}
 
-	/* ACR: baud rate set 2 */
-	du[DU_ACR] = ACR_SET2;
+	/* Baud rate selection (see duartreg.h for table) */
+	du[DU_ACR] = DUART_BAUD_ACR;
+	du[DU_CSRA] = DUART_BAUD_CSR;
+	du[DU_CSRB] = DUART_BAUD_CSR;
 
-	/* Set baud rate 19200 for both channels */
-	du[DU_CSRA] = CSR_19200;
-	du[DU_CSRB] = CSR_19200;
-
-	/* Set Interrupt Vector Register */
+	/* Interrupt vector */
 	du[DU_IVR] = DUART_VEC;
-
-	/* Install interrupt handler at vector 0x51 */
 	vec_set_entry(DUART_VEC, intrhand_autovec);
 
-	/* Enable RX on both channels, TX will be enabled on open */
-	ch = duart_chbase(0);
-	ch[CH_CR] = CR_ENA_RX;
-	ch = duart_chbase(1);
-	ch[CH_CR] = CR_ENA_RX;
+	duart_chbase(0)[CH_CR] = CR_ENA_RX | CR_ENA_TX;
+	duart_chbase(1)[CH_CR] = CR_ENA_RX;
 
-	/* Start with no interrupts enabled */
 	sc->sc_imr = 0;
 	du[DU_IMR] = 0;
 
 	/* Set up softint for RX processing */
 	sc->sc_si = softint_establish(SOFTINT_SERIAL, duart_soft, sc);
 
+	duart_sc = sc;
+}
+
+/*
+ * Hardware initialization called directly from mainbus_attach.
+ *
+ * mainbus does not use config_found() (see the config_search known issue
+ * in the README), so duart_attach() never runs.  Set the device up here
+ * with a static softc so the tty devices (/dev/console via cn_dev,
+ * /dev/tty00, /dev/tty01) work.
+ */
+void
+duart_hw_init(void)
+{
+	static struct duart_softc duart_softc_store;
+
+	if (duart_sc != NULL)
+		return;
+	duart_setup(&duart_softc_store);
+	printf("duart0: MC68681 DUART, 2 channels\n");
+}
+
+/* ------------------------------------------------------------------ */
+
+static int
+duart_match(device_t parent, cfdata_t cf, void *aux)
+{
+	return (duart_sc == NULL || duart_sc->sc_dev == NULL);
+}
+
+static void
+duart_attach(device_t self, device_t parent, void *aux)
+{
+	struct duart_softc *sc = device_private(self);
+
+	if (duart_sc != NULL) {
+		/* Already set up by duart_hw_init(); just record the device. */
+		duart_sc->sc_dev = self;
+	} else {
+		sc->sc_dev = self;
+		duart_setup(sc);
+	}
 	aprint_normal(": MC68681 DUART, 2 channels\n");
 }
 
@@ -265,7 +261,7 @@ duartopen(dev_t dev, int flags, int mode, struct lwp *l)
 		tp->t_oflag = TTYDEF_OFLAG;
 		tp->t_cflag = CS8 | CREAD | CLOCAL | HUPCL;
 		tp->t_lflag = TTYDEF_LFLAG;
-		tp->t_ispeed = tp->t_ospeed = 19200;
+		tp->t_ispeed = tp->t_ospeed = DUART_CONS_BAUD;
 		tp->t_winsize.ws_row = 24;
 		tp->t_winsize.ws_col = 80;
 
@@ -418,7 +414,10 @@ duartpoll(dev_t dev, int events, struct lwp *l)
 static int
 duartparam(struct tty *tp, struct termios *t)
 {
-	/* For now we only support 19200 8N1.  Accept any request silently. */
+	/*
+	 * For now only DUART_CONS_BAUD 8N1 is supported (the rate is fixed
+	 * at attach).  Accept any request silently.
+	 */
 	tp->t_ispeed = t->c_ispeed;
 	tp->t_ospeed = t->c_ospeed;
 	tp->t_cflag = t->c_cflag;

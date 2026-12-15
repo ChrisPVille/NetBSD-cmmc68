@@ -18,6 +18,9 @@ GENASSYM_CONF=	${CMMC68}/cmmc68/genassym.cf
 ##
 CPPFLAGS+=	-Dcmmc68
 CFLAGS+=	-m68010 -msoft-float
+# No unwind tables in the loaded image (kern.ldscript also discards any
+# .eh_frame); DEBUG=-g still emits .debug_frame into netbsd.gdb.
+CFLAGS+=	-fno-asynchronous-unwind-tables -fno-unwind-tables
 AFLAGS+=	-m68010 -x assembler-with-cpp
 
 ##

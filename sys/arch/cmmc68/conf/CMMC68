@@ -11,9 +11,19 @@ ident		CMMC68
 # Define CMMC68 for platform-specific code
 makeoptions	CPPFLAGS="-DCMMC68 -DNO_CRYPTO_SELFTEST"
 makeoptions	COPTS="-Os"		# Optimize for size
+makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
+					# crash-dump debugging (not loaded)
 
 # Maximum number of users
 maxusers	2
+
+# Process limit.  The pmap no longer caps it (user page tables live in the
+# 128 MMU contexts, stolen LRU when exhausted).  Kernel VA does: each
+# process costs ~9 KB of kmem plus an 8 KB u-area, and ~45 minimal
+# processes exhaust the 3 MB kernel VA (see the budget in include/param.h),
+# at which point the kernel hangs instead of failing.  40 (proc0 and init
+# included) keeps fork returning EAGAIN first; measured in the emulator.
+options 	NPROC=40
 
 # Disable unused subsystems
 no options	AIO			# POSIX async I/O
@@ -26,20 +36,28 @@ no options	COMPAT_UTILS		# No compat needed
 # options 	INET		# IP + TCP + UDP + ICMP - disabled to reduce kernel size
 
 # Memory options
-options 	PAGER_MAP_SIZE=0x00040000	# 256KB pager map (default 16MB is absurd)
+options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
+# Buffer cache: its pools take KVA in 64 KB (MAXBSIZE) chunks from
+# kernel_map.  With the root image in MRAM it only holds metadata (file
+# data lives in the page cache), so keep it small to leave KVA for u-areas.
+options 	BUFPAGES=32			# 128 KB
 options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
 
 # Console options
-options 	CONSPEED=19200	# Console speed
-# options	CONSDEV_DUART	# Use DUART channel A as console (default: MFP)
+options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
+options		CONSDEV_DUART	# Use DUART channel A as console
 
-# Memory disk for root filesystem (ramdisk loaded separately by bootloader)
+# Memory disk for the root filesystem.  The image stays in MRAM and is
+# mapped read-only at CMMC68_FSWIN_VA by the bootloader; md(4) refuses
+# writes (MEMORY_DISK_RDONLY) so a rw mount fails cleanly with EROFS.
 options		MEMORY_DISK_HOOKS
 options		MEMORY_DISK_IS_ROOT
 options		MEMORY_DISK_DYNAMIC
+options		MEMORY_DISK_RDONLY
 
 # Filesystem options
 file-system	FFS		# Fast filesystem
+file-system	TMPFS		# /tmp and /var (root is read-only)
 # file-system	MSDOSFS		# MS-DOS/FAT filesystem - disabled to reduce kernel size
 # file-system	PUFFS		# Userspace filesystems (FUSE equivalent) - disabled
 
@@ -48,13 +66,8 @@ file-system	FFS		# Fast filesystem
 # Mainbus (system bus)
 mainbus0	at root
 
-# MC68901 MFP (Multi-Function Peripheral)
-mfp0		at mainbus0
-
-# Serial console (polled MFP character device; no attachment needed)
-
 # Clock
-clock0		at mfp?
+clock0		at mainbus0
 
 # MC68230 PI/T (timer + parallel port)
 pit0		at mainbus0

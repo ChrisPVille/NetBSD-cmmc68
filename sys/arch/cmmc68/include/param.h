@@ -40,33 +40,52 @@
 #define	M68K_MMU_CMMC68
 
 /*
- * Number of pages - 8MB physical memory
+ * Number of physical RAM pages: 8 MB MRAM + 4 MB SRAM (see cmmc68_mem.h).
  */
-#define	LOWPAGES	0x800		/* 8MB / 4KB = 2048 pages */
+#define	LOWPAGES	0xC00		/* 12MB / 4KB = 3072 pages */
 
 #define	NPTEPG		(NBPG/(sizeof (pt_entry_t)))
 
 /*
+ * Largest raw I/O transfer, and (via MAXBSIZE) the largest file system
+ * block size and the buffer cache's pool page size.  The MI 64 KB costs
+ * 64 KB of KVA per buffer-size pool plus 64 KB of emergency pager VA;
+ * 16 KB is plenty for md(4) and the 4 KB-block images built for MRAM.
+ * File systems with blocks larger than 16 KB cannot be mounted.
+ */
+#define	MAXPHYS		(16 * 1024)
+
+/*
  * Concurrent exec limit.
  * exec_map size = MAXEXEC * NCARGS (256KB). Default MAXEXEC=16 → 4MB, which
- * exceeds our ~1.7MB free KVA.  Keep at 1 for 256KB exec_map.
+ * exceeds our ~1.9MB free KVA.  Keep at 1 for 256KB exec_map.
  */
 #define	MAXEXEC		1
 
 /*
  * Minimum and maximum sizes of the kernel malloc arena in PAGE_SIZE-sized
  * logical pages.
- * CMMC68 kernel VA: 0xC00000-0xEFFFFF (3MB).
- * Kernel image is ~1.3MB, virtual_avail ≈ 0xD4xxxx,
- * leaving ~1.7MB free KVA. vmem qcache is disabled for arenas < 2MB
- * (see uvm_km.c) to avoid 64KB pool page allocations.
+ * CMMC68 kernel VA: 0xC00000-0xEFFFFF (3MB).  The kernel image is ~1.1MB
+ * (no .eh_frame), leaving ~1.9MB of dynamic KVA, split roughly as:
+ *   kmem arena (pools, kmem)   832 KB  ~380 KB used at boot
+ *   exec_map (NCARGS)          256 KB
+ *   pager_map                   64 KB  (PAGER_MAP_SIZE in the config)
+ *   UBC windows                 64 KB
+ *   buffer cache pools         ~64 KB  (MAXBSIZE chunks, BUFPAGES)
+ *   kernel_map (u-areas etc.) ~550 KB  ~15 kernel lwps at boot
+ * Each process costs ~9 KB of kmem (proc, lwp, vmspace, map entries,
+ * filedesc, sigacts, ...) plus an 8 KB u-area, so ~45 minimal processes
+ * exhaust KVA -- after which allocations sleep forever (a hang, not an
+ * error).  NPROC in the config is set below that so fork fails with
+ * EAGAIN first.  vmem qcache is disabled for arenas < 2MB (see uvm_km.c)
+ * to avoid 64KB pool page allocations.
  */
 #define	NKMEMPAGES_MIN_DEFAULT	((32 * 1024) >> PAGE_SHIFT)   /* 32KB min */
-#define	NKMEMPAGES_MAX_DEFAULT	((512 * 1024) >> PAGE_SHIFT)  /* 512KB max */
+#define	NKMEMPAGES_MAX_DEFAULT	((832 * 1024) >> PAGE_SHIFT)  /* 832KB max */
 
 /*
- * Unified Buffer Cache (UBC) configuration.
- * With 1.7MB free KVA, we can afford 16 windows (128KB).
+ * Unified Buffer Cache (UBC) configuration: 8 windows (see the KVA
+ * budget above).
  */
 #define	UBC_NWINS	8
 

@@ -1,0 +1,497 @@
+/* NetBSD/cmmc68 MRAM bootloader — 4KB PIC image with metadata header
+ *
+ * This is the first page of the MRAM image (normally at PA 0).  The ROM
+ * monitor (or `sim -boot`) enters at image_base + 0x200 in supervisor
+ * mode with the MMU off.  Nothing is copied except the kernel's .data:
+ *
+ *   MRAM image (offsets from image base, see include/cmmc68_mem.h)
+ *     0x000000  this page: header + bootloader
+ *     0x001000  kernel slot: netbsd.bin (text+rodata run in place, RO)
+ *     0x140000  initrd slot: initrd.fs (static rescue root)
+ *     0x280000  rootfs slot: rootfs.fs (normal root)
+ *     0x780000  residual MRAM (given to UVM by the kernel)
+ *
+ * Boot steps:
+ *   1. DUART channel A at 38400 8N1, banner.
+ *   2. Validate the NetBSD MRAM descriptor in the header and (if the
+ *      builder recorded one) the kernel checksum.
+ *   3. ~1 s prompt: i = initrd root, r = rootfs root, s = single user.
+ *   4. Copy the kernel .data image from MRAM to SRAM (CMMC68_KDATA_PA).
+ *   5. Write the static part of the map into EVERY MMU context (the MMU
+ *      is off, so this is the only time any context can be written
+ *      without already being mapped):
+ *        kernel text+rodata  -> MRAM kernel slot, supervisor RO
+ *        .data/.bss/extra    -> SRAM, supervisor RW
+ *        FS window           -> selected root image in MRAM, supervisor RO
+ *        I/O 0xF00000-       -> identity, supervisor RW
+ *      Context 0 is cleared first and also gets a temporary self-map of
+ *      this page.  The kernel clears the user half and fills the dynamic
+ *      kernel VA of every other context when it allocates it.
+ *   6. Enable the MMU in context 0 and jump to KERNBASE with the handoff
+ *      registers described in cmmc68_mem.h.
+ *
+ * Hardware:
+ *   MC68010, 24-bit address bus, custom MMU (docs/MMU.md)
+ *   PTE format: EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)
+ *
+ * NOTE: in m68k gas '|' starts a comment, so constant expressions below
+ * combine bits with '+' rather than '|'.
+ */
+
+#include "../../include/cmmc68_mem.h"
+
+/* PTE flag combinations */
+#define	PTE_SRO		0x9000		/* EX+M: supervisor read-only */
+#define	PTE_SRW		0xD000		/* EX+RW+M: supervisor read-write */
+
+/* DUART channel A registers (odd bytes) */
+#define	DU_MRA		(CMMC68_DUART_PA + 0x01)
+#define	DU_SRA		(CMMC68_DUART_PA + 0x03)	/* read: status */
+#define	DU_CSRA		(CMMC68_DUART_PA + 0x03)	/* write: clock select */
+#define	DU_CRA		(CMMC68_DUART_PA + 0x05)
+#define	DU_RHRA		(CMMC68_DUART_PA + 0x07)	/* read: RX holding */
+#define	DU_THRA		(CMMC68_DUART_PA + 0x07)	/* write: TX holding */
+#define	DU_ACR		(CMMC68_DUART_PA + 0x09)
+#define	DU_IMR		(CMMC68_DUART_PA + 0x0B)
+
+/*
+ * Scratch variables live at a fixed SRAM address just below the boot
+ * stack: this page is in MRAM and must stay pristine, so nothing is
+ * ever written to it.  Only used while the MMU is off.
+ */
+#define	VARS_PA		(CMMC68_RAM_END - 0x1000)	/* 4 KB below top of SRAM */
+#define	V_ROOTSZ	0
+#define	V_ROOTPA	4
+#define	V_KSEND		8
+#define	V_TEXTPG	12
+#define	V_DATAPG	14
+#define	V_KPPN		16
+#define	V_RPPN		18
+#define	V_RPAGES	20
+
+#define	PTW(vpn)	(CMMC68_MMU_PTW + (vpn) * 2)
+#define	FSWIN_VPN	(CMMC68_FSWIN_VA >> 12)
+#define	FSWIN_PAGES	(CMMC68_FSWIN_SIZE >> 12)
+
+  .global _start
+
+/* ======================================================================
+ * HEADER — 0x000 to 0x1FF (512 bytes)
+ * ====================================================================== */
+.section .header, "a"
+_start:
+    /* 0x000: MC68010 reset vectors (SSP: top of SRAM; PC: image at PA 0) */
+    .long   CMMC68_RAM_END - 2
+    .long   MRAM_BOOT_OFF + 0x200
+
+    /* 0x008: Image name (32 bytes, null-padded) */
+img_name:
+    .ascii  "NetBSD/cmmc68 MRAM\0"
+    .space  13                          /* pad to 32 bytes total */
+
+    /* 0x028: Total memory required: MRAM + SRAM */
+    .long   CMMC68_RAM_END
+
+    /* 0x02C: Physical load address: the MRAM image lives at PA 0 */
+    .long   CMMC68_MRAM_PA
+
+    /* 0x030: Entry offset: kernel slot follows this page */
+    .long   MRAM_KERN_OFF
+
+    /* 0x034: Physical range table (32 entries x 8 bytes = 256 bytes).
+     * Entry 0 is also the load address `sim -boot` uses. */
+    .long   CMMC68_MRAM_PA, CMMC68_MRAM_PA + CMMC68_MRAM_SIZE - 1
+    .long   CMMC68_SRAM_PA, CMMC68_SRAM_PA + CMMC68_SRAM_SIZE - 1
+    .long   0x00FD0000, 0x00FD3FFF          /* MMU */
+    .long   CMMC68_DUART_PA, CMMC68_DUART_PA + 0xFFF
+    .long   CMMC68_PIT_PA, CMMC68_PIT_PA + 0xFFF
+    .long   0x00FE0000, 0x00FFFFFF          /* ROM/SRAM/MFP */
+    .space  208                             /* 26 unused entries */
+
+    /* 0x134: standard NetBSD fields (patched by mkmram.sh) */
+    .long   0                               /* BH_KERN_SIZE */
+    .long   0                               /* BH_RAMDISK_SIZE */
+    .long   CMMC68_CONS_BAUD                /* BH_BAUD */
+
+    /* 0x140: NetBSD MRAM descriptor (patched by mkmram.sh) */
+    .long   0                               /* BH_MRAM_MAGIC */
+    .long   0                               /* BH_DATA_OFF */
+    .long   0                               /* BH_KERN_MEMSZ */
+    .long   0                               /* BH_INITRD_SIZE */
+    .long   0                               /* BH_ROOTFS_SIZE */
+    .long   0                               /* BH_FLAGS */
+    .long   0                               /* BH_KERN_SUM */
+
+    /* 0x15C-0x1FF: Reserved, zero-padded */
+    .space  0x200 - 0x15C
+
+/* ======================================================================
+ * CODE — 0x200 to 0xFFF
+ *
+ * Register use in the main path:
+ *   %a6  image base PA          %d7  boot flags
+ *   %a5  scratch variables (VARS_PA, SRAM)
+ * ====================================================================== */
+.section .text, "ax"
+code_start:
+    move.w  #0x2700, %sr
+    move.b  #0x00, CMMC68_MMU_CTRL         /* MMU off, context 0 */
+
+    /* DUART channel A: 38400 8N1, polled */
+    move.b  #0x10, DU_CRA                   /* reset MR pointer */
+    move.b  #0x20, DU_CRA                   /* reset receiver */
+    move.b  #0x30, DU_CRA                   /* reset transmitter */
+    move.b  #0x40, DU_CRA                   /* reset error status */
+    move.b  #0x10, DU_CRA                   /* MR pointer -> MR1 */
+    move.b  #0x13, DU_MRA                   /* MR1A: 8 bits, no parity */
+    move.b  #0x07, DU_MRA                   /* MR2A: 1 stop bit */
+    move.b  #CMMC68_DUART_ACR, DU_ACR       /* BRG set */
+    move.b  #CMMC68_DUART_CSR, DU_CSRA      /* 38400 */
+    move.b  #0x00, DU_IMR                   /* no interrupts */
+    move.b  #0x05, DU_CRA                   /* enable TX + RX */
+
+    lea     str_banner(%pc), %a0
+    bsr     puts
+
+    /*
+     * Image base = address of this page (position independent).  If we
+     * are executing from a copy outside MRAM (e.g. the simulator maps
+     * the boot page as ROM at 0xFE0000), the image is at the MRAM base.
+     */
+    lea     _start(%pc), %a6
+    cmp.l   #CMMC68_MRAM_PA+CMMC68_MRAM_SIZE, %a6
+    blo.s   1f
+    move.l  #CMMC68_MRAM_PA, %a6
+1:
+
+    /* ---- Validate descriptor ---- */
+    cmp.l   #CMMC68_MRAM_MAGIC, BH_MRAM_MAGIC(%a6)
+    bne     err_magic
+    move.l  BH_KERN_SIZE(%a6), %d0
+    beq     err_magic
+    cmp.l   #MRAM_KERN_SIZE, %d0
+    bhi     err_magic
+    move.l  BH_DATA_OFF(%a6), %d1
+    move.l  %d1, %d2
+    and.l   #0xFFF, %d2
+    bne     err_magic                       /* .data must be page aligned */
+    cmp.l   %d0, %d1
+    bhi     err_magic                       /* data_off <= kern_size */
+
+    lea     str_kern(%pc), %a0
+    bsr     puts
+    move.l  BH_KERN_SIZE(%a6), %d0
+    bsr     puthex
+    lea     str_crlf(%pc), %a0
+    bsr     puts
+
+    /* ---- Kernel checksum (32-bit sum of longwords), if recorded ---- */
+    move.l  BH_KERN_SUM(%a6), %d6
+    beq.s   .Lsum_done
+    lea     MRAM_KERN_OFF(%a6), %a0
+    move.l  BH_KERN_SIZE(%a6), %d0
+    add.l   #15, %d0
+    lsr.l   #4, %d0                         /* 16-byte blocks (builder pads) */
+    moveq   #0, %d1
+.Lsum:
+    add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    subq.l  #1, %d0
+    bne.s   .Lsum
+    cmp.l   %d6, %d1
+    bne     err_sum
+.Lsum_done:
+
+    /* ---- Root selection prompt (~1 s) ---- */
+    move.l  BH_FLAGS(%a6), %d7
+    lea     str_prompt(%pc), %a0
+    bsr     puts
+    moveq   #5, %d3                         /* outer: ~5 x 65536 polls */
+.Lpoll_outer:
+    move.w  #0xFFFF, %d2
+.Lpoll:
+    btst    #0, DU_SRA                      /* RxRDY */
+    bne.s   .Lgotkey
+    dbra    %d2, .Lpoll
+    subq.l  #1, %d3
+    bne.s   .Lpoll_outer
+    bra.s   .Lpick
+.Lgotkey:
+    move.b  DU_RHRA, %d0
+    or.b    #0x20, %d0                      /* to lower case */
+    cmp.b   #0x69, %d0                      /* 'i' */
+    bne.s   1f
+    or.l    #CMMC68_BOOT_ROOT_INITRD, %d7
+1:  cmp.b   #0x72, %d0                      /* 'r' */
+    bne.s   2f
+    and.l   #~CMMC68_BOOT_ROOT_INITRD, %d7
+2:  cmp.b   #0x73, %d0                      /* 's' */
+    bne.s   .Lpick
+    or.l    #CMMC68_BOOT_SINGLE, %d7
+
+    /* d3 = root size, d5 = root PA (both 0 if no image) */
+.Lpick:
+    move.l  BH_INITRD_SIZE(%a6), %d0
+    move.l  BH_ROOTFS_SIZE(%a6), %d1
+    btst    #0, %d7                         /* CMMC68_BOOT_ROOT_INITRD */
+    beq.s   .Ltry_rootfs
+    tst.l   %d0
+    bne.s   .Luse_initrd
+.Ltry_rootfs:
+    tst.l   %d1
+    bne.s   .Luse_rootfs
+    tst.l   %d0
+    bne.s   .Luse_initrd
+    moveq   #0, %d3                         /* no root image */
+    moveq   #0, %d5
+    lea     str_noroot(%pc), %a0
+    bra.s   .Lpicked
+.Luse_initrd:
+    or.l    #CMMC68_BOOT_ROOT_INITRD, %d7
+    move.l  %d0, %d3
+    cmp.l   #MRAM_INITRD_SIZE, %d3
+    bhi     err_magic
+    move.l  %a6, %d5
+    add.l   #MRAM_INITRD_OFF, %d5
+    lea     str_initrd(%pc), %a0
+    bra.s   .Lpicked
+.Luse_rootfs:
+    and.l   #~CMMC68_BOOT_ROOT_INITRD, %d7
+    move.l  %d1, %d3
+    cmp.l   #MRAM_ROOTFS_SIZE, %d3
+    bhi     err_magic
+    move.l  %a6, %d5
+    add.l   #MRAM_ROOTFS_OFF, %d5
+    lea     str_rootfs(%pc), %a0
+.Lpicked:
+    bsr     puts
+    cmp.l   #CMMC68_FSWIN_SIZE, %d3
+    bhi     err_magic                       /* root image larger than window */
+
+    /* Save selection in the scratch block for the context loop */
+    move.l  #VARS_PA, %a5
+    move.l  %d3, V_ROOTSZ(%a5)
+    move.l  %d5, V_ROOTPA(%a5)
+
+    /* ---- Copy kernel .data image MRAM -> SRAM ---- */
+    lea     MRAM_KERN_OFF(%a6), %a0
+    add.l   BH_DATA_OFF(%a6), %a0           /* src: .data in kernel image */
+    move.l  #CMMC68_KDATA_PA, %a1           /* dst */
+    move.l  BH_KERN_SIZE(%a6), %d0
+    sub.l   BH_DATA_OFF(%a6), %d0
+    addq.l  #3, %d0
+    lsr.l   #2, %d0                         /* longwords */
+    beq.s   .Lcopy_done
+.Lcopy:
+    move.l  (%a0)+, (%a1)+
+    subq.l  #1, %d0
+    bne.s   .Lcopy
+.Lcopy_done:
+
+    /* ---- Compute map parameters into the scratch block ---- */
+    move.l  BH_DATA_OFF(%a6), %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0
+    move.w  %d0, V_TEXTPG(%a5)              /* text+rodata pages */
+    move.l  BH_KERN_MEMSZ(%a6), %d1
+    add.l   #0xFFF, %d1
+    lsr.l   #8, %d1
+    lsr.l   #4, %d1                         /* pages to _end */
+    sub.l   %d0, %d1
+    add.l   #CMMC68_KSTATIC_EXTRA >> 12, %d1
+    move.w  %d1, V_DATAPG(%a5)              /* .data/.bss/extra pages */
+    add.l   %d1, %d0                        /* total static kernel pages */
+    lsl.l   #8, %d0
+    lsl.l   #4, %d0
+    add.l   #CMMC68_KERNBASE, %d0
+    move.l  %d0, V_KSEND(%a5)               /* kstatic end VA (new SP) */
+    cmp.l   #CMMC68_KVA_END, %d0
+    bhi     err_magic
+    lea     MRAM_KERN_OFF(%a6), %a0
+    move.l  %a0, %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0
+    move.w  %d0, V_KPPN(%a5)                /* kernel slot first PPN */
+    move.l  V_ROOTPA(%a5), %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0
+    move.w  %d0, V_RPPN(%a5)                /* root image first PPN */
+    move.l  V_ROOTSZ(%a5), %d0
+    add.l   #0xFFF, %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0
+    move.w  %d0, V_RPAGES(%a5)              /* root image pages */
+
+    /* ---- Static map in contexts 127..1, then 0 ---- */
+    moveq   #CMMC68_NCONTEXTS - 1, %d6
+.Lctx:
+    move.b  %d6, CMMC68_MMU_CTRL            /* select ctx, MMU still off */
+    bsr     map_ctx
+    subq.b  #1, %d6
+    bne.s   .Lctx
+
+    /* Context 0: clear everything, then map */
+    move.b  #0x00, CMMC68_MMU_CTRL
+    move.l  #CMMC68_MMU_PTW, %a0
+    move.w  #2047, %d2
+.Lclr0:
+    clr.l   (%a0)+
+    dbra    %d2, .Lclr0
+    bsr     map_ctx
+
+    /* Temporary self-map of this page (VA == PA) for the MMU switch */
+    move.l  %a6, %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0                         /* VPN == PPN of this page */
+    move.l  %d0, %d1
+    add.l   %d1, %d1
+    add.l   #CMMC68_MMU_PTW, %d1
+    move.l  %d1, %a0
+    add.w   #PTE_SRO, %d0
+    move.w  %d0, (%a0)
+
+    lea     str_mmu(%pc), %a0
+    bsr     puts
+
+    /* ---- Handoff registers (see cmmc68_mem.h).  Load everything now:
+     * VARS_PA is not mapped once the MMU is on. ---- */
+    move.l  V_KSEND(%a5), %d0               /* new SP: kstatic end VA */
+    move.l  %a6, %d1                        /* image base */
+    move.l  %d7, %d2                        /* boot flags */
+    move.l  V_ROOTSZ(%a5), %d3              /* root size */
+    move.l  V_ROOTPA(%a5), %d5              /* root PA */
+    moveq   #0, %d4
+    tst.l   %d3
+    beq.s   1f
+    move.l  #CMMC68_FSWIN_VA, %d4           /* root VA */
+1:
+    /* ---- Enable MMU (context 0); stack moves into kernel static VA ---- */
+    move.b  #CMMC68_MMU_ENABLE, CMMC68_MMU_CTRL
+    move.l  %d0, %sp
+
+    lea     str_boot(%pc), %a0
+    bsr     puts                            /* preserves %d0-%d7 */
+    jmp     CMMC68_KERNBASE
+
+/* ----------------------------------------------------------------------
+ * map_ctx — write the static PTEs into the currently selected context.
+ * In: %a5 = vars.  Clobbers %d0-%d2, %a0.
+ * ---------------------------------------------------------------------- */
+map_ctx:
+    /* kernel text+rodata: VPN 0xC00.. -> MRAM kernel slot, RO */
+    move.l  #PTW(CMMC68_KERN_VPN), %a0
+    move.w  V_KPPN(%a5), %d1
+    add.w   #PTE_SRO, %d1
+    move.w  V_TEXTPG(%a5), %d2
+    bsr.s   fill_seq
+    /* .data/.bss/extra: following VPNs -> SRAM, RW */
+    move.w  #(CMMC68_KDATA_PA >> 12) + PTE_SRW, %d1
+    move.w  V_DATAPG(%a5), %d2
+    bsr.s   fill_seq
+    /* FS window: root image pages RO, rest of window invalid */
+    move.l  #PTW(FSWIN_VPN), %a0
+    move.w  V_RPPN(%a5), %d1
+    add.w   #PTE_SRO, %d1
+    move.w  V_RPAGES(%a5), %d2
+    bsr.s   fill_seq
+    move.w  #FSWIN_PAGES, %d2
+    sub.w   V_RPAGES(%a5), %d2
+    bra.s   2f
+1:  clr.w   (%a0)+
+2:  dbra    %d2, 1b
+    /* I/O: identity, supervisor RW */
+    move.l  #PTW(CMMC68_IO_VPN), %a0
+    move.w  #CMMC68_IO_VPN + PTE_SRW, %d1
+    move.w  #0x100, %d2
+    /* FALLTHROUGH */
+
+/* fill_seq — write %d2 PTEs (%d2 may be 0) at (%a0)+, PPN incrementing
+ * from %d1.  Clobbers %d1, %d2, advances %a0. */
+fill_seq:
+    bra.s   2f
+1:  move.w  %d1, (%a0)+
+    addq.w  #1, %d1
+2:  dbra    %d2, 1b
+    rts
+
+/* ----------------------------------------------------------------------
+ * Errors: report and stay put (power-cycle or reset into the monitor
+ * and re-download the image).
+ * ---------------------------------------------------------------------- */
+err_magic:
+    lea     str_emagic(%pc), %a0
+    bra.s   err_stop
+err_sum:
+    lea     str_esum(%pc), %a0
+err_stop:
+    bsr.s   puts
+.Lspin:
+    bra.s   .Lspin
+
+/* ----------------------------------------------------------------------
+ * puts — print NUL-terminated string at (%a0).  Clobbers %a0.
+ * ---------------------------------------------------------------------- */
+puts:
+    move.l  %d0, -(%sp)
+.Lp_next:
+    move.b  (%a0)+, %d0
+    beq.s   .Lp_done
+.Lp_wait:
+    btst    #2, DU_SRA                      /* TxRDY */
+    beq.s   .Lp_wait
+    move.b  %d0, DU_THRA
+    bra.s   .Lp_next
+.Lp_done:
+    move.l  (%sp)+, %d0
+    rts
+
+/* ----------------------------------------------------------------------
+ * puthex — print %d0 as 8 hex digits.  Clobbers nothing.
+ * ---------------------------------------------------------------------- */
+puthex:
+    movem.l %d0-%d2, -(%sp)
+    move.l  %d0, %d1
+    moveq   #7, %d2
+.Lh_next:
+    rol.l   #4, %d1
+    move.b  %d1, %d0
+    and.b   #0x0F, %d0
+    add.b   #0x30, %d0
+    cmp.b   #0x39, %d0
+    bls.s   .Lh_wait
+    addq.b  #7, %d0
+.Lh_wait:
+    btst    #2, DU_SRA
+    beq.s   .Lh_wait
+    move.b  %d0, DU_THRA
+    dbra    %d2, .Lh_next
+    movem.l (%sp)+, %d0-%d2
+    rts
+
+/* ----------------------------------------------------------------------
+ * Strings
+ * ---------------------------------------------------------------------- */
+str_banner:
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.4\r\n\0"
+str_kern:
+    .ascii  "Kernel 0x\0"
+str_prompt:
+    .ascii  "Root [i]nitrd [r]ootfs [s]ingle: \0"
+str_initrd:
+    .ascii  "initrd\r\n\0"
+str_rootfs:
+    .ascii  "rootfs\r\n\0"
+str_noroot:
+    .ascii  "none\r\n\0"
+str_mmu:
+    .ascii  "MMU \0"
+str_boot:
+    .ascii  "BOOT\r\n\0"
+str_crlf:
+    .ascii  "\r\n\0"
+str_emagic:
+    .ascii  "\r\nBad MRAM image header; re-download the image\r\n\0"
+str_esum:
+    .ascii  "\r\nKernel slot checksum mismatch; re-download the kernel\r\n\0"

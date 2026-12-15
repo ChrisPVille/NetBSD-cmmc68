@@ -22,6 +22,7 @@ file	arch/cmmc68/cmmc68/machdep.c
 file	arch/cmmc68/cmmc68/autoconf.c
 file	arch/cmmc68/cmmc68/intr.c
 file	arch/cmmc68/cmmc68/pmap.c
+file	arch/cmmc68/cmmc68/ctx_subr.s
 file	arch/cmmc68/cmmc68/trap.c
 # Common m68k files
 file	arch/m68k/m68k/cacheops.c
@@ -45,19 +46,9 @@ device	mainbus { }
 attach	mainbus at root
 file	arch/cmmc68/cmmc68/mainbus.c		mainbus needs-flag
 
-#
-# MC68901 MFP (Multi-Function Peripheral)
-#
-device	mfp { }
-attach	mfp at mainbus
-file	arch/cmmc68/cmmc68/mfp.c		mfp needs-flag
-
-# Serial console on MFP (polled I/O character device)
-file	arch/cmmc68/cmmc68/mfpcon.c
-
-# Clock on MFP
+# Clock
 device	clock
-attach	clock at mfp
+attach	clock at mainbus
 file	arch/cmmc68/cmmc68/clock.c		clock needs-flag
 
 # MC68230 PI/T (timer + parallel port)

@@ -1,15 +1,17 @@
 #	$NetBSD$
+#
+# Minimal initrd — static crunchbin with boot-essential programs only.
 
 .include <bsd.own.mk>
 .include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
 
-IMAGE=		root.fs
-IMAGESIZE=	1536k
+IMAGE=		initrd.fs
+IMAGESIZE=	1280k
 MAKEFS_FLAGS+=	-f 10
 WARNS=		1
 DBG=		-Os
 
-CRUNCHBIN=	ramdiskbin
+CRUNCHBIN=	initrdbin
 
 # Link at VA 0x1000 (page 1) — page 0 is null guard.
 # max-page-size=0x1000 matches our 4KB MMU pages so ELF segments

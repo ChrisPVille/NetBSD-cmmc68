@@ -55,14 +55,16 @@
 #include <machine/trap.h>
 
 /*
- * CMMC68 Memory Map (12:3:1 split):
- *   VA 0x000000-0xBFFFFF  User space (12MB)
- *   VA 0xC00000-0xEFFFFF  Kernel (3MB, mapped to PA 0x401000+ by bootloader)
- *   VA 0xF00000-0xFFFFFF  I/O hardware (1MB, identity mapped)
+ * CMMC68 memory map: see <machine/cmmc68_mem.h>.
+ *   VA 0x000000-0x6FFFFF  user (per MMU context)
+ *   VA 0x700000-0xBFFFFF  FS window (root image in MRAM, supervisor RO)
+ *   VA 0xC00000-0xEFFFFF  kernel: text/rodata in MRAM (RO), data/bss in SRAM
+ *   VA 0xF00000-0xFFFFFF  I/O, identity mapped
  *
- * Bootloader passes ramdisk info:
- *   %d3 = ramdisk_size (bytes, 0 if none)
- *   %d4 = ramdisk_va (0x800000 if present, 0 if none)
+ * The bootloader enters at KERNBASE with the MMU on (context 0) and:
+ *   %d1 = MRAM image base PA      %d2 = boot flags (CMMC68_BOOT_*)
+ *   %d3 = root image size         %d4 = root image VA (0 = none)
+ *   %d5 = root image PA
  */
 
 /*
@@ -104,19 +106,21 @@ ASENTRY_NOPROFILE(start)
 	movw	#PSL_HIGHIPL,%sr	| no interrupts
 
 	/*
-	 * On CMMC68, the kernel is running at VA 0xC00000 with MMU already
-	 * enabled by bootloader. Kernel is loaded at PA 0x401000 (RAM mode).
-	 * Bootloader passes ramdisk info in %d3 (size) and %d4 (VA).
-	 * Since we're running at linked address, relocation offset is 0.
+	 * On CMMC68 the kernel is running at its linked address with the
+	 * MMU already enabled by the bootloader, so the relocation offset
+	 * is 0.  Text is read-only (MRAM); .data has been copied to SRAM.
 	 */
 	movl	#0, %a5		| relocation offset is 0 (running at linked address)
 
 	/*
-	 * Save ramdisk info from bootloader before anything clobbers %d3/%d4.
-	 * Store to globals using absolute addresses (linker-resolved).
+	 * Save the bootloader handoff.  These globals are in .data, which
+	 * the bootloader copied, so they survive the BSS clear below.
 	 */
+	movl	%d1, _C_LABEL(cmmc68_image_pa)
+	movl	%d2, _C_LABEL(cmmc68_boot_flags)
 	movl	%d3, _C_LABEL(ramdisk_size)
 	movl	%d4, _C_LABEL(ramdisk_va)
+	movl	%d5, _C_LABEL(ramdisk_pa)
 
 	ASRELOC(tmpstk, %a0)
 	movl	%a0,%sp			| give ourselves a temporary stack
@@ -129,61 +133,24 @@ ASENTRY_NOPROFILE(start)
 	dbra	%d0,1b
 
 	/*
-	 * Re-save ramdisk info after BSS clear (the globals are in .data,
-	 * not .bss, so they survived BSS clear — but re-save to be safe
-	 * since we just clobbered registers during BSS clear loop).
-	 * Actually, the BSS clear only touches edata..end, and our
-	 * .data globals were written before that. But the dbra clobbered
-	 * %d0. %d3/%d4 are still valid.
+	 * pmap_bootstrap1(kernel_end_va, reloff) derives the kernel's
+	 * physical placement from the bootloader's page table and returns
+	 * the next free physical address (in SRAM).
 	 */
-	movl	%d3, _C_LABEL(ramdisk_size)
-	movl	%d4, _C_LABEL(ramdisk_va)
-
-	/*
-	 * DO NOT zero free RAM here. With the ramdisk loaded
-	 * contiguously after the kernel in physical memory,
-	 * kernel VA end maps to PAs WITHIN the ramdisk range.
-	 * Zeroing kernel VA would destroy ramdisk data.
-	 * UVM's pmap_zero_page will zero pages on demand.
-	 */
-
-	/*
-	 * Save the end of loaded kernel for pmap bootstrap.
-	 * Read the MMU PTE for VPN 0xC00 to determine kernel PA offset
-	 * dynamically.  This supports both ROM mode (offset 0x400000)
-	 * and packed RAM mode (offset 0x401000).
-	 */
-	movl	#_C_LABEL(end),%d7	| virtual address of end of kernel
-	clrl	%d6
-	movw	0xFD2000+(0xC00*2),%d6	| read PTE[0xC00] — PPN in bits 11:0
-	andl	#0x0FFF,%d6		| mask to PPN only
-	lsll	#8,%d6			| shift left 8
-	lsll	#4,%d6			| shift left 4 more (total << 12)
-	| d7 = end VA, d6 = PPN<<12 of VPN 0xC00
-	| nextpa = end_VA - KERNBASE + PPN<<12
-	subl	#0xC00000,%d7		| d7 = end_VA - KERNBASE (offset within kernel)
-	addl	%d6,%d7			| d7 = nextpa (PA of kernel end)
-
-	/* NOTE: %d7 is now off-limits!! */
-
-	/*
-	 * Call pmap_bootstrap1 to set up kernel pmap.
-	 */
-	pea	%a5@			| reloff (should be 0)
-	movl	%d7,%sp@-		| nextpa
+	pea	%a5@			| reloff (0)
+	pea	_C_LABEL(end)		| end of kernel VA
 	RELOC(pmap_bootstrap1,%a0)
-	jbsr	%a0@			| pmap_bootstrap1(nextpa, reloff)
+	jbsr	%a0@			| pmap_bootstrap1(end, reloff)
 	addql	#8,%sp
 
 	/* Updated nextpa returned in %d0 */
 	movl	%d0, %d7
 
+	/* NOTE: %d7 is now off-limits!! */
+
 /*
- * Enable the MMU.
- * On CMMC68, MMU is already enabled by bootloader, skip the standard enable code.
- * The bootloader has already set up VA 0xC00000 -> PA 0x401000 mapping.
+ * The MMU is already enabled by the bootloader; nothing to do here.
  */
-	| Skip MMU enable since bootloader already did it
 
 /*
  * Should be running mapped from this point on
@@ -194,6 +161,9 @@ ASENTRY_NOPROFILE(start)
 
 	RELOC(vec_init,%a0)
 	jbsr	%a0@			| initialize the vector table
+
+	RELOC(cmmc68_monitor_vectors,%a0)
+	jbsr	%a0@			| forward MFP vectors to the ROM monitor
 
 /* phase 2 of pmap setup, returns pointer to lwp0 uarea in %a0 */
 	RELOC(pmap_bootstrap2,%a0)
@@ -579,10 +549,16 @@ GLOBAL(fputype)
 	.long	0	| FPU_NONE - No FPU, 68010 has no coprocessor interface
 
 /*
- * Ramdisk info from bootloader (saved in _start before BSS clear).
+ * Bootloader handoff (saved in _start before the BSS clear).
  * These are in .data (not .bss) so they survive the BSS clear loop.
  */
+GLOBAL(cmmc68_image_pa)
+	.long	0	| MRAM image base PA
+GLOBAL(cmmc68_boot_flags)
+	.long	0	| CMMC68_BOOT_* flags
 GLOBAL(ramdisk_size)
-	.long	0	| ramdisk size in bytes (0 = no ramdisk)
+	.long	0	| root image size in bytes (0 = none)
 GLOBAL(ramdisk_va)
-	.long	0	| ramdisk virtual address (0x800000 or 0)
+	.long	0	| root image VA (CMMC68_FSWIN_VA or 0)
+GLOBAL(ramdisk_pa)
+	.long	0	| root image PA (in MRAM)

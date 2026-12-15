@@ -18,8 +18,7 @@
  * Clock/timer driver for CMMC68.
  *
  * The system clock is driven by the MC68230 PIT timer at 100 Hz.
- * MFP Timer A is kept as a fallback for MFP-vectored interrupts.
- * cpu_initclocks() sets up MFP vectors and then starts the PIT.
+ * cpu_initclocks() installs the DUART interrupt vector and starts the PIT.
  */
 
 #include <sys/param.h>
@@ -34,13 +33,12 @@
 #include <m68k/frame.h>
 #include <machine/param.h>
 #include <machine/vectors.h>
-#include <machine/mfpreg.h>
+#include <machine/duartreg.h>
 
 /* Forward declarations */
 int clock_intr(void *);
 uint32_t getclocktick(void);
 void clock_handler(struct clockframe *frame);
-void mfp_timer_a_start(void);
 extern void pit_timer_start(void);
 extern int pit_present;
 
@@ -56,83 +54,23 @@ extern int pit_present;
 static volatile uint32_t clock_count;
 
 /*
- * Start MFP Timer A as fallback system clock (~100 Hz).
- * Used when the PIT expansion card is not present.
- * Timer A has its own control register (TACR) so it doesn't
- * interfere with Timer C/D which are used for UART baud rate.
- *
- * This is a temporary clock source until PIT hardware is available.
- */
-void
-mfp_timer_a_start(void)
-{
-	volatile uint8_t *mfp = MFP_REGS;
-
-	/* Stop timer before reconfiguring */
-	mfp[MFP_TACR] = TIMER_STOPPED;
-
-	/* Load Timer A data register */
-	mfp[MFP_TADR] = MFP_TIMER_COUNT;
-
-	/* Start Timer A in delay mode with /200 prescaler */
-	mfp[MFP_TACR] = TIMER_DELAY_200;
-
-	/* Enable Timer A interrupt (IERA bit 5 = channel 13) */
-	mfp[MFP_IERA] |= MFP_IERA_TIMER_A;
-	mfp[MFP_IMRA] |= MFP_IERA_TIMER_A;
-}
-
-/*
  * Initialize clock
  */
 void
 cpu_initclocks(void)
 {
-	volatile uint8_t *mfp = MFP_REGS;
 	extern char intrhand_autovec[];
-	int i;
-
-	/* Set MFP vector base to 0x40, S bit = 0 (auto end-of-interrupt) */
-	mfp[MFP_VR] = 0x40;
-
-	/* Install MFP vectored interrupt handler for all 16 MFP vectors.
-	 * MFP VR base = 0x40, so vectors 0x40-0x4F (64-79).
-	 * These are needed for MFP serial receive interrupts. */
-	for (i = 0; i < 16; i++)
-		vec_set_entry(0x40 + i, intrhand_autovec);
-
-	/* Enable MFP serial receive interrupt.
-	 * Must be done AFTER vectors are installed above.
-	 * MC68901 IERA bit 4 = Receive Buffer Full (channel 12, vector 0x4C).
-	 * RSR bit 0 = Receiver Enable, TSR bit 0 = Transmitter Enable.
-	 * IMRA/IMRB = 0xFF to unmask all MFP interrupt sources. */
-	mfp[MFP_IMRA] = 0xFF;
-	mfp[MFP_IMRB] = 0xFF;
-	mfp[MFP_RSR] = 0x01;		/* Enable receiver */
-	mfp[MFP_TSR] = 0x01;		/* Enable transmitter */
-	if (mfp[MFP_RSR] & RSR_CHAR_AVAILABLE) {
-		/* Save stale character to mfpcon ring buffer instead
-		 * of discarding.  It will be delivered to the tty
-		 * when mfpconopen() drains the ring buffer. */
-		extern uint8_t mfpcon_rbuf[];
-		extern volatile u_int mfpcon_rbput;
-		u_int put = mfpcon_rbput;
-		mfpcon_rbuf[put & 63] = mfp[MFP_UDR];
-		mfpcon_rbput = put + 1;
-	}
-	mfp[MFP_IERA] = 0x10;		/* Rcv Buffer Full interrupt */
 
 	clock_count = 0;
 
-	/* Start the system clock timer */
-	if (pit_present) {
-		pit_timer_start();
-		printf("Clock initialized: 100 Hz (PIT)\n");
-	} else {
-		/* Fallback: MFP Timer A as system clock */
-		mfp_timer_a_start();
-		printf("Clock initialized: ~100 Hz (MFP Timer A)\n");
-	}
+	/* Install DUART interrupt vector */
+	vec_set_entry(DUART_VEC, intrhand_autovec);
+
+	/* Start the PIT system clock timer */
+	if (!pit_present)
+		panic("cpu_initclocks: PIT timer not found");
+	pit_timer_start();
+	printf("Clock initialized: 100 Hz (PIT)\n");
 
 	/*
 	 * Seed the entropy pool.
@@ -151,13 +89,14 @@ cpu_initclocks(void)
 	{
 		static struct krndsource boot_rndsource;
 		uint32_t seed[8]; /* 32 bytes = 256 bits */
-		extern paddr_t kernel_pa_offset;
+		extern paddr_t kernel_data_pa;
+		extern volatile uint32_t cmmc68_image_pa;
 
 		seed[0] = (uint32_t)&seed;		/* stack address */
-		seed[1] = (uint32_t)kernel_pa_offset;
+		seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;
 		seed[2] = physmem;
 		seed[3] = clock_count;
-		seed[4] = (uint32_t)mfp[MFP_RSR];	/* MFP state */
+		seed[4] = (uint32_t)DUART_REGS[DU_SRA];  /* DUART state */
 		seed[5] = (uint32_t)curcpu();
 		seed[6] = (uint32_t)&boot_rndsource;	/* BSS address */
 		seed[7] = 0xCCCC6810;			/* platform tag */

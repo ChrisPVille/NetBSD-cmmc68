@@ -1,55 +1,34 @@
 #	$NetBSD$
+#
+# Minimal initrd — boot-essential programs only.
 
-SRCDIRS bin sbin usr.bin libexec external/bsd/less/bin
+SRCDIRS bin sbin libexec usr.bin
 
-# copy the crunched binary, link to it, and kill it
+# Shell and basic utilities for /etc/rc
 PROG	bin/cat
 PROG	bin/chmod
-PROG	bin/cp
 PROG	bin/echo
-PROG	bin/ln
 PROG	bin/ls
 PROG	bin/mkdir
-PROG	bin/pwd
-PROG	bin/rm
 PROG	bin/sh
 PROG	bin/sync
+PROG	bin/test	bin/[
+PROG	bin/kill
+PROG	bin/stty
 
+# System management
 PROG	sbin/dmesg
 PROG	sbin/init
 PROG	sbin/mknod
 PROG	sbin/mount
 PROG	sbin/mount_ffs
+PROG	sbin/mount_tmpfs
 PROG	sbin/reboot	sbin/halt
 PROG	sbin/umount
 
-PROG	bin/df
-PROG	sbin/sysctl
-PROG	sbin/vmstat
-
+# Multi-user login
 PROG	libexec/getty
 PROG	usr/bin/login
-
-PROG	bin/ps
-PROG	bin/kill
-PROG	bin/stty
-PROG	bin/uname
-PROG	bin/id
-PROG	bin/dd
-PROG	bin/sleep
-PROG	bin/mv
-PROG	bin/date
-PROG	bin/hostname
-PROG	bin/test	bin/[
-PROG	bin/expr
-PROG	bin/chown	bin/chgrp
-
-PROG	usr/bin/head
-PROG	usr/bin/tail
-PROG	usr/bin/wc
-PROG	usr/bin/tee
-PROG	usr/bin/who
-PROG	usr/bin/less	usr/bin/more
 
 ARGVLN	sh -sh
 

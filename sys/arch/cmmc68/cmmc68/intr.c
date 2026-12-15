@@ -31,7 +31,6 @@
 #include <machine/param.h>
 #include <machine/intr.h>
 #include <machine/cpu.h>
-#include <machine/mfpreg.h>
 #include <machine/pitreg.h>
 #include <machine/duartreg.h>
 
@@ -71,17 +70,14 @@ intr_init(void)
  * correct handler.
  *
  * Vector assignments:
- *   0x40-0x4F  MFP vectors (Timer A = 0x4D)
  *   0x50       PIT timer
- *   0x51       DUART
+ *   0x58       DUART
  */
 void
 intr_dispatch(struct clockframe *cf)
 {
-	extern int clock_intr(void *);
 	extern void pit_timer_intr(struct clockframe *);
 	extern void duart_intr(void);
-	extern void mfp_rcv_intr(void);
 
 	int vecnum = (cf->cf_vo & 0x0FFF) >> 2;
 
@@ -89,14 +85,6 @@ intr_dispatch(struct clockframe *cf)
 		pit_timer_intr(cf);
 	} else if (vecnum == (DUART_VEC)) {
 		duart_intr();
-	} else if (vecnum == 0x4D) {
-		/* MFP Timer A: fallback system clock (channel 13) */
-		clock_intr(cf);
-	} else if (vecnum == 0x4C) {
-		/* MFP vector 0x4C: Receive Buffer Full (channel 12) */
-		mfp_rcv_intr();
-	} else if (vecnum >= 0x40 && vecnum <= 0x4F) {
-		/* Other MFP vectors */
 	}
 
 	/*

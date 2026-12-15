@@ -20,20 +20,19 @@
 #include <uvm/uvm_extern.h>
 
 #include <machine/bootinfo.h>
+#include <machine/cmmc68_mem.h>
 #include <machine/vmparam.h>
 #include <machine/frame.h>
 
 #include <machine/cpu.h>
+#include <m68k/vectors.h>
 
 #include <dev/cons.h>
 #include <dev/md.h>
 
 #include "opt_md.h"
 
-#include "opt_consdev.h"
-#ifdef CONSDEV_DUART
 #include <machine/duartreg.h>
-#endif
 
 /*
  * Global symbols for kernel
@@ -65,23 +64,6 @@ struct cpu_info cpu_info_store;
 vaddr_t fault_addr;
 int fault_code;
 
-/* Console device wrappers for cn_tab */
-extern int mfp_putc(int);
-extern int mfp_getc(void);
-
-static void cmmc68_cnputc(dev_t dev, int c) { mfp_putc(c); }
-static int cmmc68_cngetc(dev_t dev) { return mfp_getc(); }
-static void cmmc68_cnpollc(dev_t dev, int on) { }
-
-static struct consdev cmmc68_consdev = {
-	.cn_putc = cmmc68_cnputc,
-	.cn_getc = cmmc68_cngetc,
-	.cn_pollc = cmmc68_cnpollc,
-	.cn_dev = 0,	/* Initialized to makedev(7,0) in consinit */
-	.cn_pri = CN_REMOTE,
-};
-
-#ifdef CONSDEV_DUART
 /*
  * DUART polled console functions.
  * Minimal channel A setup — runs before duart_hw_init() / duart_attach().
@@ -99,14 +81,14 @@ duart_cons_init(void)
 	ch[DU_CRA] = CR_RST_TX;
 	ch[DU_CRA] = CR_RST_ERR;
 
-	/* Configure 19200 8N1 */
+	/* Configure CMMC68_CONS_BAUD 8N1 */
 	ch[DU_CRA] = CR_RST_MR;		/* Point to MR1 */
 	ch[DU_MRA] = MR1_CS8 | MR1_PNONE;	/* 8-bit, no parity */
 	ch[DU_MRA] = MR2_STOP1;		/* 1 stop bit */
 
-	/* Baud rate set 2, 19200 */
-	du[DU_ACR] = ACR_SET2;
-	du[DU_CSRA] = CSR_19200;
+	/* Baud rate (ACR set / CSR code from cmmc68_mem.h) */
+	du[DU_ACR] = DUART_BAUD_ACR;
+	du[DU_CSRA] = DUART_BAUD_CSR;
 
 	/* Disable all interrupts (polled mode) */
 	du[DU_IMR] = 0;
@@ -149,7 +131,6 @@ static struct consdev duart_consdev = {
 	.cn_dev = 0,	/* Initialized to makedev(14,0) in consinit */
 	.cn_pri = CN_REMOTE,
 };
-#endif /* CONSDEV_DUART */
 
 /*
  * Function prototypes
@@ -170,6 +151,7 @@ int cpu_exec_aout_makecmds(struct lwp *, struct exec_package *);
 void machine_userret(struct lwp *);
 int sys_sysarch(struct lwp *, void *, register_t *);
 void straytrap(int, u_short);
+void cmmc68_monitor_vectors(void);
 void machine_init(paddr_t);
 
 /*
@@ -214,10 +196,19 @@ badbaddr(void *addr)
 }
 
 /*
- * Ramdisk info from bootloader (saved in locore.s _start)
+ * Bootloader handoff (saved in locore.s _start)
  */
-extern volatile uint32_t ramdisk_size;
-extern volatile uint32_t ramdisk_va;
+extern volatile uint32_t cmmc68_image_pa;	/* MRAM image base */
+extern volatile uint32_t cmmc68_boot_flags;	/* CMMC68_BOOT_* */
+extern volatile uint32_t ramdisk_size;		/* root image size */
+extern volatile uint32_t ramdisk_va;		/* root image VA (FS window) */
+extern volatile uint32_t ramdisk_pa;		/* root image PA (MRAM) */
+
+/* Kernel placement (pmap.c) */
+extern paddr_t kernel_text_pa, kernel_data_pa;
+
+/* Stack guard size for exec (kern/exec_subr.c, sysctl vm.guard_size) */
+extern unsigned int user_stack_guard_size;
 
 /*
  * Boot information
@@ -248,7 +239,7 @@ int avail_start, avail_end;
 void
 bootinfo_init(void)
 {
-	bootinfo.bi_memsize = 0x800000;	/* 8 MB */
+	bootinfo.bi_memsize = CMMC68_RAM_END;	/* 8 MB MRAM + 4 MB SRAM */
 	bootinfo.bi_kernelstart = (uint32_t)kernel_text;
 	bootinfo.bi_kernelend = (uint32_t)end;
 	bootinfo.bi_ramdisk_va = ramdisk_va;
@@ -317,19 +308,23 @@ cpu_reboot(int howto, char *bootstr)
         __asm__ volatile("oriw #0x0700, %%sr" ::: "cc");
 
         /*
-         * Write trampoline to identity-mapped SRAM at 0xFF0000.
+         * Reboot through the ROM monitor: "reset" re-enables the ROM
+         * overlay at 0x0, so the monitor's cold entry is the only sane
+         * continuation; it autoboots the image resident in MRAM again,
+         * so nothing has to be downloaded.  The trampoline is written
+         * to the monitor's SRAM (identity mapped I/O range), which the
+         * monitor reinitialises anyway.
          *   0x4E70       reset
-         *   0x4EF9       jmp abs.l
-         *   0x00FE 0200  0x00FE0200 (bootloader entry)
+         *   0x4EF9       jmp abs.l CMMC68_MON_ENTRY
          */
-        tramp = (volatile uint16_t *)0xFF0000;
+        tramp = (volatile uint16_t *)CMMC68_MON_SRAM_PA;
         tramp[0] = 0x4E70;     /* reset */
         tramp[1] = 0x4EF9;     /* jmp abs.l */
-        tramp[2] = 0x00FE;     /* high word of 0x00FE0200 */
-        tramp[3] = 0x0200;     /* low word of 0x00FE0200 */
+        tramp[2] = (uint16_t)(CMMC68_MON_ENTRY >> 16);
+        tramp[3] = (uint16_t)CMMC68_MON_ENTRY;
 
         /* Jump to trampoline */
-        __asm__ volatile("jmp 0xFF0000");
+        ((void (*)(void))CMMC68_MON_SRAM_PA)();
 
         /* NOTREACHED */
         for (;;);
@@ -395,15 +390,25 @@ cpu_startup(void)
 	softint_bytes = 8192;
 
         printf("cpu_startup: CMMC68 kernel starting\n");
-        printf("  kernel_pa_offset=0x%lx virtual_avail=0x%lx virtual_end=0x%lx\n",
-            (unsigned long)kernel_pa_offset,
+        printf("  image=0x%lx text_pa=0x%lx data_pa=0x%lx\n",
+            (unsigned long)cmmc68_image_pa,
+            (unsigned long)kernel_text_pa,
+            (unsigned long)kernel_data_pa);
+        printf("  virtual_avail=0x%lx virtual_end=0x%lx\n",
             (unsigned long)virtual_avail,
             (unsigned long)virtual_end);
         printf("  physmem=%d avail=%d\n", (int)physmem, uvm_availmem(false));
         if (ramdisk_size > 0)
-                printf("  ramdisk: va=0x%lx size=%lu\n",
+                printf("  root image: va=0x%lx pa=0x%lx size=%lu (read-only)\n",
                     (unsigned long)ramdisk_va,
+                    (unsigned long)ramdisk_pa,
                     (unsigned long)ramdisk_size);
+
+	/*
+	 * The MI default stack guard (1 MB) would eat a seventh of the
+	 * 7 MB user VA; one 64 KB guard below the stack is plenty here.
+	 */
+	user_stack_guard_size = CMMC68_USER_STACK_GUARD;
 
         identifycpu();
 
@@ -425,14 +430,9 @@ cpu_startup(void)
 void
 consinit(void)
 {
-#ifdef CONSDEV_DUART
 	duart_cons_init();
 	duart_consdev.cn_dev = makedev(14, 0);	/* duart cdevsw, channel A */
 	cn_set_tab(&duart_consdev);
-#else
-	cmmc68_consdev.cn_dev = makedev(7, 0);	/* mfpcon cdevsw */
-	cn_set_tab(&cmmc68_consdev);
-#endif
 }
 
 /*
@@ -467,18 +467,52 @@ machine_userret(struct lwp *l)
  * Machine-specific initialization called from locore.s after MMU enabled
  * This is called with the next physical address after kernel
  */
+/*
+ * Forward the MFP interrupt vectors (64-79) to the ROM monitor.
+ *
+ * The MC68901 MFP is wired to IRQ 7 and belongs to the monitor: its Timer A
+ * (cmm register sampler), TX-empty and RX handlers keep the monitor usable
+ * while the kernel runs.  vec_init() has just replaced VBR with the kernel
+ * table; copy the monitor's entries from the table that was active at entry
+ * (saved_vbr, normally the monitor's SRAM copy at 0xFF0000).  Only entries
+ * that point into the monitor ROM are taken, so a boot without the monitor
+ * (simulator -boot, VBR=0) forwards nothing and the vectors stay on badtrap.
+ *
+ * Called from locore.s right after vec_init(), before any interrupt can
+ * be delivered.
+ */
+void
+cmmc68_monitor_vectors(void)
+{
+	void **oldtab = saved_vbr;
+	uintptr_t tab = (uintptr_t)oldtab;
+	int i;
+
+	if (tab < CMMC68_MON_ROM_PA || tab > 0xFFFC00)
+		return;
+
+	for (i = VECI_USRVEC_START; i < VECI_USRVEC_START + 16; i++) {
+		uintptr_t h = (uintptr_t)oldtab[i];
+		if (h >= CMMC68_MON_ROM_PA && h < CMMC68_MON_SRAM_PA)
+			vec_set_entry(i, (void *)h);
+	}
+}
+
 void
 machine_init(paddr_t nextpa)
 {
 	/* Initialize boot information */
 	bootinfo_init();
 
+	if (cmmc68_boot_flags & CMMC68_BOOT_SINGLE)
+		boothowto |= RB_SINGLE;
+
 #ifdef MEMORY_DISK_DYNAMIC
 	/*
-	 * Configure memory disk root from bootloader-loaded ramdisk.
-	 * The ramdisk is mapped by the bootloader at a user-range VA
-	 * (typically 0x800000) with supervisor-only access (no PTE_U).
-	 * md_root_setconf() tells md(4) where to find it.
+	 * Configure the md(4) root from the image the bootloader mapped.
+	 * The root image (initrd or rootfs) stays in MRAM; the bootloader
+	 * maps it read-only and supervisor-only at CMMC68_FSWIN_VA, below
+	 * kernel VA and above user VA, so nothing is copied.
 	 */
 	if (ramdisk_size > 0 && ramdisk_va != 0) {
 		md_root_setconf((void *)(uintptr_t)ramdisk_va,

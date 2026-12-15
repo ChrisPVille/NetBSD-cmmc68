@@ -95,13 +95,35 @@
 #define MR2_STOP2	0x0F	/* 2 stop bits */
 #define MR2_TXCTS	0x10	/* TX CTS flow control */
 
-/* Baud rates with ACR[7]=1 (Baud Rate Set 2) */
-#define CSR_9600	0xBB
-#define CSR_19200	0xCC
-#define ACR_SET2	0x80
+/*
+ * Baud rate selection (3.6864 MHz crystal).
+ * ACR[7] selects the BRG set: 0 = Set 1, 1 = Set 2.
+ * CSR upper nibble = RX clock, lower nibble = TX clock.
+ * (Matches the validated table in cmmc-68 examples/common/cmmc68.h.)
+ *
+ *   Baud   ACR[7]  CSR    Notes
+ *   ----   ------  ---    -----
+ *    300     0     0x44
+ *    600     0     0x55
+ *   1200     0     0x66
+ *   2400     0     0x88
+ *   4800     0     0x99
+ *   9600     0     0xBB
+ *  19200     1     0xCC   Set 2 only
+ *  38400     0     0xCC   Set 1 only  <-- console default
+ *
+ * The console rate is set once, in <machine/cmmc68_mem.h>
+ * (CMMC68_CONS_BAUD / CMMC68_DUART_ACR / CMMC68_DUART_CSR), and shared
+ * with the bootloader.
+ */
+#include <machine/cmmc68_mem.h>
 
-/* Interrupt vector */
-#define DUART_VEC	0x51
+#define DUART_BAUD_ACR	CMMC68_DUART_ACR
+#define DUART_BAUD_CSR	CMMC68_DUART_CSR
+#define DUART_CONS_BAUD	CMMC68_CONS_BAUD
+
+/* Interrupt vector (decimal 88) */
+#define DUART_VEC	0x58
 
 /* RX ring buffer size (must be power of 2) */
 #define DUART_RING_SIZE	256

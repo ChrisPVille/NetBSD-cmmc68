@@ -1,229 +1,330 @@
 # NetBSD/cmmc68 Source Tree
 
-NetBSD source tree with the cmmc68 port — a custom MC68010 board with
-24-bit addressing and a custom page-table MMU.
+NetBSD source tree with the cmmc68 port: a custom MC68010 board with a
+24-bit address bus, 8 MB of non-volatile MRAM, 4 MB of SRAM and a custom
+page-table MMU with 128 hardware contexts.
 
 Based on NetBSD 11.99.5 (current as of early 2026).
 
+The machine is designed to be freestanding. The kernel, its root file
+systems and the bootloader are written to MRAM once and run in place
+from there. Nothing is downloaded at boot.
+
 ## Building
 
-The cross-toolchain must be built first (one-time):
+Build the cross-toolchain first (one-time):
 
 ```bash
 ./build.sh -U -m cmmc68 tools
 ```
 
-Then use the wrapper script in the parent directory:
+Then use the wrapper script in the parent `netbsd/` directory:
 
 ```bash
-cd .. && ./netbsd/build.sh      # full build
-./netbsd/build.sh kernel        # kernel only (incremental)
-./netbsd/build.sh ramdisk       # ramdisk only
-./netbsd/build.sh clean         # clean all
+./netbsd/build.sh            # boot + initrd + rootfs + kernel + MRAM image
+./netbsd/build.sh kernel     # kernel only, then re-make the image
+./netbsd/build.sh initrd     # initrd only
+./netbsd/build.sh rootfs     # rootfs only
+./netbsd/build.sh image      # re-make the image from existing parts
+./netbsd/build.sh clean
 ```
 
-Output: `cmmc68.bin` in the parent `netbsd/` directory.
+The wrapper runs `sys/arch/cmmc68/stand/mkmram.py`, which writes:
+
+| File | Contents |
+|------|----------|
+| `cmmc68-mram.bin` | Whole MRAM image (write to PA 0 with the monitor) |
+| `mram-boot.bin`, `mram-kernel.bin`, `mram-initrd.bin`, `mram-rootfs.bin` | Single slots, so one part can be re-written without rewriting the others |
+| `netbsd.gdb` | Kernel with full DWARF, for debugging crash dumps (never loaded) |
+
+`mkmram.py` reads the layout from `cmmc68_mem.h` and the section
+boundaries from the kernel ELF. It fills in the bootloader header
+(sizes, default root, flags, kernel checksum) and refuses images that
+don't fit their slot. Useful options:
+
+- `--default-root initrd|rootfs`
+- `--single`
+- `--no-checksum`
+
+With the wrapper, pass them through `MKMRAM_FLAGS="..."`.
+
+To run in the emulator: `sim -boot cmmc68-mram.bin -pty`. The console is
+on the pty.
+
+**Constants live in one place:** `sys/arch/cmmc68/include/cmmc68_mem.h`.
+It holds physical and virtual layout, MRAM slots, console baud and DUART
+divisors, boot flags and header offsets. It contains only plain
+`#define`s, so the kernel C code, `locore.s`, the bootloader (`boot.S`
+goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
+`mmu.h` and `duartreg.h` derive their values from it.
+
+## Physical Memory
+
+| PA Range | Device | Use |
+|----------|--------|-----|
+| 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
+| 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), DUART 0xFD9000, PIT 0xFDC000 |
+| 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
+| 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
+| 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
+
+The MRAM image is laid out in slots. Offsets are `MRAM_*` in
+`cmmc68_mem.h`:
+
+```
++0x000000  boot      4 KB    header (0x134-0x15B) + PIC bootloader
++0x001000  kernel    1.25 MB netbsd.bin: text+rodata run in place (RO),
+                             followed by the .data image
++0x140000  initrd    1.25 MB static crunchbin root (rescue)
++0x280000  rootfs    5 MB    dynamically linked root (default)
++0x780000  free      512 KB  given to UVM as ordinary pages
+                             (CMMC68_MRAM_FREE_TO_UVM)
+```
+
+Mapping is per page, so any MRAM page can back any VA. Text and the root
+images are read-only in MRAM, which is safest while there is no other
+storage. Everything writable is in SRAM, apart from the residual MRAM
+pages handed to UVM. The only advantage SRAM has over MRAM is extra
+capacity, so MRAM is spent on read-mostly data.
 
 ## Virtual Address Space
 
-24-bit address bus, 16 MB total. Split 12:3:1 between user, kernel, and I/O.
+24-bit, 16 MB, 4 KB pages. Every context contains the same kernel half.
 
 ```
-0x000000 ┌─────────────────────────────────┐
-         │  User space                      │  12 MB (per-process)
-0xC00000 ├─────────────────────────────────┤
-         │  Kernel text/data/bss + free KVA │  3 MB
-0xF00000 ├─────────────────────────────────┤
-         │  I/O devices (identity mapped)   │  1 MB (supervisor-only)
-0xFFFFFF └─────────────────────────────────┘
+0x000000 ┌──────────────────────────────────┐
+         │ User space (per process)         │ 7 MB  (VM_MAXUSER_ADDRESS)
+0x700000 ├──────────────────────────────────┤ ← USRSTACK
+         │ Root FS window (supervisor RO)   │ 5 MB  (temporary, see below)
+0xC00000 ├──────────────────────────────────┤ ← KERNBASE
+         │ Kernel                           │ 3 MB
+0xF00000 ├──────────────────────────────────┤
+         │ I/O, identity mapped, sup. RW    │ 1 MB
+0xFFFFFF └──────────────────────────────────┘
 ```
 
-### Kernel VA Detail
+The **root FS window** (`CMMC68_FSWIN_VA`) maps the selected root image
+read-only from MRAM. md(4) serves it in place (`MEMORY_DISK_RDONLY`), so
+no RAM copy is made. The window will go away once real storage exists.
+Userland built for the 7 MB user space will keep working after that.
 
-Kernel linked at VA 0xC00000, loaded at PA 0x400000 (offset set by bootloader
-MMU mappings, recorded in `kernel_pa_offset`).
+### Kernel VA
 
-| VA Range            | Contents                                   |
-|---------------------|--------------------------------------------|
-| 0xC00000-0xD4EFFF   | Kernel text + data + BSS (~1.3 MB)         |
-| 0xD4F000-0xEFFFFF   | Free KVA (~1.7 MB) for kmem, UBC, pmap     |
-| 0xF00000-0xFCFFFF   | Unmapped / available                       |
-| 0xFD0000-0xFD3FFF   | MMU registers (identity mapped)            |
-| 0xFD9000            | DUART registers                            |
-| 0xFDC000            | PIT registers                              |
-| 0xFE0000-0xFEFFFF   | ROM (64 KB)                                |
-| 0xFF0000-0xFFFFBF   | SRAM (64 KB, reboot trampoline)            |
-| 0xFFFFC0-0xFFFFFF   | MFP registers                              |
+| VA Range | Backing | Contents |
+|----------|---------|----------|
+| 0xC00000-0xCE8FFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xCE9000-0xD02FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xD03000-0xD06FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xD07000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
-### User VA Detail
+(Addresses are for the current kernel; `mkmram.py` prints them.)
 
-Programs link at VA 0x1000 (page 1). Page 0 is an unmapped null-pointer
-guard. Low placement enables m68k 16-bit absolute short addressing for
-the first 32 KB of the address space.
+The dynamic kernel VA (~1.9 MB) is the real limit on process count. A
+process costs about 9 KB of kmem (proc, lwp, vmspace, map entries, file
+table, sigacts) plus an 8 KB u-area. When KVA runs out, allocations
+sleep forever, which hangs the machine rather than failing anything.
+The budget is in `include/param.h`. The main knobs:
+
+| Knob | Value |
+|------|-------|
+| `NKMEMPAGES_MAX_DEFAULT` | 832 KB |
+| `MAXPHYS` / `MAXBSIZE` | 16 KB (FFS blocks > 16 KB can't be mounted) |
+| `MAXEXEC` | 1 (256 KB exec_map) |
+| `PAGER_MAP_SIZE` | 64 KB |
+| `BUFPAGES` | 32 |
+| UBC windows | 8 |
+
+`NPROC=40` (in the config) keeps fork returning EAGAIN before KVA runs
+out.
+
+### User VA
+
+Programs link at 0x1000; page 0 is an unmapped NULL guard.
 
 ```
-0x000000 ┌─────────────────────────────────┐
-         │  Null guard (unmapped)           │  4 KB (1 page)
-0x001000 ├─────────────────────────────────┤
-         │  Text (R-X)                      │  ~1.2 MB
-         │  Entry point: 0x10C8             │
-~0x137000├ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┤
-         │  Alignment padding               │
-0x1385C0 ├─────────────────────────────────┤
-         │  Data + BSS (RW-)               │  ~207 KB
-~0x16C000├─────────────────────────────────┤
-         │                                  │
-         │  brk() / mmap() arena            │  ~7.5 MB free
-         │  brk() grows upward              │
-         │  mmap() hints from data end      │
-         │                                  │
-0x900000 ├─────────────────────────────────┤
-         │  Stack guard (PROT_NONE)         │  1 MB (hard fault on access)
-0xA00000 ├─────────────────────────────────┤
-         │  Stack noaccess (PROT_NONE)      │  1.5 MB (demand-fault growth)
-0xB80000 ├─────────────────────────────────┤
-         │  Stack (RW-, grows downward)     │  512 KB initial (DFLSSIZ)
-         │  SP starts at USRSTACK           │
-0xC00000 └─────────────────────────────────┘  ← USRSTACK
+0x000000  NULL guard (unmapped)
+0x001000  text, data, bss; brk() grows up
+          +1 MB gap (CMMC68_MMAP_GAP), then the first mmap / ld.elf_so
+          ...  mmap arena
+0x600000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
+          accessible (DFLSSIZ); 64 KB guard below it
+0x700000  USRSTACK
 ```
 
-Sizes shown are for the current crunchbin (~41 programs). The layout adapts
-to whatever ELF is exec'd — only USRSTACK and the stack reservation are fixed.
+`VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`.
+exec_elf maps the dynamic linker exactly there, so the gap is what
+leaves room for the program's bss and early brk(). Without the gap, the
+interpreter mapping collided with the program's data segment and every
+dynamic exec failed with ENOMEM.
 
-#### Resource Limits
+| Limit | Default | Maximum |
+|-------|---------|---------|
+| Data  | uncapped (VM_MAXUSER_ADDRESS) | same |
+| Stack | 512 KB | 1 MB (exec reserves MAXSSIZ up front) |
 
-| Limit   | Default    | Maximum    | Notes                              |
-|---------|------------|------------|------------------------------------|
-| Data    | 12 MB      | 12 MB      | Uncapped (VM_MAXUSER_ADDRESS)      |
-| Stack   | 512 KB     | 2 MB       | exec reserves MAXSSIZ upfront      |
+## MMU and pmap
 
-Data limits are effectively uncapped — brk() grows freely until uvm_map
-detects a collision with the stack reservation or an mmap'd region.
+- 128 contexts × 4096 16-bit PTEs, 4 KB pages.
+- PTE: `EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)`. M means mapped.
+- Rev 1 hardware requires EX on every valid page.
+- RW and U are independent, so a supervisor write to a read-only page
+  faults.
+- Faults arrive as bus errors.
+- Control register 0xFD0001 (write-only): bit 7 = enable, bits 0-6 =
+  context. Writing it also banks the 8 KB PTE window at 0xFD2000 to that
+  context.
 
-Stack limits must be explicit because `exec_subr.c` reserves the full MAXSSIZ
-as PROT_NONE address space during exec. Setting MAXSSIZ too large would
-overlap the text segment.
+The pmap (`cmmc68/pmap.c`, helpers in `cmmc68/ctx_subr.s`) uses the
+contexts directly, with no software page tables:
 
-The mmap hint address (`VM_DEFAULT_ADDRESS_BOTTOMUP`) is overridden to hint
-right after the data segment rather than using the default `data_addr + maxdmap`
-formula, which would overflow the 24-bit user VA.
+- **Context 0 is the kernel's.** User pmaps get a context on first
+  activation. When all 127 are in use, the least recently used one is
+  stolen: its mappings are removed and it reloads by faulting. The
+  current context and wired pmaps are never stolen. A context switch is
+  a single register write.
+- **Kernel PTEs** for the dynamic range are kept in a shadow array and
+  broadcast to every live context. A newly allocated context is filled
+  from the shadow and has its user half cleared.
+- **PV lists** (from a pool) track every managed mapping, for
+  page_protect/remove and for reference/modified emulation. REF is set
+  on fault/enter. Pages are first mapped read-only and become RW (with
+  MOD set) on the first write fault.
+- **Other contexts** are reached through `mmu_ctx_*`. Those helpers mask
+  to IPL 7, switch to a private stack (the PTE window is banked) and
+  restore the context register afterwards.
+- `-DCMMC68_PMAP_NCTX=n` limits the number of contexts the pmap uses,
+  to exercise stealing.
 
-## MMU
-
-Custom hardware MMU with:
-- 128 contexts (one per process, selected by context register)
-- 4096 PTEs per context (covers full 24-bit / 16 MB VA)
-- 4 KB pages
-- 16-bit PTEs: `[valid:1][user:1][write:1][exec:1][ppn:12]`
-
-The kernel accesses PTEs through an 8 KB page table window at VA 0xFD2000.
-Context and control registers are at VA 0xFD0000.
-
-See `sys/arch/cmmc68/include/mmu.h` and `sys/arch/cmmc68/cmmc68/pmap.c`.
+The pmap was stress-tested in the emulator with 16 and with 128
+contexts. The test forked up to 40 concurrent children, checked
+copy-on-write of .data and bss in every child, and went past the
+process limit.
 
 ## Boot Sequence
 
-1. **ROM overlay** — CPU fetches reset vectors from ROM at PA 0x000000
-2. **Bootloader** (`stand/boot/boot.s`) — Copies itself to SRAM, sets up
-   MMU page tables mapping kernel VA 0xC00000 → PA 0x400000, maps I/O
-   1:1, enables MMU, jumps to kernel entry
-3. **locore.s `_start`** — Sets up supervisor stack, initializes BSS,
-   records ramdisk location, calls `main()`
-4. **Kernel init** — `cpu_startup()` → autoconfiguration → mountroot → init
-5. **Userspace** — `/sbin/init` runs `/etc/rc` then spawns `getty` on console
+1. **Reset**: the ROM overlay provides the first vectors and turns itself
+   off. The monitor at 0xFE0200 enters the MRAM image at +0x200, with the
+   MMU off. The `reset` instruction re-enables the overlay, so a kernel
+   reboot goes back through the monitor.
+2. **Bootloader** (`stand/boot/boot.S`, 4 KB, PIC, never writes to MRAM):
+   1. Sets the console to 38400 8N1.
+   2. Validates the header magic and the kernel checksum.
+   3. Gives a ~1 s prompt: `[i]nitrd [r]ootfs [s]ingle`.
+   4. Copies the kernel .data image to SRAM 0x800000.
+   5. Writes the static map into all 128 contexts:
+      - text: MRAM, RO
+      - data/bss: SRAM, RW
+      - FS window: RO
+      - I/O
+   6. Enables the MMU and jumps to KERNBASE.
+3. **locore.s**:
+   1. Saves the handoff registers:
+      - d1 = image PA
+      - d2 = flags
+      - d3/d4/d5 = root size/VA/PA
+   2. Clears bss.
+   3. `pmap_bootstrap1()` reads the bootloader's PTEs to find where text
+      and data really are.
+4. **Kernel init**:
+   1. `pmap_bootstrap2()` loads free SRAM and residual MRAM into UVM.
+   2. Autoconfiguration.
+   3. Mounts md0 from the FS window.
+   4. Starts `/sbin/init`.
+5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB) and `/var`
+   (512 KB) because the root is read-only, then init starts getty on the
+   console.
 
-## Ramdisk
+The default root and single-user mode come from header flags written by
+`mkmram.py`. A key pressed at the prompt overrides them.
 
-The crunchbin is a single statically-linked ELF containing 41 programs:
-cat, chmod, chown, cp, date, dd, df, dmesg, echo, expr, getty, head,
-hostname, id, init, kill, less, ln, login, ls, mkdir, mknod, mount,
-mount_ffs, mv, ps, pwd, reboot, rm, sh, sleep, stty, sync, sysctl,
-tail, tee, test, umount, uname, vmstat, wc, who.
+## Root File Systems
 
-The crunchbin is linked at VA 0x1000 with `-z max-page-size=0x1000` to
-match the 4 KB MMU page size. The crunchgen strip step is configured to
-retain `.eh_frame` (via CRUNCHENV override of OBJCOPY_REMOVE_FLAGS) because
-removing it would collapse the inter-segment alignment padding and break
-ELF page congruency.
+Both images are big-endian FFS with 4 KB blocks, mounted **read-only**
+from MRAM:
 
-The ramdisk is a big-endian FFS image (~1.4 MB) embedded into the kernel
-binary by `mdsetimage`. Init runs in multi-user mode (SMALLPROG=0 in the
-ramdisk Makefile prevents LETS_GET_SMALL).
+- `distrib/cmmc68/initrd/`: a statically linked crunchbin
+  (init, sh, getty, login, mount, mount_tmpfs, ls, cp, ps, ...). This is
+  the rescue root.
+- `distrib/cmmc68/rootfs/`: dynamically linked binaries plus
+  ld.elf_so/libc. This is the default root.
 
-Configuration: `distrib/cmmc68/ramdisk/`
+Anything that needs to write goes to tmpfs (`/tmp`, `/var`). A
+read-write mount of md0 fails with EROFS.
+
+## Console
+
+DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
+Kernel printf is polled. `/dev/console` (major 0 → duart 14,0),
+`/dev/tty00` and `/dev/tty01` are interrupt driven: IRQ 2, vector 0x58,
+RX drained in a softint. The DUART is set up from `mainbus_attach`
+through `duart_hw_init()` with a static softc, because the autoconf path
+isn't used (see Known Issues).
 
 ## Key Port Files
 
 ```
 sys/arch/cmmc68/
-  cmmc68/
-    locore.s          Reset entry, trap vectors, context switch, copyin/out
-    machdep.c         cpu_startup, consinit, cpu_reboot, bus_space
-    pmap.c            Page table management (128 contexts, TLB-less)
-    trap.c            Trap dispatch, syscall return, exframesize[8]=50
-    intr.c            Vectored interrupt dispatch
-    mfp.c             MC68901 MFP low-level (polled TX, interrupt RX)
-    mfpcon.c          MFP console tty (softint RX, line discipline, cnputc)
-    pit.c             MC68230 PIT (100 Hz system clock)
-    duart.c           MC68681 DUART (hardware init only)
-    clock.c           hz=100 clock interface
-    mainbus.c         Bus attachment (manual device init)
-    autoconf.c        Autoconfiguration glue
-    mem.c             /dev/mem, /dev/kmem
-    stubs.c           Unimplemented kernel stubs
-  conf/
-    CMMC68            Kernel config (options, devices, pseudo-devices)
-    files.cmmc68      Source file list for config(1)
-    kern.ldscript     Kernel linker script (text at 0xC00000)
-    std.cmmc68        Standard machine options
-    majors.cmmc68     Device major numbers
   include/
-    vmparam.h         Address space layout, resource limits, mmap hint
-    mmu.h             MMU register definitions and PTE format
-    param.h           PAGE_SIZE=4096, NKMEMPAGES defaults
-    pte.h             PTE bits (PTE_V, PTE_U, PTE_W, PTE_EX, PTE_PPN)
-    intr.h            IPL definitions
-    cpu.h             cpu_info, AST, need_resched
-    frame.h           Trap frame layout
-    vectors.h         Interrupt vector assignments
-    trap.h            Trap type definitions
-    ...               (~50 headers total)
-  stand/boot/
-    boot.s            Bootloader (MMU setup, kernel load, handoff)
-    boot.ld           Bootloader linker script
-
-distrib/cmmc68/ramdisk/
-    Makefile          Crunchbin + FFS image build
-    list              Ramdisk file list (symlinks, devices, dirs)
-    etc.rc            /etc/rc for multi-user boot
-    dot.profile       Shell profile (PATH, TERM=vt100, emacs mode)
-    gettytab          Getty config
-    master.passwd     Root account (no password)
-    mtree.cmmc68      Directory hierarchy spec
-    motd              Message of the day
-
-etc/etc.cmmc68/
-    ttys              Console getty configuration
-    MAKEDEV.conf      Device node creation rules
+    cmmc68_mem.h      Single source of layout/console/boot constants
+    vmparam.h         VA layout, USRSTACK, MAXSSIZ, mmap gap
+    param.h           PAGE_SIZE, MAXPHYS, kernel VA budget (NKMEMPAGES)
+    pmap.h            pmap + vm_page_md (PV list, ref/mod attrs)
+    mmu.h             MMU registers and PTE bits
+    duartreg.h        MC68681 registers and baud table
+  cmmc68/
+    locore.s          Reset entry, handoff, vectors, context switch, copyin/out
+    pmap.c            Context-based pmap (see above)
+    ctx_subr.s        Cross-context PTE access helpers
+    machdep.c         cpu_startup, consinit, cpu_reboot (via monitor), root setup
+    trap.c            Trap/bus-error dispatch, syscalls
+    intr.c            Vectored interrupt dispatch
+    duart.c           MC68681: console + tty driver
+    pit.c             MC68230 PI/T: 100 Hz clock
+    clock.c           Clock glue
+    mainbus.c         Manual device init (no config_search)
+  conf/
+    CMMC68            Kernel config
+    kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
+                      .eh_frame discarded)
+  stand/
+    boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
+    mkmram.py         MRAM image builder
+distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
+    Makefile, list, etc.rc, gettytab, master.passwd, ...
+etc/etc.cmmc68/ttys   Console getty (std.38400)
 ```
 
 ## Out-of-Tree Modifications
 
-These shared NetBSD source files have cmmc68-specific changes:
+These shared NetBSD sources have cmmc68-specific changes:
 
 | File | Change |
 |------|--------|
-| `sys/uvm/uvm_km.c` | Disable vmem qcache for arenas < 2 MB; reduce to 4-page quantum cache for arenas < 64 MB (prevents 64 KB pool allocations that exhaust small KVA) |
+| `sys/uvm/uvm_km.c` | Disables the vmem qcache for arenas < 2 MB and uses a 4-page quantum cache for arenas < 64 MB, preventing 64 KB pool allocations that exhaust small KVA |
 | `sys/uvm/uvm_bio.c` | pmap_kremove in ubc_init for stale PTE cleanup |
-| `sys/crypto/aes/aes_impl.c` | NO_CRYPTO_SELFTEST guard |
-| `sys/crypto/aes/aes_ccm.c` | NO_CRYPTO_SELFTEST guard |
-| `sys/crypto/blake2/blake2s.c` | NO_CRYPTO_SELFTEST guard |
-| `sys/crypto/chacha/chacha_impl.c` | NO_CRYPTO_SELFTEST guard |
+| `sys/dev/md.c` | `MEMORY_DISK_RDONLY`: opening a fixed image for writing, or writing to it, fails with EROFS |
+| `sys/conf/files` | `MEMORY_DISK_RDONLY` added to opt_md.h |
+| `sys/crypto/{aes,blake2,chacha}/...` | NO_CRYPTO_SELFTEST guard |
 | `bin/sh/Makefile` | SH_FULL guard around SMALLPROG (libedit in ramdisk sh) |
 
 ## Known Issues
 
-1. **config_search crash** — T_FMTERR on format error during device
-   autoconfiguration; workaround: manual device init in mainbus_attach.
-2. **DUART tty not connected** — MC68681 hardware initialized with interrupt
-   vector, but softint/tty layer not yet attached.
+1. **config_search crash**: a T_FMTERR (format error) during device
+   autoconfiguration. Workaround: mainbus initializes devices by hand
+   (`pit_timer_init`, `duart_hw_init`).
+2. **Userland startup (in progress)**: with `-fPIC -msep-data`, %a5 is
+   the GOT pointer.
+   - The static crunchbin's `___start` uses %a5 before anything sets it.
+     crt0 doesn't set it and the kernel's setregs clears it, so the
+     initrd init faults straight away.
+   - The dynamic ld.elf_so sets %a5 itself but jumps to an unrelocated
+     address.
+   - The kernel side was verified with a freestanding init: exec, fork,
+     COW and console tty read/write all work.
+3. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
+   hangs the machine. NPROC=40 avoids this for typical processes; very
+   heavy ones (many mappings or open files) could still reach it.
+4. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+   the old memory map, where the kernel was loaded into RAM at boot.

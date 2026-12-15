@@ -10,22 +10,24 @@
 #ifndef _CMMC68_MMU_H_
 #define _CMMC68_MMU_H_
 
+#include <machine/cmmc68_mem.h>
+
 /*
  * MMU Control Register address (byte at low byte of word, big-endian)
  */
-#define	MMU_CTRL_REG		0xFD0001
+#define	MMU_CTRL_REG		CMMC68_MMU_CTRL
 #define	MMU_CTRL_REG_SIZE	8
 
 /*
  * MMU Control Register bits
  */
-#define	MMU_CTRL_ENABLE		0x80	/* Bit 7: MMU enable */
-#define	MMU_CTRL_CTX_MASK	0x7F	/* Bits 0-6: Context ID */
+#define	MMU_CTRL_ENABLE		CMMC68_MMU_ENABLE/* Bit 7: MMU enable */
+#define	MMU_CTRL_CTX_MASK	CMMC68_MMU_CTX_MASK/* Bits 0-6: Context ID */
 
 /*
  * MMU Page Table Window address
  */
-#define	MMU_PAGETABLE_WIN	0xFD2000
+#define	MMU_PAGETABLE_WIN	CMMC68_MMU_PTW
 #define	MMU_WINDOW_SIZE		0x2000	/* 8KB = 4096 entries × 2 bytes */
 
 /*
@@ -58,6 +60,6 @@
 /*
  * Number of contexts (address spaces)
  */
-#define	MMU_NCONTEXTS	128
+#define	MMU_NCONTEXTS	CMMC68_NCONTEXTS
 
 #endif /* _CMMC68_MMU_H_ */
