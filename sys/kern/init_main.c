@@ -666,13 +666,23 @@ main(void)
 	module_init_class(MODULE_CLASS_ANY);
 	module_builtin_require_force();
 
+	/*
+	 * Finalize configuration now that all real devices have been
+	 * found.  This needs to be done before the root device is
+	 * selected, since finalization may create the root device.
+	 */
 	config_finalize();
 
 	sysctl_finalize();
 
+	/*
+	 * Now that autoconfiguration has completed, we can determine
+	 * the root and dump devices.
+	 */
 	cpu_rootconf();
 	cpu_dumpconf();
 
+	/* Mount the root file system. */
 	do {
 		domountroothook(root_device);
 		if ((error = vfs_mountroot())) {
@@ -830,6 +840,10 @@ configure2(void)
 	 */
 	config_twiddle_fn(NULL);
 
+	/*
+	 * Create threads to call back and finish configuration for
+	 * devices that want interrupts enabled.
+	 */
 	config_create_interruptthreads();
 }
 
@@ -1080,7 +1094,12 @@ start_init(void *arg)
 		 * Move out the file name (also arg 0).
 		 */
 		i = strlen(path) + 1;
-		printf("init: trying %s\n", path);
+#ifdef DEBUG
+		aprint_normal("init: copying out path `%s' %d\n", path, i);
+#else
+		if (boothowto & RB_ASKNAME || path != initpaths[0])
+			printf("init: trying %s\n", path);
+#endif
 		arg0 = STACK_ALLOC(ucp, i);
 		ucp = STACK_MAX(arg0, i);
 		if ((error = copyout(path, arg0, i)) != 0)
@@ -1111,9 +1130,9 @@ start_init(void *arg)
 			KERNEL_UNLOCK_LAST(l);
 			return;
 		}
-		if (error != ENOENT)
-			printf("exec %s: error %d\n", path, error);
+		printf("exec %s: error %d\n", path, error);
 	}
+	printf("init: not found\n");
 	panic("no init");
 copyerr:
 	panic("copyout %d", error);

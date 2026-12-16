@@ -394,37 +394,51 @@ small and unlikely to conflict.
 | `build.sh` | `MACHINE=cmmc68 MACHINE_ARCH=m68000` |
 | `share/mk/bsd.own.mk` | Adds cmmc68 to `MACHINES.m68000`. Turns off `MKPIE` for m68000, which affects sun2 too (the userland is static, and 68010 PIC doesn't work without toolchain changes) |
 | `tools/headerlist` | cmmc68 `disklabel.h`, `elf_machdep.h` |
-| `sys/arch/m68k/include/Makefile` | Installs `m68k/fcode.h`, which cmmc68's `<machine/fcode.h>` includes |
-| `sys/arch/m68k/include/fcode.h` | `!__ASSEMBLER__` guard around the inline functions, because cmmc68's `asm.h` includes it. **Could be port-local:** `asm.h` could define the few `FC_*` constants itself |
 
 ### Kernel: functional changes
 
 | File | Change | Needed? |
 |------|--------|---------|
 | `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
-| `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. Also adds an unused `error` variable and a blank line (noise). | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
+| `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c`, `chacha/chacha_impl.c` | A `NO_CRYPTO_SELFTEST` guard skips the boot-time known-answer tests, which are slow on a 68010. The config sets it in `CPPFLAGS`. | Optional; it saves boot time. Off by default. |
-| `sys/uvm/uvm_physseg.c` | `uvm_physseg_plug()` adds the pages to `physmem`. Every port that sets `physmem` itself would double count. | **No, should move:** set `physmem` in `pmap_bootstrap2()`, as other ports do, then revert. |
-| `sys/uvm/uvm_bio.c` | `pmap_kremove()` of the UBC window in `ubc_init()`. Written for when the bootloader pre-mapped all kernel VA. | **Probably not any more.** The bootloader now leaves dynamic kernel VA invalid. Revert and retest. |
-| `sys/uvm/uvm_pdaemon.c` | The pagedaemon sleeps one second (`kpause`) when it has nothing to do instead of looping. A workaround for busy looping when KVA ran out. Changes pagedaemon behavior on every port. | **Probably not.** KVA is no longer the limit (8 MB, RAM runs out first). Revert and retest with the fork-until-out-of-memory test. |
-| `sys/kern/subr_autoconf.c` | `mountroot_config_threads` 2 → 0: skips two mountroot config kthreads (saves ~16 KB of u-areas). | Optional. Small saving; affects every port. |
-| `sys/kern/init_main.c` | Always prints "init: trying"; hides ENOENT exec errors; drops "init: not found"; removes comments. | **No:** cosmetic. Revert. |
-| `sys/kern/kern_synch.c` | `#include <m68k/pcb.h>` in an MI file (breaks non-m68k kernels), plus braces and marker comments. | **No:** debugging leftovers. Revert. |
 
-### Kernel: no functional effect
+### Reverted
 
-These differ from upstream only by whitespace, blank lines, comments,
-an equivalent rewrite, or the removal of `DEBUG`-only printfs. They can
-all be reverted with no effect on the port, and doing so removes most of
-the merge-conflict surface:
+These were changed at some point during bring-up and are now back to
+upstream:
 
-`sys/arch/m68k/m68k/m68k_syscall.c`, `sys/arch/m68k/m68k/switch_subr.s`,
-`sys/dev/md_root.c`, `sys/kern/exec_elf.c`, `sys/kern/kern_exec.c`,
-`sys/kern/kern_fork.c`, `sys/kern/kern_lwp.c`, `sys/kern/kern_rwlock.c`,
-`sys/kern/kern_softint.c`, `sys/kern/kern_timeout.c`,
-`sys/kern/subr_vmem.c`, `sys/kern/vfs_lookup.c`, `sys/kern/vfs_mount.c`,
-`sys/kern/vfs_syscalls.c`, `sys/ufs/ufs/ufs_lookup.c`,
-`sys/uvm/uvm_fault.c`.
+- `sys/uvm/uvm_page.c`: an old change caused the hang at "MMU BOOT" on
+  reboot.
+- Leftovers with no functional effect (whitespace, comments, removed
+  `DEBUG` printfs, equivalent rewrites): `m68k_syscall.c`,
+  `switch_subr.s`, `md_root.c`, `exec_elf.c`, `kern_exec.c`,
+  `kern_fork.c`, `kern_lwp.c`, `kern_rwlock.c`, `kern_softint.c`,
+  `kern_timeout.c`, `subr_vmem.c`, `vfs_lookup.c`, `vfs_mount.c`,
+  `vfs_syscalls.c`, `ufs_lookup.c`, `uvm_fault.c`, and the noise in
+  `uvm_km.c`.
+- `kern_synch.c` (an m68k header included in MI code) and
+  `init_main.c` (changed init messages): debugging leftovers.
+- `uvm_physseg.c` added every loaded segment to `physmem`, which would
+  double count on any port that sets it. `pmap_bootstrap2()` now sets
+  `physmem` itself, to the same value.
+- `uvm_bio.c` unmapped the UBC window, and `uvm_pdaemon.c` made an idle
+  pagedaemon sleep for a second. Both worked around problems from when
+  the bootloader mapped all of kernel VA and KVA ran out; the bootloader
+  now leaves dynamic KVA invalid, and there are 8 MB of it.
+- `subr_autoconf.c` skipped the two mountroot config threads. They are
+  joined and freed once root is mounted, so the saving was temporary.
+- `m68k/include/fcode.h` and `m68k/include/Makefile`: an
+  `__ASSEMBLER__` guard and an install of `m68k/fcode.h`. The port's
+  `asm.h` already defines the `FC_*` constants for assembly, and the
+  port no longer installs `<machine/fcode.h>`, like the other m68k
+  ports.
+- `usr.bin/login/common.c` let root log in on any tty missing from
+  `/etc/ttys`. Both roots ship `etc/etc.cmmc68/ttys`, where the console
+  is `secure`.
+- The 68010 mutex stubs and `__muldi3` briefly lived in the shared
+  m68k code; they are in port files now (`mutex_stubs.s`,
+  `muldi3_68010.s`).
 
 ### Userland and build
 
@@ -433,7 +447,6 @@ the merge-conflict surface:
 | `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables -fno-unwind-tables`. Unwind tables add ~15% to every binary, and nothing on the port uses them. Affects sun2 too. | Optional (size). |
 | `lib/libc/Makefile` | `MKLIBCMIN` option for a reduced libc | For the crunched roots |
 | `usr.bin/login/Makefile` | No `LOGIN_CAP` in crunched builds | For the crunched roots |
-| `usr.bin/login/common.c` | `rootterm()` allows root on a tty that `getttynam()` can't find. **This weakens login security.** The reason isn't recorded; `/dev/console` is listed as secure in `etc/etc.cmmc68/ttys`. | Find out why, then revert. |
 | `etc/MAKEDEV` | Generated file, committed; deleted in the working tree | Repo housekeeping |
 | `.gitignore`, `README.md` | Repo only | n/a |
 
@@ -442,5 +455,4 @@ the merge-conflict surface:
 The toolchain (gcc, binutils) is stock. The 68010 code generation
 problems were avoided rather than patched: the userland is static
 instead of PIC, and the kernel fast paths that the shared m68k code
-builds on `casl` are written in port files. `sys/uvm/uvm_page.c` was
-changed at one point and has been restored to upstream.
+builds on `casl` are written in port files.

@@ -10,6 +10,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input |
 | `mktest.sh` | Compiles a test into a 256 KB FFS root and wraps it in an MRAM image |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
+| `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
 | `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`) |
 
@@ -18,6 +19,8 @@ Example:
 ```sh
 ./mktest.sh pmaptest.c /path/to/compile/CMMC68 /tmp/pt
 ./emu_run.py /tmp/pt/cmmc68-mram.bin 200 'init died=>'
+./mktest.sh memtest.c /path/to/compile/CMMC68 /tmp/mt
+./emu_run.py /tmp/mt/cmmc68-mram.bin 200 'init died=>'
 ./mktest.sh contest.c /path/to/compile/CMMC68 /tmp/ct
 ./emu_run.py /tmp/ct/cmmc68-mram.bin 60 'type: =>Z\r'
 ```

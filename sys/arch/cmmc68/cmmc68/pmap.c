@@ -619,18 +619,22 @@ pmap_bootstrap2(void)
 
 	/*
 	 * Physical memory: SRAM after the kernel's static data, then
-	 * (optionally) the residual MRAM past the image slots.
+	 * (optionally) the residual MRAM past the image slots.  physmem
+	 * counts the pages given to UVM.
 	 */
 	start = KDATA_VTOP(kernel_static_end);
 	end = CMMC68_SRAM_PA + CMMC68_SRAM_SIZE;
 	uvm_page_physload(atop(start), atop(end), atop(start), atop(end),
 	    VM_FREELIST_DEFAULT);
+	physmem = atop(end - start);
 #if CMMC68_MRAM_FREE_TO_UVM
 	start = cmmc68_image_pa + MRAM_FREE_OFF;
 	end = CMMC68_MRAM_PA + CMMC68_MRAM_SIZE;
-	if (start < end)
+	if (start < end) {
 		uvm_page_physload(atop(start), atop(end), atop(start),
 		    atop(end), VM_FREELIST_DEFAULT);
+		physmem += atop(end - start);
+	}
 #endif
 
 	/* lwp0 */
