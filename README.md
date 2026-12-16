@@ -32,7 +32,8 @@ Everything below has been checked in the emulator.
 **Not yet**
 - No storage or network hardware: the only disk is the read-only md
   root, and there is no swap and no persistent writable file system.
-- Exec is slow: each command takes about 1-2 s to start.
+- Exec is slow: starting a command from the shell costs ~4.6M cycles
+  (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
 - The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
   the old memory map, where the kernel was loaded into RAM at boot.
@@ -334,6 +335,12 @@ mix with the idle overhead subtracted.
 | 100 Hz, 68010 `__muldi3` only | 22.6% | 15.8 s |
 | 100 Hz, + mutex stubs | 19.8% | 14.3 s |
 | 50 Hz, + mutex stubs (current) | 12.6% | 14.2 s |
+
+`sys/arch/cmmc68/test/PERFORMANCE.md` describes a cycle-based
+performance suite (`perftest.c`, `perf.py`) with a baseline and history
+table. Run it after any change that might affect speed. It measures the
+clock tick at ~33K cycles while a process runs, about twice the idle
+figure above.
 
 Two port files provide the fast paths. Neither changes shared code:
 - `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need

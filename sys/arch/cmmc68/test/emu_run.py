@@ -41,7 +41,10 @@ logbuf = []
 exit_on = os.environ.get("EXIT_ON")
 exit_rx = re.compile(exit_on.encode()) if exit_on else None
 seen = b""
+stop_at = 0
 while time.time() - t0 < secs and p.poll() is None:
+    if stop_at and time.time() > stop_at:
+        break
     r, _, _ = select.select([fd, p.stdout], [], [], 0.2)
     if fd in r:
         try:
@@ -51,11 +54,10 @@ while time.time() - t0 < secs and p.poll() is None:
         out += c
         sys.stdout.write(c.decode(errors="replace"))
         sys.stdout.flush()
-        if exit_rx:
+        if exit_rx and not stop_at:
             seen = (seen + c)[-4096:]
             if exit_rx.search(seen):
-                time.sleep(0.5)
-                break
+                stop_at = time.time() + 1.0     # drain the rest of the line
         if script and re.search(script[0][0].encode(), out):
             time.sleep(0.3)
             os.write(fd, script[0][1].encode())

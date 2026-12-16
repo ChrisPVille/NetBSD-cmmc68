@@ -11,6 +11,9 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `mktest.sh` | Compiles a test into a 256 KB FFS root and wraps it in an MRAM image |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
+| `perftest.c` | Kernel microbenchmarks in CPU cycles (syscall, fork, exec, faults, pipes, reads, clock tick). Exit 99 = finished. See `PERFORMANCE.md` |
+| `perf.py` | Performance suite driver: `perf.py micro` runs perftest, `perf.py system` times shell workloads on the rootfs |
+| `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
 | `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`) |
 
