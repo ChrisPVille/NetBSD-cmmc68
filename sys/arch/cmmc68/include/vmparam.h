@@ -24,12 +24,9 @@
  * hardware contexts).  All boundaries come from <machine/cmmc68_mem.h>.
  *
  * VA 0x000000-0x6FFFFF  User space (7 MB, per MMU context)
- * VA 0x700000-0xBFFFFF  FS window: root image in MRAM, supervisor
- *                       read-only, used by md(4).  Temporary until real
- *                       storage exists; userland built for this layout
- *                       stays below it and keeps working afterwards.
- * VA 0xC00000-0xEFFFFF  Kernel (text/rodata in MRAM, data/bss in SRAM,
- *                       then free KVA)
+ * VA 0x700000-0xEFFFFF  Kernel: the static image at KERNBASE (0xC00000;
+ *                       text/rodata in MRAM, data/bss in SRAM) and
+ *                       dynamic KVA below and above it
  * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped,
  *                       supervisor-only)
  */
@@ -41,7 +38,7 @@
 #define	VM_MAX_USER_ADDRESS	((vaddr_t)CMMC68_USER_END)
 #define	VM_MAXUSER_ADDRESS	((vaddr_t)CMMC68_USER_END)
 #define	VM_MIN_ADDRESS		((vaddr_t)0x00000000)
-#define	VM_MIN_KERNEL_ADDRESS	((vaddr_t)CMMC68_KERNBASE)
+#define	VM_MIN_KERNEL_ADDRESS	((vaddr_t)CMMC68_KVA_START)
 #define	VM_MAX_KERNEL_ADDRESS	((vaddr_t)CMMC68_KVA_END)
 
 /*

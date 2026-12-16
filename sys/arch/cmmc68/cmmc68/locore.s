@@ -57,14 +57,14 @@
 /*
  * CMMC68 memory map: see <machine/cmmc68_mem.h>.
  *   VA 0x000000-0x6FFFFF  user (per MMU context)
- *   VA 0x700000-0xBFFFFF  FS window (root image in MRAM, supervisor RO)
- *   VA 0xC00000-0xEFFFFF  kernel: text/rodata in MRAM (RO), data/bss in SRAM
+ *   VA 0x700000-0xEFFFFF  kernel: dynamic KVA, plus the static image at
+ *                         KERNBASE (0xC00000): text/rodata in MRAM (RO),
+ *                         data/bss in SRAM
  *   VA 0xF00000-0xFFFFFF  I/O, identity mapped
  *
  * The bootloader enters at KERNBASE with the MMU on (context 0) and:
  *   %d1 = MRAM image base PA      %d2 = boot flags (CMMC68_BOOT_*)
- *   %d3 = root image size         %d4 = root image VA (0 = none)
- *   %d5 = root image PA
+ *   %d3 = root image size         %d5 = root image PA
  */
 
 /*
@@ -119,7 +119,6 @@ ASENTRY_NOPROFILE(start)
 	movl	%d1, _C_LABEL(cmmc68_image_pa)
 	movl	%d2, _C_LABEL(cmmc68_boot_flags)
 	movl	%d3, _C_LABEL(ramdisk_size)
-	movl	%d4, _C_LABEL(ramdisk_va)
 	movl	%d5, _C_LABEL(ramdisk_pa)
 
 	ASRELOC(tmpstk, %a0)
@@ -558,7 +557,5 @@ GLOBAL(cmmc68_boot_flags)
 	.long	0	| CMMC68_BOOT_* flags
 GLOBAL(ramdisk_size)
 	.long	0	| root image size in bytes (0 = none)
-GLOBAL(ramdisk_va)
-	.long	0	| root image VA (CMMC68_FSWIN_VA or 0)
 GLOBAL(ramdisk_pa)
 	.long	0	| root image PA (in MRAM)

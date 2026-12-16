@@ -22,11 +22,14 @@
  *      without already being mapped):
  *        kernel text+rodata  -> MRAM kernel slot, supervisor RO
  *        .data/.bss/extra    -> SRAM, supervisor RW
- *        FS window           -> selected root image in MRAM, supervisor RO
  *        I/O 0xF00000-       -> identity, supervisor RW
- *      Context 0 is cleared first and also gets a temporary self-map of
- *      this page.  The kernel clears the user half and fills the dynamic
- *      kernel VA of every other context when it allocates it.
+ *      and invalidate the dynamic kernel VA around the image (0x700000
+ *      up to the image, and from the image's end up to the I/O space):
+ *      the kernel only refreshes the part of it that it has used when
+ *      it allocates a context.  Context 0 is cleared first and also gets
+ *      a temporary self-map of this page.  The kernel clears the user
+ *      half of every other context when it allocates it.  The root
+ *      image is not mapped; the kernel reads it by physical address.
  *   6. Enable the MMU in context 0 and jump to KERNBASE with the handoff
  *      registers described in cmmc68_mem.h.
  *
@@ -66,12 +69,9 @@
 #define	V_TEXTPG	12
 #define	V_DATAPG	14
 #define	V_KPPN		16
-#define	V_RPPN		18
-#define	V_RPAGES	20
 
 #define	PTW(vpn)	(CMMC68_MMU_PTW + (vpn) * 2)
-#define	FSWIN_VPN	(CMMC68_FSWIN_VA >> 12)
-#define	FSWIN_PAGES	(CMMC68_FSWIN_SIZE >> 12)
+#define	KVA_LO_PAGES	((CMMC68_KERNBASE - CMMC68_KVA_START) >> 12)
 
   .global _start
 
@@ -267,8 +267,6 @@ code_start:
     lea     str_rootfs(%pc), %a0
 .Lpicked:
     bsr     puts
-    cmp.l   #CMMC68_FSWIN_SIZE, %d3
-    bhi     err_magic                       /* root image larger than window */
 
     /* Save selection in the scratch block for the context loop */
     move.l  #VARS_PA, %a5
@@ -314,15 +312,6 @@ code_start:
     lsr.l   #8, %d0
     lsr.l   #4, %d0
     move.w  %d0, V_KPPN(%a5)                /* kernel slot first PPN */
-    move.l  V_ROOTPA(%a5), %d0
-    lsr.l   #8, %d0
-    lsr.l   #4, %d0
-    move.w  %d0, V_RPPN(%a5)                /* root image first PPN */
-    move.l  V_ROOTSZ(%a5), %d0
-    add.l   #0xFFF, %d0
-    lsr.l   #8, %d0
-    lsr.l   #4, %d0
-    move.w  %d0, V_RPAGES(%a5)              /* root image pages */
 
     /* ---- Static map in contexts 127..1, then 0 ---- */
     moveq   #CMMC68_NCONTEXTS - 1, %d6
@@ -362,11 +351,7 @@ code_start:
     move.l  %d7, %d2                        /* boot flags */
     move.l  V_ROOTSZ(%a5), %d3              /* root size */
     move.l  V_ROOTPA(%a5), %d5              /* root PA */
-    moveq   #0, %d4
-    tst.l   %d3
-    beq.s   1f
-    move.l  #CMMC68_FSWIN_VA, %d4           /* root VA */
-1:
+    moveq   #0, %d4                         /* reserved */
     /* ---- Enable MMU (context 0); stack moves into kernel static VA ---- */
     move.b  #CMMC68_MMU_ENABLE, CMMC68_MMU_CTRL
     move.l  %d0, %sp
@@ -380,8 +365,12 @@ code_start:
  * In: %a5 = vars.  Clobbers %d0-%d2, %a0.
  * ---------------------------------------------------------------------- */
 map_ctx:
+    /* dynamic KVA below the image: invalid */
+    move.l  #PTW(CMMC68_KVA_VPN), %a0
+    move.w  #KVA_LO_PAGES - 1, %d2
+1:  clr.w   (%a0)+
+    dbra    %d2, 1b
     /* kernel text+rodata: VPN 0xC00.. -> MRAM kernel slot, RO */
-    move.l  #PTW(CMMC68_KERN_VPN), %a0
     move.w  V_KPPN(%a5), %d1
     add.w   #PTE_SRO, %d1
     move.w  V_TEXTPG(%a5), %d2
@@ -390,17 +379,11 @@ map_ctx:
     move.w  #(CMMC68_KDATA_PA >> 12) + PTE_SRW, %d1
     move.w  V_DATAPG(%a5), %d2
     bsr.s   fill_seq
-    /* FS window: root image pages RO, rest of window invalid */
-    move.l  #PTW(FSWIN_VPN), %a0
-    move.w  V_RPPN(%a5), %d1
-    add.w   #PTE_SRO, %d1
-    move.w  V_RPAGES(%a5), %d2
-    bsr.s   fill_seq
-    move.w  #FSWIN_PAGES, %d2
-    sub.w   V_RPAGES(%a5), %d2
+    /* dynamic KVA above the image: invalid up to the I/O space */
     bra.s   2f
 1:  clr.w   (%a0)+
-2:  dbra    %d2, 1b
+2:  cmp.l   #PTW(CMMC68_IO_VPN), %a0
+    blo.s   1b
     /* I/O: identity, supervisor RW */
     move.l  #PTW(CMMC68_IO_VPN), %a0
     move.w  #CMMC68_IO_VPN + PTE_SRW, %d1

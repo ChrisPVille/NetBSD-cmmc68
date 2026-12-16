@@ -89,22 +89,24 @@
 
 /* ------------------------------------------------------------------ */
 /*
- * Virtual address space (12:3:1 user:kernel:I/O at the hardware level).
+ * Virtual address space.
  *
  *   0x000000 - 0x6FFFFF  user (per-context)
- *   0x700000 - 0xBFFFFF  FS window: root filesystem image in MRAM,
- *                        supervisor-only, read-only, identical in every
- *                        context.  Temporary until real storage exists;
- *                        user space never maps here.
- *   0xC00000 - 0xEFFFFF  kernel
+ *   0x700000 - 0xEFFFFF  kernel.  The static image (text/rodata in MRAM,
+ *                        data/bss in SRAM) is linked at CMMC68_KERNBASE;
+ *                        dynamic KVA is everything else in the range,
+ *                        below and above the image.
  *   0xF00000 - 0xFFFFFF  I/O, identity mapped
+ *
+ * The root image in MRAM has no permanent mapping: md(4) reads it a
+ * page at a time through the pmap's scratch slots (MEMORY_DISK_PHYS).
  */
+#define	CMMC68_KVA_START	0x700000
+#define	CMMC68_KVA_VPN		0x700
 #define	CMMC68_KERNBASE		0xC00000
 #define	CMMC68_KERN_VPN		0xC00
 #define	CMMC68_KVA_END		0xF00000
-#define	CMMC68_FSWIN_VA		0x700000
-#define	CMMC68_FSWIN_SIZE	0x500000
-#define	CMMC68_USER_END		0x700000	/* == CMMC68_FSWIN_VA */
+#define	CMMC68_USER_END		0x700000	/* == CMMC68_KVA_START */
 
 /*
  * Kernel physical placement: text+rodata stay in the MRAM kernel slot
@@ -134,7 +136,7 @@
  *   %d1  MRAM image base PA
  *   %d2  boot flags (CMMC68_BOOT_*)
  *   %d3  root image size in bytes (0 = none)
- *   %d4  root image VA (CMMC68_FSWIN_VA, 0 = none)
+ *   %d4  0 (reserved; was the root image VA)
  *   %d5  root image PA
  */
 #define	CMMC68_BOOT_ROOT_INITRD	0x01		/* root is the initrd slot */

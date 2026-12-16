@@ -23,25 +23,28 @@
  * not limited by the pmap.  Reverse mappings are kept in PV lists
  * hanging off struct vm_page_md.
  *
- * Kernel VA (0xC00000-0xFFFFFF) must look the same in every context the
+ * Kernel VA (0x700000-0xFFFFFF) must look the same in every context the
  * kernel may run in.  It is split into:
  *
  *   static   [KERNBASE, kernel_static_end) and I/O 0xF00000-0xFFFFFF.
  *            Written into all 128 contexts by the bootloader (MMU off),
  *            never changed.  Kernel text+rodata are read-only mappings
  *            of the MRAM kernel slot; .data/.bss/lwp0 u-area/msgbuf
- *            are SRAM.
- *   dynamic  [kernel_static_end, CMMC68_KVA_END).  The authoritative
- *            copy is pmap_kshadow[]; every change is broadcast to all
- *            live contexts.  A context that is (re)allocated gets the
- *            dynamic range refreshed from the shadow before first use.
+ *            are SRAM.  pmap_init() reserves this range in kernel_map.
+ *   dynamic  [CMMC68_KVA_START, KERNBASE) and [kernel_static_end,
+ *            virtual_end).  The authoritative copy is pmap_kshadow[];
+ *            every change is broadcast to all live contexts.  A context
+ *            that is (re)allocated gets the dynamic range refreshed from
+ *            the shadow before first use, up to the highest PTE ever
+ *            set in each part (the bootloader cleared the rest in every
+ *            context, and kernel_map allocates first fit from the bottom,
+ *            so usually only the low part is copied).
  *   scratch  the top PMAP_NSCRATCH*2 pages of KVA, used by
- *            pmap_zero_page/pmap_copy_page.  Per context, never
- *            broadcast, always invalid except while in use.
+ *            pmap_zero_page/pmap_copy_page and pmap_copy_from_phys.
+ *            Per context, never broadcast, always invalid except while
+ *            in use.
  *
- * Between them, user and kernel VA the FS window (CMMC68_FSWIN_VA,
- * root image in MRAM, supervisor read-only) is static in every context
- * too; user VA ends at CMMC68_USER_END.
+ * User VA ends at CMMC68_USER_END == CMMC68_KVA_START.
  *
  * Referenced/modified emulation
  * -----------------------------
@@ -92,6 +95,8 @@ paddr_t	pmap_bootstrap1(vaddr_t, paddr_t);
 void	pmap_unwire(pmap_t, vaddr_t);
 void	pmap_zero_page_area(paddr_t, off_t, size_t);
 bool	pmap_pageidlezero(paddr_t);
+void	pmap_copy_from_phys(void *, paddr_t, size_t);
+void	md_phys_read(void *, paddr_t, size_t);
 
 /* ------------------------------------------------------------------ */
 
@@ -99,8 +104,8 @@ bool	pmap_pageidlezero(paddr_t);
 #define	VA_VPN(va)	(((vaddr_t)(va) >> PGSHIFT) & 0xFFF)
 #define	PTE_PA(pte)	((paddr_t)((pte) & PTE_PPN) << PGSHIFT)
 
-#define	KVPN0		CMMC68_KERN_VPN			/* 0xC00 */
-#define	NKPTE		(0x1000 - KVPN0)		/* VPN 0xC00-0xFFF */
+#define	KVPN0		CMMC68_KVA_VPN			/* 0x700 */
+#define	NKPTE		(0x1000 - KVPN0)		/* VPN 0x700-0xFFF */
 #define	USER_NPTE	(CMMC68_USER_END >> PGSHIFT)	/* VPN 0x000-0x6FF */
 /* Hardware contexts in use; CMMC68_PMAP_NCTX (2..128) lowers it to test stealing */
 #ifdef CMMC68_PMAP_NCTX
@@ -124,7 +129,8 @@ bool	pmap_pageidlezero(paddr_t);
 
 CTASSERT(USPACE + round_page(MSGBUFSIZE) <= CMMC68_KSTATIC_EXTRA);
 CTASSERT(CMMC68_USER_END == VM_MAXUSER_ADDRESS);
-CTASSERT(CMMC68_KERNBASE == VM_MIN_KERNEL_ADDRESS);
+CTASSERT(CMMC68_KVA_START == VM_MIN_KERNEL_ADDRESS);
+CTASSERT(CMMC68_KVA_START == CMMC68_USER_END);
 
 /* ------------------------------------------------------------------ */
 
@@ -152,9 +158,11 @@ vaddr_t	kernel_static_end;	/* end of the bootloader's static kernel map */
 /* Bootloader handoff (locore.s) */
 extern volatile uint32_t cmmc68_image_pa;
 
-/* Authoritative kernel PTEs for VPN 0xC00-0xFFF */
+/* Authoritative kernel PTEs for VPN 0x700-0xFFF */
 static uint16_t	pmap_kshadow[NKPTE];
-static u_int	pmap_kdyn_vpn;		/* first dynamic kernel VPN */
+static u_int	pmap_kdyn_vpn;		/* first dynamic VPN above the image */
+static u_int	pmap_klo_top;		/* 1 + highest low dynamic VPN set */
+static u_int	pmap_khi_top;		/* 1 + highest high dynamic VPN set */
 
 /* Contexts */
 static struct pmap *pmap_ctx_owner[NCTX];
@@ -224,8 +232,14 @@ pmap_kpte_set(vaddr_t va, uint16_t pte)
 {
 	u_int vpn = VA_VPN(va);
 
-	KASSERT(vpn >= pmap_kdyn_vpn && va < virtual_end);
+	KASSERT(va >= VM_MIN_KERNEL_ADDRESS && va < virtual_end);
+	KASSERT(vpn < CMMC68_KERN_VPN || vpn >= pmap_kdyn_vpn);
 	pmap_kshadow[vpn - KVPN0] = pte;
+	if (vpn < CMMC68_KERN_VPN) {
+		if (vpn >= pmap_klo_top)
+			pmap_klo_top = vpn + 1;
+	} else if (vpn >= pmap_khi_top)
+		pmap_khi_top = vpn + 1;
 	mmu_bcast_pte(pmap_live_ctx, pmap_nlive, vpn, pte);
 }
 
@@ -404,14 +418,24 @@ pmap_live_del(u_int ctx)
  * shadow; each chunk is atomic with respect to interrupts.
  */
 static void
+pmap_ctx_copy_kva(u_int ctx, u_int vpn, const volatile u_int *topp)
+{
+	u_int n;
+
+	/* *topp is re-read: it may grow between chunks */
+	for (; vpn < *topp; vpn += n) {
+		n = MIN(PMAP_CTX_CHUNK, *topp - vpn);
+		mmu_ctx_copy(ctx, vpn, &pmap_kshadow[vpn - KVPN0], n);
+	}
+}
+
+static void
 pmap_ctx_init(u_int ctx)
 {
 	u_int vpn, n;
 
-	for (vpn = pmap_kdyn_vpn; vpn < CMMC68_IO_VPN; vpn += n) {
-		n = MIN(PMAP_CTX_CHUNK, CMMC68_IO_VPN - vpn);
-		mmu_ctx_copy(ctx, vpn, &pmap_kshadow[vpn - KVPN0], n);
-	}
+	pmap_ctx_copy_kva(ctx, KVPN0, &pmap_klo_top);
+	pmap_ctx_copy_kva(ctx, pmap_kdyn_vpn, &pmap_khi_top);
 	for (vpn = 0; vpn < USER_NPTE; vpn += n) {
 		n = MIN(PMAP_CTX_CHUNK, USER_NPTE - vpn);
 		mmu_ctx_fill(ctx, vpn, PTE_INVALID, n);
@@ -530,7 +554,7 @@ pmap_bootstrap1(vaddr_t kend, paddr_t reloff)
 	extern char __data_start[];
 	vaddr_t kend_r = m68k_round_page(kend);
 
-	kernel_text_pa = PTE_PA(PTW[KVPN0]);
+	kernel_text_pa = PTE_PA(PTW[CMMC68_KERN_VPN]);
 	kernel_data_va = (vaddr_t)__data_start;
 	kernel_data_pa = PTE_PA(PTW[VA_VPN(kernel_data_va)]);
 	kernel_static_end = kend_r + CMMC68_KSTATIC_EXTRA;
@@ -564,17 +588,22 @@ pmap_bootstrap2(void)
 	virtual_avail += m68k_round_page(MSGBUFSIZE);
 	initmsgbuf((void *)va, m68k_round_page(MSGBUFSIZE));
 
-	/* Everything else in KVA is dynamic */
-	virtual_avail = kernel_static_end;
+	/*
+	 * Everything else in KVA is dynamic.  UVM gets the whole range
+	 * from the bottom; pmap_init() takes the static image back out.
+	 */
+	virtual_avail = VM_MIN_KERNEL_ADDRESS;
 	pmap_kdyn_vpn = VA_VPN(kernel_static_end);
+	pmap_klo_top = KVPN0;
+	pmap_khi_top = pmap_kdyn_vpn;
 
 	/* Scratch slots at the very top of KVA, outside UVM's range */
 	virtual_end = VM_MAX_KERNEL_ADDRESS - PMAP_NSCRATCH * 2 * PAGE_SIZE;
 	pmap_scratch_va = virtual_end;
 
 	/*
-	 * Kernel PTE shadow from context 0.  The bootloader cleared
-	 * context 0 before mapping, so the dynamic range is invalid.
+	 * Kernel PTE shadow from context 0.  The bootloader cleared the
+	 * dynamic range in every context.
 	 */
 	for (i = 0; i < NKPTE; i++)
 		pmap_kshadow[i] = PTW[KVPN0 + i];
@@ -616,11 +645,26 @@ pmap_bootstrap2(void)
 void
 pmap_init(void)
 {
+	vaddr_t va;
+
 	/*
 	 * SFC/DFC = user data so copyin/copyout can use "moves".
 	 */
 	setsfc(FC_USERD);
 	setdfc(FC_USERD);
+
+	/*
+	 * kernel_map spans all of KVA, so take the static kernel image
+	 * out of it before anything else is allocated.  So far only the
+	 * boot-time page array and the kmem arena have been placed, both
+	 * at the bottom; this fails if they reached KERNBASE.
+	 */
+	va = CMMC68_KERNBASE;
+	if (uvm_map(kernel_map, &va, kernel_static_end - CMMC68_KERNBASE,
+	    NULL, UVM_UNKNOWN_OFFSET, 0,
+	    UVM_MAPFLAG(UVM_PROT_ALL, UVM_PROT_ALL, UVM_INH_NONE,
+	    UVM_ADV_RANDOM, UVM_FLAG_FIXED | UVM_FLAG_NOMERGE)) != 0)
+		panic("pmap_init: cannot reserve the kernel image in kernel_map");
 
 	pool_init(&pmap_pv_pool, sizeof(struct pmap_pv), 0, 0, 0,
 	    "pmappv", NULL, IPL_VM);
@@ -843,12 +887,9 @@ pmap_extract(pmap_t pm, vaddr_t va, paddr_t *pap)
 	uint16_t pte;
 
 	if (pm == pmap_kernel()) {
-		if (va >= VM_MIN_KERNEL_ADDRESS)
-			pte = pmap_kpte_get(va);	/* kernel VA and I/O */
-		else if (va >= CMMC68_FSWIN_VA)
-			pte = PTW[VA_VPN(va)];		/* static FS window */
-		else
+		if (va < VM_MIN_KERNEL_ADDRESS)
 			return false;
+		pte = pmap_kpte_get(va);		/* kernel VA and I/O */
 	} else {
 		if (va >= VM_MAXUSER_ADDRESS)
 			return false;
@@ -986,7 +1027,9 @@ pmap_scratch_get(paddr_t dst, paddr_t src)
 	KASSERT(d < PMAP_NSCRATCH);
 
 	va = pmap_scratch_va + d * 2 * PAGE_SIZE;
-	PTW[VA_VPN(va)] = pmap_mkpte(dst, VM_PROT_READ | VM_PROT_WRITE, false);
+	if (dst != (paddr_t)-1)
+		PTW[VA_VPN(va)] = pmap_mkpte(dst, VM_PROT_READ | VM_PROT_WRITE,
+		    false);
 	if (src != (paddr_t)-1)
 		PTW[VA_VPN(va) + 1] = pmap_mkpte(src, VM_PROT_READ, false);
 	return va;
@@ -1036,6 +1079,36 @@ pmap_copy_page(paddr_t src, paddr_t dst)
 
 	memcpy((void *)va, (void *)(va + PAGE_SIZE), PAGE_SIZE);
 	pmap_scratch_put(va);
+}
+
+/*
+ * Copy from physical memory to kernel VA a page at a time through a
+ * scratch slot.  md(4) reads the root image in MRAM this way
+ * (MEMORY_DISK_PHYS), so the image needs no permanent KVA.
+ */
+void
+pmap_copy_from_phys(void *dst, paddr_t src, size_t len)
+{
+	char *d = dst;
+	vaddr_t va;
+	size_t off, n;
+
+	while (len > 0) {
+		off = src & PAGE_MASK;
+		n = MIN(len, PAGE_SIZE - off);
+		va = pmap_scratch_get((paddr_t)-1, trunc_page(src));
+		memcpy(d, (char *)va + PAGE_SIZE + off, n);
+		pmap_scratch_put(va);
+		d += n;
+		src += n;
+		len -= n;
+	}
+}
+
+void
+md_phys_read(void *dst, paddr_t src, size_t len)
+{
+	pmap_copy_from_phys(dst, src, len);
 }
 
 /*

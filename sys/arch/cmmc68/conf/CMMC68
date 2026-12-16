@@ -17,13 +17,15 @@ makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 # Maximum number of users
 maxusers	2
 
-# Process limit.  The pmap no longer caps it (user page tables live in the
-# 128 MMU contexts, stolen LRU when exhausted).  Kernel VA does: each
-# process costs ~9 KB of kmem plus an 8 KB u-area, and ~45 minimal
-# processes exhaust the 3 MB kernel VA (see the budget in include/param.h),
-# at which point the kernel hangs instead of failing.  40 (proc0 and init
-# included) keeps fork returning EAGAIN first; measured in the emulator.
-options 	NPROC=40
+# Process limit.  The pmap does not cap it (user page tables live in the
+# 128 MMU contexts, stolen LRU when exhausted), and with the 8 MB kernel
+# VA neither does KVA: each process costs ~9 KB of kmem (1.7 MB free at
+# boot) plus an 8 KB u-area (5 MB of kernel_map free).  Physical memory
+# runs out first, at ~125 minimal processes (UVM then kills processes
+# "out of swap").  100 keeps fork failing with EAGAIN before kmem could
+# run out even for processes twice the minimal size; measured in the
+# emulator (see include/param.h for the KVA budget).
+options 	NPROC=100
 
 # Disable unused subsystems
 no options	AIO			# POSIX async I/O
@@ -47,13 +49,14 @@ options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
 options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
 options		CONSDEV_DUART	# Use DUART channel A as console
 
-# Memory disk for the root filesystem.  The image stays in MRAM and is
-# mapped read-only at CMMC68_FSWIN_VA by the bootloader; md(4) refuses
-# writes (MEMORY_DISK_RDONLY) so a rw mount fails cleanly with EROFS.
+# Memory disk for the root filesystem.  The image stays in MRAM without
+# a mapping; md(4) reads it by physical address (MEMORY_DISK_PHYS) and
+# refuses writes (MEMORY_DISK_RDONLY) so a rw mount fails with EROFS.
 options		MEMORY_DISK_HOOKS
 options		MEMORY_DISK_IS_ROOT
 options		MEMORY_DISK_DYNAMIC
 options		MEMORY_DISK_RDONLY
+options		MEMORY_DISK_PHYS
 
 # Filesystem options
 file-system	FFS		# Fast filesystem

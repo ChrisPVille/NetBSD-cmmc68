@@ -58,30 +58,33 @@
 /*
  * Concurrent exec limit.
  * exec_map size = MAXEXEC * NCARGS (256KB). Default MAXEXEC=16 → 4MB, which
- * exceeds our ~1.9MB free KVA.  Keep at 1 for 256KB exec_map.
+ * would take most of the ~6.9MB of dynamic KVA.  Keep at 1 for a 256KB
+ * exec_map.
  */
 #define	MAXEXEC		1
 
 /*
  * Minimum and maximum sizes of the kernel malloc arena in PAGE_SIZE-sized
  * logical pages.
- * CMMC68 kernel VA: 0xC00000-0xEFFFFF (3MB).  The kernel image is ~1.1MB
- * (no .eh_frame), leaving ~1.9MB of dynamic KVA, split roughly as:
- *   kmem arena (pools, kmem)   832 KB  ~380 KB used at boot
+ * CMMC68 kernel VA: 0x700000-0xEFFFFF (8MB).  The static kernel image at
+ * 0xC00000 takes ~1.1MB, leaving ~6.9MB of dynamic KVA (the root image
+ * in MRAM is read by physical address and takes none), split roughly as:
+ *   kmem arena (pools, kmem)  1792 KB  ~380 KB used at boot
  *   exec_map (NCARGS)          256 KB
  *   pager_map                   64 KB  (PAGER_MAP_SIZE in the config)
  *   UBC windows                 64 KB
  *   buffer cache pools         ~64 KB  (MAXBSIZE chunks, BUFPAGES)
- *   kernel_map (u-areas etc.) ~550 KB  ~15 kernel lwps at boot
+ *   kernel_map (u-areas etc.)  the rest, ~4.6 MB
  * Each process costs ~9 KB of kmem (proc, lwp, vmspace, map entries,
- * filedesc, sigacts, ...) plus an 8 KB u-area, so ~45 minimal processes
- * exhaust KVA -- after which allocations sleep forever (a hang, not an
- * error).  NPROC in the config is set below that so fork fails with
- * EAGAIN first.  vmem qcache is disabled for arenas < 2MB (see uvm_km.c)
- * to avoid 64KB pool page allocations.
+ * filedesc, sigacts, ...) plus an 8 KB u-area.  Once KVA runs out,
+ * allocations sleep forever (a hang, not an error), so the budget must
+ * stay well above what physical memory can support: RAM, not KVA, is
+ * what limits the number of processes now.  vmem qcache is disabled for
+ * arenas < 2MB (see uvm_km.c) to avoid 64KB pool page allocations, so
+ * keep the arena just below that.
  */
 #define	NKMEMPAGES_MIN_DEFAULT	((32 * 1024) >> PAGE_SHIFT)   /* 32KB min */
-#define	NKMEMPAGES_MAX_DEFAULT	((832 * 1024) >> PAGE_SHIFT)  /* 832KB max */
+#define	NKMEMPAGES_MAX_DEFAULT	((1792 * 1024) >> PAGE_SHIFT) /* 1.75MB max */
 
 /*
  * Unified Buffer Cache (UBC) configuration: 8 windows (see the KVA

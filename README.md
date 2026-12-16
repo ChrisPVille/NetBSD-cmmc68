@@ -95,48 +95,55 @@ capacity, so MRAM is spent on read-mostly data.
 ```
 0x000000 ┌──────────────────────────────────┐
          │ User space (per process)         │ 7 MB  (VM_MAXUSER_ADDRESS)
-0x700000 ├──────────────────────────────────┤ ← USRSTACK
-         │ Root FS window (supervisor RO)   │ 5 MB  (temporary, see below)
+0x700000 ├──────────────────────────────────┤ ← USRSTACK, VM_MIN_KERNEL_ADDRESS
+         │ Kernel dynamic VA (low)          │ 5 MB
 0xC00000 ├──────────────────────────────────┤ ← KERNBASE
-         │ Kernel                           │ 3 MB
+         │ Kernel image + dynamic VA (high) │ 3 MB
 0xF00000 ├──────────────────────────────────┤
          │ I/O, identity mapped, sup. RW    │ 1 MB
 0xFFFFFF └──────────────────────────────────┘
 ```
 
-The **root FS window** (`CMMC68_FSWIN_VA`) maps the selected root image
-read-only from MRAM. md(4) serves it in place (`MEMORY_DISK_RDONLY`), so
-no RAM copy is made. The window will go away once real storage exists.
-Userland built for the 7 MB user space will keep working after that.
+The root image is not mapped at all. md(4) reads it from MRAM by
+physical address (`MEMORY_DISK_PHYS`), a page at a time through a pmap
+scratch slot, and refuses writes (`MEMORY_DISK_RDONLY`), so no RAM copy
+is made and no kernel VA is spent on it.
 
 ### Kernel VA
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
+| 0x700000-0xBFFFFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
 | 0xC00000-0xCE8FFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xCE9000-0xD02FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xD03000-0xD06FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xD07000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xCE9000-0xD03FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xD04000-0xD07FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xD08000-0xEF7FFF | dynamic | as above |
 | 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
 (Addresses are for the current kernel; `mkmram.py` prints them.)
 
-The dynamic kernel VA (~1.9 MB) is the real limit on process count. A
-process costs about 9 KB of kmem (proc, lwp, vmspace, map entries, file
-table, sigacts) plus an 8 KB u-area. When KVA runs out, allocations
-sleep forever, which hangs the machine rather than failing anything.
-The budget is in `include/param.h`. The main knobs:
+The kernel map spans 0x700000-0xEF7FFF. `pmap_init` reserves the static
+image in it, so UVM allocates around the kernel. About 6.9 MB is
+dynamic; at boot the kernel prints the free kernel_map and kmem arena
+space. New contexts copy only the kernel PTEs in use (tracked by
+high-water marks), not the whole 8 MB.
+
+RAM, not KVA, is now what limits the process count. A process costs
+about 9 KB of kmem (proc, lwp, vmspace, map entries, file table,
+sigacts) plus an 8 KB u-area; ~125 minimal processes exhaust the 4 MB of
+SRAM, after which UVM kills processes ("out of swap"). The budget is in
+`include/param.h`. The main knobs:
 
 | Knob | Value |
 |------|-------|
-| `NKMEMPAGES_MAX_DEFAULT` | 832 KB |
+| `NKMEMPAGES_MAX_DEFAULT` | 1792 KB (below the 2 MB vmem qcache threshold) |
 | `MAXPHYS` / `MAXBSIZE` | 16 KB (FFS blocks > 16 KB can't be mounted) |
 | `MAXEXEC` | 1 (256 KB exec_map) |
 | `PAGER_MAP_SIZE` | 64 KB |
 | `BUFPAGES` | 32 |
 | UBC windows | 8 |
 
-`NPROC=40` (in the config) keeps fork returning EAGAIN before KVA runs
+`NPROC=100` (in the config) keeps fork returning EAGAIN before RAM runs
 out.
 
 ### User VA
@@ -198,7 +205,8 @@ contexts directly, with no software page tables:
   to exercise stealing.
 
 The pmap was stress-tested in the emulator with 16 and with 128
-contexts. The test forked up to 40 concurrent children, checked
+contexts (`test/pmaptest.c`). The test forks until the process table is
+full (97 concurrent children), checked
 copy-on-write of .data and bss in every child, and went past the
 process limit.
 
@@ -216,14 +224,14 @@ process limit.
    5. Writes the static map into all 128 contexts:
       - text: MRAM, RO
       - data/bss: SRAM, RW
-      - FS window: RO
       - I/O
+      - everything else in the kernel half invalid
    6. Enables the MMU and jumps to KERNBASE.
 3. **locore.s**:
    1. Saves the handoff registers:
       - d1 = image PA
       - d2 = flags
-      - d3/d4/d5 = root size/VA/PA
+      - d3/d5 = root size/PA (d4 is reserved, 0)
    2. Clears bss.
    3. `pmap_bootstrap1()` reads the bootloader's PTEs to find where text
       and data really are.
@@ -231,7 +239,7 @@ process limit.
    1. `pmap_bootstrap2()` loads free SRAM and residual MRAM into UVM.
    2. Autoconfiguration: mainbus probes the PI/T and DUART with
       badaddr and attaches them through `config_search`.
-   3. Mounts md0 from the FS window.
+   3. Mounts md0 from the root image's physical address.
    4. Starts `/sbin/init`.
 5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB) and `/var`
    (512 KB) because the root is read-only, then init starts getty on the
@@ -316,8 +324,8 @@ These shared NetBSD sources have cmmc68-specific changes:
 |------|--------|
 | `sys/uvm/uvm_km.c` | Disables the vmem qcache for arenas < 2 MB and uses a 4-page quantum cache for arenas < 64 MB, preventing 64 KB pool allocations that exhaust small KVA |
 | `sys/uvm/uvm_bio.c` | pmap_kremove in ubc_init for stale PTE cleanup |
-| `sys/dev/md.c` | `MEMORY_DISK_RDONLY`: opening a fixed image for writing, or writing to it, fails with EROFS |
-| `sys/conf/files` | `MEMORY_DISK_RDONLY` added to opt_md.h |
+| `sys/dev/md.c`, `md.h` | `MEMORY_DISK_RDONLY`: opening a fixed image for writing, or writing to it, fails with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical and reads go through the MD hook `md_phys_read()` |
+| `sys/conf/files` | `MEMORY_DISK_RDONLY`, `MEMORY_DISK_PHYS` added to opt_md.h |
 | `sys/crypto/{aes,blake2,chacha}/...` | NO_CRYPTO_SELFTEST guard |
 | `bin/sh/Makefile` | SH_FULL guard around SMALLPROG (libedit in ramdisk sh) |
 | `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables` (no unwind tables in C code) |
@@ -325,8 +333,5 @@ These shared NetBSD sources have cmmc68-specific changes:
 
 ## Known Issues
 
-1. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
-   hangs the machine. NPROC=40 avoids this for typical processes; very
-   heavy ones (many mappings or open files) could still reach it.
-2. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+1. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
    the old memory map, where the kernel was loaded into RAM at boot.

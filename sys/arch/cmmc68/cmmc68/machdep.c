@@ -16,8 +16,10 @@
 #include <sys/vnode.h>
 #include <sys/device.h>
 #include <sys/conf.h>
+#include <sys/vmem.h>
 
 #include <uvm/uvm_extern.h>
+#include <uvm/uvm_map.h>
 
 #include <machine/bootinfo.h>
 #include <machine/cmmc68_mem.h>
@@ -201,7 +203,6 @@ badbaddr(void *addr)
 extern volatile uint32_t cmmc68_image_pa;	/* MRAM image base */
 extern volatile uint32_t cmmc68_boot_flags;	/* CMMC68_BOOT_* */
 extern volatile uint32_t ramdisk_size;		/* root image size */
-extern volatile uint32_t ramdisk_va;		/* root image VA (FS window) */
 extern volatile uint32_t ramdisk_pa;		/* root image PA (MRAM) */
 
 /* Kernel placement (pmap.c) */
@@ -242,7 +243,7 @@ bootinfo_init(void)
 	bootinfo.bi_memsize = CMMC68_RAM_END;	/* 8 MB MRAM + 4 MB SRAM */
 	bootinfo.bi_kernelstart = (uint32_t)kernel_text;
 	bootinfo.bi_kernelend = (uint32_t)end;
-	bootinfo.bi_ramdisk_va = ramdisk_va;
+	bootinfo.bi_ramdisk_pa = ramdisk_pa;
 	bootinfo.bi_ramdisk_size = ramdisk_size;
 }
 
@@ -399,8 +400,7 @@ cpu_startup(void)
             (unsigned long)virtual_end);
         printf("  physmem=%d avail=%d\n", (int)physmem, uvm_availmem(false));
         if (ramdisk_size > 0)
-                printf("  root image: va=0x%lx pa=0x%lx size=%lu (read-only)\n",
-                    (unsigned long)ramdisk_va,
+                printf("  root image: pa=0x%lx size=%lu (read-only, unmapped)\n",
                     (unsigned long)ramdisk_pa,
                     (unsigned long)ramdisk_size);
 
@@ -420,8 +420,11 @@ cpu_startup(void)
             (unsigned long)(edata - etext),
             (unsigned long)(end - edata));
         printf("Initializing kernel subsystems...\n");
-        printf("  free KVA = %luKB\n",
-            (unsigned long)(virtual_end - virtual_avail) / 1024);
+        /* kernel_map counts the whole kmem arena as allocated */
+        printf("  free KVA: kernel_map %luKB, kmem arena %luKB\n",
+            (unsigned long)(vm_map_max(kernel_map) - vm_map_min(kernel_map) -
+            kernel_map->size) / 1024,
+            (unsigned long)vmem_size(kmem_arena, VMEM_FREE) / 1024);
 }
 
 /*
@@ -509,13 +512,14 @@ machine_init(paddr_t nextpa)
 
 #ifdef MEMORY_DISK_DYNAMIC
 	/*
-	 * Configure the md(4) root from the image the bootloader mapped.
-	 * The root image (initrd or rootfs) stays in MRAM; the bootloader
-	 * maps it read-only and supervisor-only at CMMC68_FSWIN_VA, below
-	 * kernel VA and above user VA, so nothing is copied.
+	 * Configure the md(4) root from the image the bootloader chose.
+	 * The root image (initrd or rootfs) stays in MRAM and has no
+	 * mapping: with MEMORY_DISK_PHYS, md(4) takes its physical
+	 * address and reads it a page at a time through the pmap's
+	 * scratch slots (pmap_copy_from_phys), so it costs no KVA.
 	 */
-	if (ramdisk_size > 0 && ramdisk_va != 0) {
-		md_root_setconf((void *)(uintptr_t)ramdisk_va,
+	if (ramdisk_size > 0) {
+		md_root_setconf((void *)(uintptr_t)ramdisk_pa,
 		    (size_t)ramdisk_size);
 	}
 #endif

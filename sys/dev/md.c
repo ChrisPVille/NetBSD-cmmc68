@@ -67,6 +67,11 @@ __KERNEL_RCSID(0, "$NetBSD: md.c,v 1.87 2023/01/13 15:46:40 hannken Exp $");
 #include <dev/md.h>
 
 #include "ioconf.h"
+
+#if defined(MEMORY_DISK_PHYS) && !defined(MEMORY_DISK_RDONLY)
+#error MEMORY_DISK_PHYS requires MEMORY_DISK_RDONLY
+#endif
+
 /*
  * The user-space functionality is included by default.
  * Use  `options MEMORY_DISK_SERVER=0' to turn it off.
@@ -469,6 +474,12 @@ mdstrategy(struct buf *bp)
 		}
 #endif
 		disk_busy(&sc->sc_dkdev);
+#ifdef MEMORY_DISK_PHYS
+		/* A fixed image is not mapped: sc_addr is its physical address */
+		if (sc->sc_type == MD_KMEM_FIXED)
+			md_phys_read(bp->b_data, (paddr_t)(uintptr_t)addr, xfer);
+		else
+#endif
 		if (is_read) {
 			memcpy(bp->b_data, addr, xfer);
 		} else

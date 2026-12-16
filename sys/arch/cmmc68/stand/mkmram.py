@@ -128,7 +128,7 @@ def main():
             "MRAM_ROOTFS_OFF", "MRAM_ROOTFS_SIZE", "MRAM_FREE_OFF",
             "CMMC68_MRAM_SIZE", "CMMC68_KERNBASE", "CMMC68_KVA_END",
             "CMMC68_KDATA_PA", "CMMC68_RAM_END", "CMMC68_KSTATIC_EXTRA",
-            "CMMC68_FSWIN_SIZE", "CMMC68_CONS_BAUD",
+            "CMMC68_CONS_BAUD",
             "CMMC68_BOOT_ROOT_INITRD", "CMMC68_BOOT_SINGLE",
             "CMMC68_MRAM_MAGIC", "BH_KERN_SIZE", "BH_RAMDISK_SIZE",
             "BH_BAUD", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
@@ -201,9 +201,6 @@ def main():
         fs = rd(path)
         if len(fs) > slot_size:
             die("%s is %d bytes, slot is %d" % (label, len(fs), slot_size))
-        if len(fs) > d["CMMC68_FSWIN_SIZE"]:
-            die("%s is %d bytes, FS window is %d" % (label, len(fs),
-                                                     d["CMMC68_FSWIN_SIZE"]))
         return fs
 
     initrd = load_fs(a.initrd, d["MRAM_INITRD_SIZE"], "initrd")
