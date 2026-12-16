@@ -327,11 +327,8 @@ These shared NetBSD sources have cmmc68-specific changes:
 1. **config_search crash**: a T_FMTERR (format error) during device
    autoconfiguration. Workaround: mainbus initializes devices by hand
    (`pit_timer_init`, `duart_hw_init`).
-2. **Second boot after a panic hangs**: the monitor reboots, the
-   bootloader prints "MMU BOOT", and then nothing happens. Not yet
-   investigated.
-3. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
+2. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
    hangs the machine. NPROC=40 avoids this for typical processes; very
    heavy ones (many mappings or open files) could still reach it.
-4. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+3. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
    the old memory map, where the kernel was loaded into RAM at boot.
