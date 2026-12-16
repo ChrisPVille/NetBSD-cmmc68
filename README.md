@@ -77,7 +77,7 @@ The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 +0x001000  kernel    1.25 MB netbsd.bin: text+rodata run in place (RO),
                              followed by the .data image
 +0x140000  initrd    1.25 MB static crunchbin root (rescue)
-+0x280000  rootfs    5 MB    dynamically linked root (default)
++0x280000  rootfs    5 MB    static crunchbin root (default)
 +0x780000  free      512 KB  given to UVM as ordinary pages
                              (CMMC68_MRAM_FREE_TO_UVM)
 ```
@@ -146,18 +146,18 @@ Programs link at 0x1000; page 0 is an unmapped NULL guard.
 ```
 0x000000  NULL guard (unmapped)
 0x001000  text, data, bss; brk() grows up
-          +1 MB gap (CMMC68_MMAP_GAP), then the first mmap / ld.elf_so
+          +1 MB gap (CMMC68_MMAP_GAP), then the first mmap
           ...  mmap arena
 0x600000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
           accessible (DFLSSIZ); 64 KB guard below it
 0x700000  USRSTACK
 ```
 
-`VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`.
-exec_elf maps the dynamic linker exactly there, so the gap is what
-leaves room for the program's bss and early brk(). Without the gap, the
-interpreter mapping collided with the program's data segment and every
-dynamic exec failed with ENOMEM.
+`VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`, so
+the first mmap leaves room for brk() to grow. (Back when the userland was
+dynamically linked, exec_elf put ld.elf_so exactly there; without the
+gap it collided with the program's data segment and every dynamic exec
+failed with ENOMEM.)
 
 | Limit | Default | Maximum |
 |-------|---------|---------|
@@ -244,11 +244,22 @@ The default root and single-user mode come from header flags written by
 Both images are big-endian FFS with 4 KB blocks, mounted **read-only**
 from MRAM:
 
-- `distrib/cmmc68/initrd/`: a statically linked crunchbin
-  (init, sh, getty, login, mount, mount_tmpfs, ls, cp, ps, ...). This is
-  the rescue root.
-- `distrib/cmmc68/rootfs/`: dynamically linked binaries plus
-  ld.elf_so/libc. This is the default root.
+- `distrib/cmmc68/initrd/`: a static crunchbin of 22 boot essentials
+  (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
+  rescue root.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of ~70 programs (the
+  initrd set plus cp, mv, ps, df, sed, awk, grep, find, diff, vi, less,
+  bc, ifconfig, route, ping, netstat, ...). This is the default root.
+
+The userland is entirely static. Both images link their crunchbin
+against libhack, which replaces jemalloc (it doesn't work on this
+machine) and the large locale and passwd code. There are no shared
+libraries. 68010 PIC needs toolchain changes (gcc loads the GOT pointer
+with a 16-bit offset, and binutils has no 68000 PLT). Even with those, a
+dynamic exec measured about 10 times slower than a static one, because
+ld.elf_so spends ~3.4 s of CPU time relocating libc on every exec. A
+single crunchbin still shares its text between all processes through
+the page cache.
 
 Anything that needs to write goes to tmpfs (`/tmp`, `/var`). A
 read-write mount of md0 fails with EROFS.
@@ -308,21 +319,17 @@ These shared NetBSD sources have cmmc68-specific changes:
 | `sys/conf/files` | `MEMORY_DISK_RDONLY` added to opt_md.h |
 | `sys/crypto/{aes,blake2,chacha}/...` | NO_CRYPTO_SELFTEST guard |
 | `bin/sh/Makefile` | SH_FULL guard around SMALLPROG (libedit in ramdisk sh) |
+| `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables` (no unwind tables in C code) |
+| `lib/libc/Makefile` | `MKLIBCMIN` option for a reduced libc |
 
 ## Known Issues
 
 1. **config_search crash**: a T_FMTERR (format error) during device
    autoconfiguration. Workaround: mainbus initializes devices by hand
    (`pit_timer_init`, `duart_hw_init`).
-2. **Userland startup (in progress)**: with `-fPIC -msep-data`, %a5 is
-   the GOT pointer.
-   - The static crunchbin's `___start` uses %a5 before anything sets it.
-     crt0 doesn't set it and the kernel's setregs clears it, so the
-     initrd init faults straight away.
-   - The dynamic ld.elf_so sets %a5 itself but jumps to an unrelocated
-     address.
-   - The kernel side was verified with a freestanding init: exec, fork,
-     COW and console tty read/write all work.
+2. **Second boot after a panic hangs**: the monitor reboots, the
+   bootloader prints "MMU BOOT", and then nothing happens. Not yet
+   investigated.
 3. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
    hangs the machine. NPROC=40 avoids this for typical processes; very
    heavy ones (many mappings or open files) could still reach it.

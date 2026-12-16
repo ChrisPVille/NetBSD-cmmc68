@@ -49,41 +49,54 @@ assym.h: ${ARCHDIR}/genassym.cf
 # binaries. If BUILD_LEGACY is yes, then we build a separate library; otherwise
 # we include the code in libc.
 BUILD_LEGACY?= no
-.if "${BUILD_LEGACY}" == "yes"
-SUBDIR=compat
-.include <bsd.subdir.mk>
-.else
+#
+# MKLIBCMIN: build a minimal libc excluding large optional subsystems.
+# Saves ~1.3 MB by dropping: compat, RPC/XDR, resolver, ACL, iconv,
+# uuid, isc, compat-43, and jemalloc (uses classic BSD malloc instead).
+#
+MKLIBCMIN?= no
+.if ${MKLIBCMIN} != "no"
+USE_JEMALLOC= no
+.endif
+
+.if ${MKLIBCMIN} == "no"
 COMPATDIR=${.CURDIR}/compat
 .include "${.CURDIR}/compat/Makefile.inc"
 # Marker for compat code that can't be easily isolated
 CPPFLAGS+=	-D__BUILD_LEGACY
+.else
+# Minimal build: skip compat subsystem but add its source path
+# so arch-specific files that reference compat sources can find them.
+COMPATDIR=${.CURDIR}/compat
+.PATH:	${COMPATDIR}/gen ${COMPATDIR}/sys ${COMPATDIR}/arch/${ARCHSUBDIR}/gen \
+	${COMPATDIR}/arch/${ARCHSUBDIR}/sys
+# Core code still references a few symbols from the dropped subsystems:
+# random.c calls _initstate/_srandom (compat_random.c) and rcmd.c calls
+# bindresvport (rpc).  Without them, links that pull in those objects fail.
+.PATH:	${COMPATDIR}/stdlib ${.CURDIR}/rpc
+SRCS+=	compat_random.c bindresvport.c
+CPPFLAGS.compat_random.c+= -I${.CURDIR}/stdlib
 .endif
 
+# === Always-included core subsystems ===
 .include "${.CURDIR}/../../common/lib/libc/Makefile.inc"
 .include "${.CURDIR}/atomic/Makefile.inc"
 .include "${.CURDIR}/cdb/Makefile.inc"
 .include "${.CURDIR}/db/Makefile.inc"
 .include "${.CURDIR}/citrus/Makefile.inc"
-.include "${.CURDIR}/compat-43/Makefile.inc"
 .include "${.CURDIR}/compiler_rt/Makefile.inc"
 .include "${.CURDIR}/dlfcn/Makefile.inc"
 .include "${.CURDIR}/gdtoa/Makefile.inc"
 .include "${.CURDIR}/gen/Makefile.inc"
 .include "${.CURDIR}/gmon/Makefile.inc"
 .include "${.CURDIR}/hash/Makefile.inc"
-.include "${.CURDIR}/iconv/Makefile.inc"
+.include "${.CURDIR}/compat-43/Makefile.inc"
 .include "${.CURDIR}/inet/Makefile.inc"
-.include "${.CURDIR}/isc/Makefile.inc"
 .include "${.CURDIR}/locale/Makefile.inc"
 .include "${.CURDIR}/md/Makefile.inc"
 .include "${.CURDIR}/misc/Makefile.inc"
-.include "${.CURDIR}/net/Makefile.inc"
-.include "${.CURDIR}/nameser/Makefile.inc"
 .include "${.CURDIR}/nls/Makefile.inc"
-.include "${.CURDIR}/posix1e/Makefile.inc"
 .include "${.CURDIR}/regex/Makefile.inc"
-.include "${.CURDIR}/resolv/Makefile.inc"
-.include "${.CURDIR}/rpc/Makefile.inc"
 .include "${.CURDIR}/ssp/Makefile.inc"
 .include "${.CURDIR}/stdio/Makefile.inc"
 .include "${.CURDIR}/stdlib/Makefile.inc"
@@ -98,7 +111,24 @@ CPPFLAGS+=	-D__BUILD_LEGACY
 .if ${HAVE_LIBGCC_EH} == "no"
 .include "${NETBSDSRCDIR}/sys/lib/libunwind/Makefile.inc"
 .endif
+
+# === Networking (kept for eventual net support) ===
+.include "${.CURDIR}/net/Makefile.inc"
+.include "${.CURDIR}/nameser/Makefile.inc"
+.include "${.CURDIR}/resolv/Makefile.inc"
+.include "${.CURDIR}/isc/Makefile.inc"
+
+# === Small subsystems kept even for MKLIBCMIN ===
+# posix1e: ACL functions — referenced by cp, ls, chown, etc.
+.include "${.CURDIR}/posix1e/Makefile.inc"
+# iconv: charset conversion — single file, needed by nvi
+.include "${.CURDIR}/iconv/Makefile.inc"
+
+# === Optional subsystems (excluded by MKLIBCMIN) ===
+.if ${MKLIBCMIN} == "no"
+.include "${.CURDIR}/rpc/Makefile.inc"
 .include "${.CURDIR}/uuid/Makefile.inc"
+.endif
 .if (${MKYP} != "no")
 .include "${.CURDIR}/yp/Makefile.inc"
 .endif

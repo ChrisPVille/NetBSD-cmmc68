@@ -1,145 +1,100 @@
 #	$NetBSD$
 #
-# Operational rootfs — dynamically linked binaries from ${DESTDIR}.
-# 65+ programs with shared libraries (~4 MB total).
+# Operational rootfs: everything is one static crunched binary.
+# No passwd(1): the root is read-only, and libhack lacks the getgrgid_r
+# that libutil's pw_mkdb code needs.
 
-# === Dynamic linker ===
-COPY	${DESTDIR}/libexec/ld.elf_so		libexec/ld.elf_so	555
+SRCDIRS bin sbin libexec usr.bin usr.sbin
 
-# === Shared libraries ===
-# Libraries in /lib (needed by /bin and /sbin programs)
-COPY	${DESTDIR}/lib/libc.so.12.224		lib/libc.so.12.224	444
-COPY	${DESTDIR}/lib/libcrypt.so.1.0		lib/libcrypt.so.1.0	444
-COPY	${DESTDIR}/lib/libedit.so.3.1		lib/libedit.so.3.1	444
-COPY	${DESTDIR}/lib/libkvm.so.6.0		lib/libkvm.so.6.0	444
-COPY	${DESTDIR}/lib/libm.so.0.14		lib/libm.so.0.14	444
-COPY	${DESTDIR}/lib/libprop.so.1.3		lib/libprop.so.1.3	444
-COPY	${DESTDIR}/lib/libterminfo.so.2.0	lib/libterminfo.so.2.0	444
-COPY	${DESTDIR}/lib/libutil.so.7.25		lib/libutil.so.7.25	444
-COPY	${DESTDIR}/lib/libz.so.1.0		lib/libz.so.1.0		444
+# /bin
+PROG	bin/cat
+PROG	bin/chmod
+PROG	bin/cp
+PROG	bin/date
+PROG	bin/dd
+PROG	bin/df
+PROG	bin/echo
+PROG	bin/ed
+PROG	bin/expr
+PROG	bin/hostname
+PROG	bin/kill
+PROG	bin/ln
+PROG	bin/ls
+PROG	bin/mkdir
+PROG	bin/mv
+PROG	bin/ps
+PROG	bin/pwd
+PROG	bin/rm
+PROG	bin/rmdir
+PROG	bin/sh
+PROG	bin/sleep
+PROG	bin/stty
+PROG	bin/sync
+PROG	bin/test	bin/[
 
-SYMLINK	lib/libc.so.12.224		lib/libc.so.12
-SYMLINK	lib/libc.so.12.224		lib/libc.so
-SYMLINK	lib/libcrypt.so.1.0		lib/libcrypt.so.1
-SYMLINK	lib/libcrypt.so.1.0		lib/libcrypt.so
-SYMLINK	lib/libedit.so.3.1		lib/libedit.so.3
-SYMLINK	lib/libedit.so.3.1		lib/libedit.so
-SYMLINK	lib/libkvm.so.6.0		lib/libkvm.so.6
-SYMLINK	lib/libkvm.so.6.0		lib/libkvm.so
-SYMLINK	lib/libm.so.0.14		lib/libm.so.0
-SYMLINK	lib/libm.so.0.14		lib/libm.so
-SYMLINK	lib/libprop.so.1.3		lib/libprop.so.1
-SYMLINK	lib/libprop.so.1.3		lib/libprop.so
-SYMLINK	lib/libterminfo.so.2.0		lib/libterminfo.so.2
-SYMLINK	lib/libterminfo.so.2.0		lib/libterminfo.so
-SYMLINK	lib/libutil.so.7.25		lib/libutil.so.7
-SYMLINK	lib/libutil.so.7.25		lib/libutil.so
-SYMLINK	lib/libz.so.1.0			lib/libz.so.1
-SYMLINK	lib/libz.so.1.0			lib/libz.so
+# /sbin
+PROG	sbin/chown	sbin/chgrp
+PROG	sbin/dmesg
+PROG	sbin/ifconfig
+PROG	sbin/init
+PROG	sbin/mknod
+PROG	sbin/mount
+PROG	sbin/mount_ffs	sbin/mount_ufs
+PROG	sbin/mount_tmpfs
+PROG	sbin/ping
+PROG	sbin/reboot	sbin/halt
+PROG	sbin/route
+PROG	sbin/sysctl
+PROG	sbin/umount
 
-# Libraries in /usr/lib (needed by /usr/bin programs)
-COPY	${DESTDIR}/usr/lib/libcurses.so.9.2	usr/lib/libcurses.so.9.2	444
-SYMLINK	usr/lib/libcurses.so.9.2	usr/lib/libcurses.so.9
-SYMLINK	usr/lib/libcurses.so.9.2	usr/lib/libcurses.so
+# /usr/bin
+PROG	usr/bin/awk
+SPECIAL	awk		srcdir	external/historical/nawk/bin
+PROG	usr/bin/bc
+SPECIAL	bc		srcdir	external/bsd/bc/bin
+PROG	usr/bin/cut
+PROG	usr/bin/diff
+PROG	usr/bin/du
+PROG	usr/bin/env
+PROG	usr/bin/find
+PROG	usr/bin/grep	usr/bin/egrep usr/bin/fgrep
+PROG	usr/bin/head
+PROG	usr/bin/hexdump	usr/bin/od
+PROG	usr/bin/id	usr/bin/groups usr/bin/whoami
+PROG	usr/bin/less	usr/bin/more
+SPECIAL	less		srcdir	external/bsd/less/bin/less
+PROG	usr/bin/login
+PROG	usr/bin/mktemp
+PROG	usr/bin/nc
+PROG	usr/bin/netstat
+PROG	usr/bin/patch
+PROG	usr/bin/sed
+PROG	usr/bin/sort
+PROG	usr/bin/tail	usr/bin/tac
+PROG	usr/bin/tee
+PROG	usr/bin/touch
+PROG	usr/bin/tr
+PROG	usr/bin/uname
+PROG	usr/bin/uniq
+PROG	usr/bin/vi	usr/bin/ex usr/bin/view
+SPECIAL	vi		srcdir	external/bsd/nvi/usr.bin/nvi
+PROG	usr/bin/vmstat
+PROG	usr/bin/wc
+PROG	usr/bin/who
+PROG	usr/bin/xargs
 
-# === Binaries: /bin ===
-COPY	${DESTDIR}/bin/cat		bin/cat		555
-COPY	${DESTDIR}/bin/chmod		bin/chmod	555
-COPY	${DESTDIR}/bin/cp		bin/cp		555
-COPY	${DESTDIR}/bin/date		bin/date	555
-COPY	${DESTDIR}/bin/dd		bin/dd		555
-COPY	${DESTDIR}/bin/df		bin/df		555
-COPY	${DESTDIR}/bin/echo		bin/echo	555
-COPY	${DESTDIR}/bin/ed		bin/ed		555
-COPY	${DESTDIR}/bin/expr		bin/expr	555
-COPY	${DESTDIR}/bin/hostname		bin/hostname	555
-COPY	${DESTDIR}/bin/kill		bin/kill	555
-COPY	${DESTDIR}/bin/ln		bin/ln		555
-COPY	${DESTDIR}/bin/ls		bin/ls		555
-COPY	${DESTDIR}/bin/mkdir		bin/mkdir	555
-COPY	${DESTDIR}/bin/mv		bin/mv		555
-COPY	${DESTDIR}/bin/ps		bin/ps		555
-COPY	${DESTDIR}/bin/pwd		bin/pwd		555
-COPY	${DESTDIR}/bin/rm		bin/rm		555
-COPY	${DESTDIR}/bin/rmdir		bin/rmdir	555
-COPY	${DESTDIR}/bin/sh		bin/sh		555
-COPY	${DESTDIR}/bin/sleep		bin/sleep	555
-COPY	${DESTDIR}/bin/stty		bin/stty	555
-COPY	${DESTDIR}/bin/sync		bin/sync	555
-COPY	${DESTDIR}/bin/test		bin/test	555
+# /usr/sbin
+PROG	usr/sbin/traceroute
 
-SYMLINK	bin/test			bin/[
-SYMLINK	bin/sh				bin/-sh
+# /libexec
+PROG	libexec/getty
 
-# === Binaries: /sbin ===
-COPY	${DESTDIR}/sbin/chown		sbin/chown	555
-COPY	${DESTDIR}/sbin/dmesg		sbin/dmesg	555
-COPY	${DESTDIR}/sbin/ifconfig	sbin/ifconfig	555
-COPY	${DESTDIR}/sbin/init		sbin/init	555
-COPY	${DESTDIR}/sbin/mknod		sbin/mknod	555
-COPY	${DESTDIR}/sbin/mount		sbin/mount	555
-COPY	${DESTDIR}/sbin/mount_ffs	sbin/mount_ffs	555
-COPY	${DESTDIR}/sbin/mount_tmpfs	sbin/mount_tmpfs	555
-COPY	${DESTDIR}/sbin/ping		sbin/ping	555
-COPY	${DESTDIR}/sbin/reboot		sbin/reboot	555
-COPY	${DESTDIR}/sbin/route		sbin/route	555
-COPY	${DESTDIR}/sbin/sysctl		sbin/sysctl	555
-COPY	${DESTDIR}/sbin/umount		sbin/umount	555
+ARGVLN	sh -sh
 
-SYMLINK	sbin/reboot			sbin/halt
-SYMLINK	sbin/chown			sbin/chgrp
-SYMLINK	sbin/mount_ffs			sbin/mount_ufs
+# libhack.o is built by the Makefile (Makefile.inc)
+LIBS	libhack.o -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
 
-# === Binaries: /usr/bin ===
-COPY	${DESTDIR}/usr/bin/awk		usr/bin/awk	555
-COPY	${DESTDIR}/usr/bin/bc		usr/bin/bc	555
-COPY	${DESTDIR}/usr/bin/cut		usr/bin/cut	555
-COPY	${DESTDIR}/usr/bin/diff		usr/bin/diff	555
-COPY	${DESTDIR}/usr/bin/du		usr/bin/du	555
-COPY	${DESTDIR}/usr/bin/env		usr/bin/env	555
-COPY	${DESTDIR}/usr/bin/find		usr/bin/find	555
-COPY	${DESTDIR}/usr/bin/grep		usr/bin/grep	555
-COPY	${DESTDIR}/usr/bin/head		usr/bin/head	555
-COPY	${DESTDIR}/usr/bin/hexdump	usr/bin/hexdump	555
-COPY	${DESTDIR}/usr/bin/id		usr/bin/id	555
-COPY	${DESTDIR}/usr/bin/less		usr/bin/less	555
-COPY	${DESTDIR}/usr/bin/login	usr/bin/login	555
-COPY	${DESTDIR}/usr/bin/mktemp	usr/bin/mktemp	555
-COPY	${DESTDIR}/usr/bin/nc		usr/bin/nc	555
-COPY	${DESTDIR}/usr/bin/netstat	usr/bin/netstat	555
-COPY	${DESTDIR}/usr/bin/passwd	usr/bin/passwd	555
-COPY	${DESTDIR}/usr/bin/patch	usr/bin/patch	555
-COPY	${DESTDIR}/usr/bin/sed		usr/bin/sed	555
-COPY	${DESTDIR}/usr/bin/sort		usr/bin/sort	555
-COPY	${DESTDIR}/usr/bin/tail		usr/bin/tail	555
-COPY	${DESTDIR}/usr/bin/tee		usr/bin/tee	555
-COPY	${DESTDIR}/usr/bin/touch	usr/bin/touch	555
-COPY	${DESTDIR}/usr/bin/tr		usr/bin/tr	555
-COPY	${DESTDIR}/usr/bin/uname	usr/bin/uname	555
-COPY	${DESTDIR}/usr/bin/uniq		usr/bin/uniq	555
-COPY	${DESTDIR}/usr/bin/vi		usr/bin/vi	555
-COPY	${DESTDIR}/usr/bin/vmstat	usr/bin/vmstat	555
-COPY	${DESTDIR}/usr/bin/wc		usr/bin/wc	555
-COPY	${DESTDIR}/usr/bin/who		usr/bin/who	555
-COPY	${DESTDIR}/usr/bin/xargs	usr/bin/xargs	555
-
-SYMLINK	usr/bin/grep			usr/bin/egrep
-SYMLINK	usr/bin/grep			usr/bin/fgrep
-SYMLINK	usr/bin/hexdump			usr/bin/od
-SYMLINK	usr/bin/less			usr/bin/more
-SYMLINK	usr/bin/vi			usr/bin/ex
-SYMLINK	usr/bin/vi			usr/bin/view
-SYMLINK	usr/bin/id			usr/bin/groups
-SYMLINK	usr/bin/id			usr/bin/whoami
-SYMLINK	usr/bin/tail			usr/bin/tac
-
-# === Binaries: /usr/sbin ===
-COPY	${DESTDIR}/usr/sbin/traceroute	usr/sbin/traceroute	555
-
-# === Binaries: /libexec ===
-COPY	${DESTDIR}/usr/libexec/getty	libexec/getty	555
-
-# === Configuration files ===
+# Configuration files
 COPY	${CURDIR}/master.passwd			etc/master.passwd
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${CURDIR}/etc.rc			etc/rc		555
