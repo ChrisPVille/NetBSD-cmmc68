@@ -1,0 +1,19 @@
+#	$NetBSD: std.cmmc68,v 1.1 2024/01/01 00:00:00 cmmc68 Exp $
+#
+# Options/devices that all CMMC68 systems should have
+#
+
+machine cmmc68 m68k
+include		"conf/std"			# MI standard options
+include		"arch/m68k/conf/std.m68k"	# m68k standard options
+
+options 	EXEC_AOUT	# support for exec'ing a.out
+
+# MC68010.  Defined for the C code (the shared trap() uses it to decode
+# 68010 fault status words) but deliberately not as "options M68010":
+# that option also builds arch/m68k/m68k/buserr_10.s, which only knows
+# the Sun-2 and Phaethon 1 MMUs.  locore.s has the CMMC68 equivalent.
+makeoptions	CPPFLAGS+="-DM68010"
+
+# Custom MMU
+options 	M68K_MMU_CMMC68	# Custom MMU for CMMC68

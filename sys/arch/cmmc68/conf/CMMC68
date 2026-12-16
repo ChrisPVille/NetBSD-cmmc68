@@ -1,0 +1,102 @@
+#	$NetBSD: CMMC68,v 1.1 2024/01/01 00:00:00 cmmc68 Exp $
+#
+# Kernel configuration file for CMMC68 (MC68010 with custom MMU)
+
+# Standard options
+include		"arch/cmmc68/conf/std.cmmc68"
+
+# CPU identification
+ident		CMMC68
+
+# Define CMMC68 for platform-specific code
+makeoptions	CPPFLAGS="-DCMMC68 -DNO_CRYPTO_SELFTEST"
+makeoptions	COPTS="-Os"		# Optimize for size
+makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
+					# crash-dump debugging (not loaded)
+
+# Maximum number of users
+maxusers	2
+
+# Process limit.  The pmap does not cap it (user page tables live in the
+# 128 MMU contexts, stolen LRU when exhausted), and with the 8 MB kernel
+# VA neither does KVA: each process costs ~9 KB of kmem (1.7 MB free at
+# boot) plus an 8 KB u-area (5 MB of kernel_map free).  Physical memory
+# runs out first, at ~125 minimal processes (UVM then kills processes
+# "out of swap").  100 keeps fork failing with EAGAIN before kmem could
+# run out even for processes twice the minimal size; measured in the
+# emulator (see include/param.h for the KVA budget).
+options 	NPROC=100
+
+# Disable unused subsystems
+no options	AIO			# POSIX async I/O
+no options	MQUEUE			# POSIX message queues
+no options	COREDUMP		# Core dumps impractical on 8MB
+no options	EXEC_AOUT		# ELF only
+no options	COMPAT_UTILS		# No compat needed
+
+# Standard system options
+# options 	INET		# IP + TCP + UDP + ICMP - disabled to reduce kernel size
+
+# Memory options
+options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
+# Buffer cache: its pools take KVA in 64 KB (MAXBSIZE) chunks from
+# kernel_map.  With the root image in MRAM it only holds metadata (file
+# data lives in the page cache), so keep it small to leave KVA for u-areas.
+options 	BUFPAGES=32			# 128 KB
+options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
+
+# Console options
+# Clock tick rate.  Each tick costs ~16K cycles (2 ms at 8 MHz) in the
+# MI timecounter, callout and scheduler code; at 100 Hz that was ~20% of
+# an idle CPU, at 50 Hz it is ~13%.  Timers and sleeps round to 20 ms.
+options 	HZ=50
+
+options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
+options		CONSDEV_DUART	# Use DUART channel A as console
+
+# Memory disk for the root filesystem.  The image stays in MRAM without
+# a mapping; md(4) reads it by physical address (MEMORY_DISK_PHYS) and
+# refuses writes (MEMORY_DISK_RDONLY) so a rw mount fails with EROFS.
+options		MEMORY_DISK_HOOKS
+options		MEMORY_DISK_IS_ROOT
+options		MEMORY_DISK_DYNAMIC
+options		MEMORY_DISK_RDONLY
+options		MEMORY_DISK_PHYS
+
+# Filesystem options
+file-system	FFS		# Fast filesystem
+file-system	TMPFS		# /tmp and /var (root is read-only)
+# file-system	MSDOSFS		# MS-DOS/FAT filesystem - disabled to reduce kernel size
+# file-system	PUFFS		# Userspace filesystems (FUSE equivalent) - disabled
+
+# Device configuration
+
+# Mainbus (system bus)
+mainbus0	at root
+
+# Clock
+clock0		at mainbus0
+
+# MC68230 PI/T (timer + parallel port)
+pit0		at mainbus0
+
+# MC68681 DUART (dual serial)
+duart0		at mainbus0
+
+# Memory device
+mem0		at mainbus0
+
+# Pseudo devices
+pseudo-device	md			# Memory disk device
+# pseudo-device	loop		# Loopback network - requires INET
+pseudo-device	pty		# Pseudo ttys
+# pseudo-device	putter		# Required for PUFFS - disabled
+
+# Pipe implementation using socketpair (smaller than dedicated pipe code)
+options		PIPE_SOCKETPAIR
+
+# Root configuration
+config		netbsd root on ? type ?
+
+# Make options
+makeoptions	TEXTADDR="0x00C00000"

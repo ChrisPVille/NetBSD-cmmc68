@@ -1,0 +1,32 @@
+#!/bin/sh
+#
+# Minimal rc for CMMC68
+#
+# init(8) runs this as: sh /etc/rc autoboot
+# Exit 0 to transition to multi-user mode (init spawns gettys from /etc/ttys).
+#
+# The root image lives in MRAM and is mapped read-only (md(4) with
+# MEMORY_DISK_RDONLY), so it stays mounted read-only.  Everything that
+# must be writable lives on tmpfs (anonymous memory, lost at reboot).
+
+PATH=/bin:/sbin:/usr/bin
+export PATH
+
+# Writable scratch areas.  Sizes are caps, not reservations.
+mount_tmpfs -s 1m -m 1777 tmpfs /tmp
+mount_tmpfs -s 512k -m 0755 tmpfs /var
+
+# /var skeleton (the image's /var is hidden by the tmpfs)
+mkdir /var/run /var/log /var/tmp
+chmod 1777 /var/tmp
+
+# Create login accounting files so login(1) doesn't complain
+: > /var/run/utmpx
+: > /var/log/wtmpx
+: > /var/log/lastlogx
+
+echo ""
+echo "NetBSD/cmmc68"
+echo ""
+
+exit 0

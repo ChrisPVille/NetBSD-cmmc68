@@ -1,0 +1,40 @@
+/*	$NetBSD: pmap.h,v 1.1 2024/01/01 00:00:00 cmmc68 Exp $	*/
+
+#ifndef _CMMC68_PMAP_H_
+#define _CMMC68_PMAP_H_
+
+#include <machine/mmu.h>
+#include <machine/vmparam.h>
+
+/*
+ * struct pmap and the generic m68k pmap declarations come from the
+ * Motorola pmap header; the CMMC68 pmap (arch/cmmc68/cmmc68/pmap.c)
+ * reuses struct pmap fields for its own bookkeeping (MMU context
+ * number and LRU stamp).  There are no software page tables: each user
+ * pmap's PTEs live only in its hardware MMU context.
+ */
+#include <m68k/pmap_motorola.h>
+
+/*
+ * Per-page machine-dependent data: the list of mappings of the page
+ * (for pmap_page_protect and friends) and the software referenced /
+ * modified attributes (the MMU has no hardware R/M bits).
+ */
+struct pmap_pv;
+
+#define	__HAVE_VM_PAGE_MD
+struct vm_page_md {
+	struct pmap_pv	*mdpg_pvlist;	/* mappings of this page */
+	u_int		mdpg_attrs;	/* PMAP_ATTR_* */
+};
+
+#define	PMAP_ATTR_REF	0x01		/* referenced */
+#define	PMAP_ATTR_MOD	0x02		/* modified */
+
+#define	VM_MDPAGE_INIT(pg)						\
+do {									\
+	(pg)->mdpage.mdpg_pvlist = NULL;				\
+	(pg)->mdpage.mdpg_attrs = 0;					\
+} while (/*CONSTCOND*/0)
+
+#endif /* _CMMC68_PMAP_H_ */

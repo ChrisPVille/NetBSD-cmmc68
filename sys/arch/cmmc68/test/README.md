@@ -1,0 +1,51 @@
+# cmmc68 kernel test harness
+
+These are freestanding tests that run as `/sbin/init`, plus a script that
+drives the emulator. They test the kernel without depending on libc or
+the userland ABI. Every test reports its result through its exit code,
+which shows up in the kernel's `panic: init died (signal 0, exit N)`.
+
+| File | Purpose |
+|------|---------|
+| `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input |
+| `mktest.sh` | Compiles a test into a 256 KB FFS root and wraps it in an MRAM image |
+| `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
+| `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
+| `contest.c` | Console tty write and read. Exit = the first character typed |
+| `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`) |
+
+Example:
+
+```sh
+./mktest.sh pmaptest.c /path/to/compile/CMMC68 /tmp/pt
+./emu_run.py /tmp/pt/cmmc68-mram.bin 200 'init died=>'
+./mktest.sh memtest.c /path/to/compile/CMMC68 /tmp/mt
+./emu_run.py /tmp/mt/cmmc68-mram.bin 200 'init died=>'
+./mktest.sh contest.c /path/to/compile/CMMC68 /tmp/ct
+./emu_run.py /tmp/ct/cmmc68-mram.bin 60 'type: =>Z\r'
+```
+
+`emu_run.py image seconds ['regex=>reply' ...]`. Environment variables:
+
+- `SIM`: emulator binary (default `~/git/cmmc-68/emu/cmmc-68/build/sim`)
+- `EMULOG`: the `-log` categories (default `serial`; `mmu` is far too
+  slow to use)
+- `DUMP_AT=s` and `DUMP_EVERY=s`: send SIGUSR2 to dump the CPU state.
+  Use these for crude PC profiling with `GREP='PPC:'` and addr2line on
+  `netbsd.gdb`.
+- `EXIT_ON=regex`: stop as soon as the console output matches
+- `FULLLOG=1`: keep all emulator log output
+- `GREP=regex`: keep only the emulator log lines that match
+
+Useful kernel build knobs for testing (pass them via `DEBUG=` to make):
+
+- `-DCMMC68_PMAP_NCTX=16`: the pmap uses only 16 contexts, which forces
+  stealing.
+- `options NPROC=n` in the config.
+
+Notes:
+
+- The emulator serves the first 4 KB of the image as the "monitor ROM".
+  The bootloader detects that it is running from a copy outside MRAM and
+  falls back to image base 0.
+- The emulator runs faster than real time unless given `-realtime`.

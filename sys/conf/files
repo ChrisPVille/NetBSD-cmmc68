@@ -362,7 +362,8 @@ defflag				PSREF_DEBUG
 # memory (ram) disk options
 #
 defflag	opt_md.h		MEMORY_DISK_HOOKS MEMORY_DISK_IS_ROOT
-				MEMORY_DISK_DYNAMIC
+				MEMORY_DISK_DYNAMIC MEMORY_DISK_RDONLY
+				MEMORY_DISK_PHYS
 defparam opt_md.h		MEMORY_DISK_SERVER=1 MEMORY_DISK_ROOT_SIZE
 				MEMORY_DISK_RBFLAGS
 defparam opt_memory_disk_image.h	makeoptions_MEMORY_DISK_IMAGE

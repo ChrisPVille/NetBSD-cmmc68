@@ -1,0 +1,49 @@
+#	$NetBSD$
+#
+# Minimal initrd — boot-essential programs only.
+
+SRCDIRS bin sbin libexec usr.bin
+
+# Shell and basic utilities for /etc/rc
+PROG	bin/cat
+PROG	bin/chmod
+PROG	bin/echo
+PROG	bin/ls
+PROG	bin/mkdir
+PROG	bin/sh
+PROG	bin/sync
+PROG	bin/test	bin/[
+PROG	bin/kill
+PROG	bin/stty
+
+# System management
+PROG	sbin/dmesg
+PROG	sbin/init
+PROG	sbin/mknod
+PROG	sbin/mount
+PROG	sbin/mount_ffs
+PROG	sbin/mount_tmpfs
+PROG	sbin/reboot	sbin/halt
+PROG	sbin/umount
+
+# Multi-user login
+PROG	libexec/getty
+PROG	usr/bin/login
+
+ARGVLN	sh -sh
+
+# libhack.o is built by Makefile & included Makefile.inc
+LIBS	libhack.o -ledit -lutil -lterminfo -lcrypt -lkvm -lm -lprop
+
+# various files that we need in /etc for the install
+COPY	${CURDIR}/master.passwd			etc/master.passwd
+COPY	${NETBSDSRCDIR}/etc/group		etc/group
+COPY	${CURDIR}/etc.rc			etc/rc		555
+COPY	${CURDIR}/gettytab			etc/gettytab
+COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
+COPY	${CURDIR}/motd				etc/motd
+
+# shell profile and hushlogin (suppress copyright from login)
+COPY	${CURDIR}/dot.profile			.profile
+COPY	${CURDIR}/dot.profile			root/.profile
+COPY	${CURDIR}/hushlogin			root/.hushlogin

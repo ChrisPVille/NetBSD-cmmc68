@@ -1,65 +1,530 @@
-NetBSD
-======
+# NetBSD/cmmc68 Source Tree
 
-NetBSD is a free, fast, secure, and highly portable Unix-like Open
-Source operating system.  It is available for a [wide range of
-platforms](https://wiki.NetBSD.org/ports/), from large-scale servers
-and powerful desktop systems to handheld and embedded devices.
+NetBSD source tree with the cmmc68 port: a custom MC68010 board with a
+24-bit address bus, 8 MB of non-volatile MRAM, 4 MB of SRAM and a custom
+page-table MMU with 128 hardware contexts.
 
-Building
---------
+Based on NetBSD-current 11.99.11 (upstream trunk `85fb4ec73212`,
+2026-12-15), built with the stock GCC 14 / binutils 2.46 toolchain.
 
-You can cross-build NetBSD from most UNIX-like operating systems.
-To build for amd64 (x86_64), in the src directory:
+The machine is designed to be freestanding. The kernel, its root file
+systems and the bootloader are written to MRAM once and run in place
+from there. Nothing is downloaded at boot.
 
-    ./build.sh -U -u -j4 -m amd64 -O ~/obj release
+## Status
 
-Additional build information available in the [BUILDING](BUILDING) file.
+Everything below has been checked in the emulator.
 
-Binaries
---------
+**Works**
+- Boot from MRAM: the bootloader checks the kernel checksum and offers
+  a root choice (initrd/rootfs/single). The kernel runs in place, with
+  text read-only in MRAM.
+- Reboot through the monitor, including after a panic.
+- Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
+  console/tty, and mem.
+- A context-based pmap using all 128 MMU contexts, with fork and
+  copy-on-write. Up to 100 processes (`NPROC`); after that, fork fails
+  with EAGAIN.
+- Multi-user boot to a login on the DUART console at 38400 baud.
+- Static crunched roots: the initrd (22 programs) and the rootfs (~70).
+  Both are read-only, with tmpfs on `/tmp` and `/var`.
 
-- [Daily builds](https://nycdn.NetBSD.org/pub/NetBSD-daily/HEAD/latest/)
-- [Releases](https://cdn.NetBSD.org/pub/NetBSD/)
+**Not yet**
+- No storage or network hardware: the only disk is the read-only md
+  root, and there is no swap and no persistent writable file system.
+- Exec is slow: each command takes about 1-2 s to start.
+- The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
+- The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+  the old memory map, where the kernel was loaded into RAM at boot.
 
-Testing
--------
+## Building
 
-On a running NetBSD system:
+Build the cross-toolchain first (one-time):
 
-    cd /usr/tests; atf-run | atf-report
+```bash
+./build.sh -U -m cmmc68 tools
+./build.sh -U -u -m cmmc68 distribution   # headers and static libraries
+```
 
-Troubleshooting
----------------
+`distribution` installs the headers and libraries the crunched roots
+link against. It ends with a `checkflist` failure, because the port has
+no set lists (`distrib/sets/lists/*/md.cmmc68`), but by then everything
+has been built and installed. `-u` skips the tree-wide `cleandir`.
 
-- Send bugs and patches [via web form](https://www.NetBSD.org/cgi-bin/sendpr.cgi?gndb=netbsd).
-- Subscribe to the [mailing lists](https://www.NetBSD.org/mailinglists/).
-  The [netbsd-users](https://www.NetBSD.org/mailinglists/#netbsd-users) list is a good choice for many problems; watch [current-users](https://www.NetBSD.org/mailinglists/#current-users) if you follow the bleeding edge of NetBSD-current.
-- Join the community IRC channel [#netbsd @ libera.chat](https://web.libera.chat/#netbsd).
+Then use the wrapper script in the parent `netbsd/` directory:
 
-Note: **We generally cannot accepted AI/LLM-generated contributions.**
-Please do not send us AI/LLM-generated patches.  You are welcome to use
-AI/LLMs yourself to study the code and symptoms, but please do not send
-AI/LLM-generated code or bug reports; if you want to report a bug,
-describe the symptoms you actually observed and put at least a summary
-of any analysis in your own words.  (If you need help translating from
-your native language, you can use an LLM for that, but please say so
-and put your original language in too.)
+```bash
+./netbsd/build.sh            # boot + initrd + rootfs + kernel + MRAM image
+./netbsd/build.sh kernel     # kernel only, then re-make the image
+./netbsd/build.sh initrd     # initrd only
+./netbsd/build.sh rootfs     # rootfs only
+./netbsd/build.sh image      # re-make the image from existing parts
+./netbsd/build.sh clean
+```
 
-Latest sources
---------------
+The wrapper runs `sys/arch/cmmc68/stand/mkmram.py`, which writes:
 
-To fetch the main CVS repository:
+| File | Contents |
+|------|----------|
+| `cmmc68-mram.bin` | Whole MRAM image (write to PA 0 with the monitor) |
+| `mram-boot.bin`, `mram-kernel.bin`, `mram-initrd.bin`, `mram-rootfs.bin` | Single slots, so one part can be re-written without rewriting the others |
+| `netbsd.gdb` | Kernel with full DWARF, for debugging crash dumps (never loaded) |
 
-    cvs -d anoncvs@anoncvs.NetBSD.org:/cvsroot checkout -P src
+`mkmram.py` reads the layout from `cmmc68_mem.h` and the section
+boundaries from the kernel ELF. It fills in the bootloader header
+(sizes, default root, flags, kernel checksum) and refuses images that
+don't fit their slot. Useful options:
 
-To work in the Git mirror, which is updated every few hours from CVS:
+- `--default-root initrd|rootfs`
+- `--single`
+- `--no-checksum`
 
-    git clone https://github.com/NetBSD/src.git
+With the wrapper, pass them through `MKMRAM_FLAGS="..."`.
 
-Additional Links
-----------------
+To run in the emulator: `sim -boot cmmc68-mram.bin -pty`. The console is
+on the pty.
 
-- [The NetBSD Guide](https://www.NetBSD.org/docs/guide/en/)
-- [NetBSD manual pages](https://man.NetBSD.org/)
-- [NetBSD Cross-Reference](https://nxr.NetBSD.org/)
+**Constants live in one place:** `sys/arch/cmmc68/include/cmmc68_mem.h`.
+It holds physical and virtual layout, MRAM slots, console baud and DUART
+divisors, boot flags and header offsets. It contains only plain
+`#define`s, so the kernel C code, `locore.s`, the bootloader (`boot.S`
+goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
+`mmu.h` and `duartreg.h` derive their values from it.
+
+## Physical Memory
+
+| PA Range | Device | Use |
+|----------|--------|-----|
+| 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
+| 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), DUART 0xFD9000, PIT 0xFDC000 |
+| 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
+| 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
+| 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
+
+The MRAM image is laid out in slots. Offsets are `MRAM_*` in
+`cmmc68_mem.h`:
+
+```
++0x000000  boot      4 KB    header (0x134-0x15B) + PIC bootloader
++0x001000  kernel    1.25 MB netbsd.bin: text+rodata run in place (RO),
+                             followed by the .data image
++0x140000  initrd    1.25 MB static crunchbin root (rescue)
++0x280000  rootfs    5 MB    static crunchbin root (default)
++0x780000  free      512 KB  given to UVM as ordinary pages
+                             (CMMC68_MRAM_FREE_TO_UVM)
+```
+
+Mapping is per page, so any MRAM page can back any VA. Text and the root
+images are read-only in MRAM, which is safest while there is no other
+storage. Everything writable is in SRAM, apart from the residual MRAM
+pages handed to UVM. The only advantage SRAM has over MRAM is extra
+capacity, so MRAM is spent on read-mostly data.
+
+## Virtual Address Space
+
+24-bit, 16 MB, 4 KB pages. Every context contains the same kernel half.
+
+```
+0x000000 ┌──────────────────────────────────┐
+         │ User space (per process)         │ 7 MB  (VM_MAXUSER_ADDRESS)
+0x700000 ├──────────────────────────────────┤ ← USRSTACK, VM_MIN_KERNEL_ADDRESS
+         │ Kernel dynamic VA (low)          │ 5 MB
+0xC00000 ├──────────────────────────────────┤ ← KERNBASE
+         │ Kernel image + dynamic VA (high) │ 3 MB
+0xF00000 ├──────────────────────────────────┤
+         │ I/O, identity mapped, sup. RW    │ 1 MB
+0xFFFFFF └──────────────────────────────────┘
+```
+
+The root image is not mapped at all. md(4) reads it from MRAM by
+physical address (`MEMORY_DISK_PHYS`), a page at a time through a pmap
+scratch slot, and refuses writes (`MEMORY_DISK_RDONLY`), so no RAM copy
+is made and no kernel VA is spent on it.
+
+### Kernel VA
+
+| VA Range | Backing | Contents |
+|----------|---------|----------|
+| 0x700000-0xBFFFFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xC00000-0xCE8FFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xCE9000-0xD03FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xD04000-0xD07FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xD08000-0xEF7FFF | dynamic | as above |
+| 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
+
+(Addresses are for the current kernel; `mkmram.py` prints them.)
+
+The kernel map spans 0x700000-0xEF7FFF. `pmap_init` reserves the static
+image in it, so UVM allocates around the kernel. About 6.9 MB is
+dynamic; at boot the kernel prints the free kernel_map and kmem arena
+space. New contexts copy only the kernel PTEs in use (tracked by
+high-water marks), not the whole 8 MB.
+
+RAM, not KVA, is now what limits the process count. A process costs
+about 9 KB of kmem (proc, lwp, vmspace, map entries, file table,
+sigacts) plus an 8 KB u-area; ~125 minimal processes exhaust the 4 MB of
+SRAM, after which UVM kills processes ("out of swap"). The budget is in
+`include/param.h`. The main knobs:
+
+| Knob | Value |
+|------|-------|
+| `NKMEMPAGES_MAX_DEFAULT` | 1792 KB (below the 2 MB vmem qcache threshold) |
+| `MAXPHYS` / `MAXBSIZE` | 16 KB (FFS blocks > 16 KB can't be mounted) |
+| `MAXEXEC` | 1 (256 KB exec_map) |
+| `PAGER_MAP_SIZE` | 64 KB |
+| `BUFPAGES` | 32 |
+| UBC windows | 8 |
+
+`NPROC=100` (in the config) keeps fork returning EAGAIN before RAM runs
+out.
+
+### User VA
+
+Programs link at 0x1000; page 0 is an unmapped NULL guard.
+
+```
+0x000000  NULL guard (unmapped)
+0x001000  text, data, bss; brk() grows up
+          +1 MB gap (CMMC68_MMAP_GAP), then the first mmap
+          ...  mmap arena
+0x600000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
+          accessible (DFLSSIZ); 64 KB guard below it
+0x700000  USRSTACK
+```
+
+`VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`, so
+the first mmap leaves room for brk() to grow. (Back when the userland was
+dynamically linked, exec_elf put ld.elf_so exactly there; without the
+gap it collided with the program's data segment and every dynamic exec
+failed with ENOMEM.)
+
+| Limit | Default | Maximum |
+|-------|---------|---------|
+| Data  | uncapped (VM_MAXUSER_ADDRESS) | same |
+| Stack | 512 KB | 1 MB (exec reserves MAXSSIZ up front) |
+
+## MMU and pmap
+
+- 128 contexts × 4096 16-bit PTEs, 4 KB pages.
+- PTE: `EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)`. M means mapped.
+- Rev 1 hardware requires EX on every valid page.
+- RW and U are independent, so a supervisor write to a read-only page
+  faults.
+- Faults arrive as bus errors.
+- Control register 0xFD0001 (write-only): bit 7 = enable, bits 0-6 =
+  context. Writing it also banks the 8 KB PTE window at 0xFD2000 to that
+  context.
+
+The pmap (`cmmc68/pmap.c`, helpers in `cmmc68/ctx_subr.s`) uses the
+contexts directly, with no software page tables:
+
+- **Context 0 is the kernel's.** User pmaps get a context on first
+  activation. When all 127 are in use, the least recently used one is
+  stolen: its mappings are removed and it reloads by faulting. The
+  current context and wired pmaps are never stolen. A context switch is
+  a single register write.
+- **Kernel PTEs** for the dynamic range are kept in a shadow array and
+  broadcast to every live context. A newly allocated context is filled
+  from the shadow and has its user half cleared.
+- **PV lists** (from a pool) track every managed mapping, for
+  page_protect/remove and for reference/modified emulation. REF is set
+  on fault/enter. Pages are first mapped read-only and become RW (with
+  MOD set) on the first write fault.
+- **Other contexts** are reached through `mmu_ctx_*`. Those helpers mask
+  to IPL 7, switch to a private stack (the PTE window is banked) and
+  restore the context register afterwards.
+- `-DCMMC68_PMAP_NCTX=n` limits the number of contexts the pmap uses,
+  to exercise stealing.
+
+The pmap was stress-tested in the emulator with 16 and with 128
+contexts (`test/pmaptest.c`). The test forks until the process table is
+full (97 concurrent children), checked
+copy-on-write of .data and bss in every child, and went past the
+process limit.
+
+## Boot Sequence
+
+1. **Reset**: the ROM overlay provides the first vectors and turns itself
+   off. The monitor at 0xFE0200 enters the MRAM image at +0x200, with the
+   MMU off. The `reset` instruction re-enables the overlay, so a kernel
+   reboot goes back through the monitor.
+2. **Bootloader** (`stand/boot/boot.S`, 4 KB, PIC, never writes to MRAM):
+   1. Sets the console to 38400 8N1.
+   2. Validates the header magic and the kernel checksum.
+   3. Gives a ~1 s prompt: `[i]nitrd [r]ootfs [s]ingle`.
+   4. Copies the kernel .data image to SRAM 0x800000.
+   5. Writes the static map into all 128 contexts:
+      - text: MRAM, RO
+      - data/bss: SRAM, RW
+      - I/O
+      - everything else in the kernel half invalid
+   6. Enables the MMU and jumps to KERNBASE.
+3. **locore.s**:
+   1. Saves the handoff registers:
+      - d1 = image PA
+      - d2 = flags
+      - d3/d5 = root size/PA (d4 is reserved, 0)
+   2. Clears bss.
+   3. `pmap_bootstrap1()` reads the bootloader's PTEs to find where text
+      and data really are.
+4. **Kernel init**:
+   1. `pmap_bootstrap2()` loads free SRAM and residual MRAM into UVM.
+   2. Autoconfiguration: mainbus probes the PI/T and DUART with
+      badaddr and attaches them through `config_search`.
+   3. Mounts md0 from the root image's physical address.
+   4. Starts `/sbin/init`.
+5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB) and `/var`
+   (512 KB) because the root is read-only, then init starts getty on the
+   console.
+
+The default root and single-user mode come from header flags written by
+`mkmram.py`. A key pressed at the prompt overrides them.
+
+## Root File Systems
+
+Both images are big-endian FFS with 4 KB blocks, mounted **read-only**
+from MRAM:
+
+- `distrib/cmmc68/initrd/`: a static crunchbin of 22 boot essentials
+  (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
+  rescue root.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of ~70 programs (the
+  initrd set plus cp, mv, ps, df, sed, awk, grep, find, diff, vi, less,
+  bc, ifconfig, route, ping, netstat, ...). This is the default root.
+
+The userland is entirely static. Both images link their crunchbin
+against libhack, which replaces jemalloc (it doesn't work on this
+machine) and the large locale and passwd code. There are no shared
+libraries. 68010 PIC needs toolchain changes (gcc loads the GOT pointer
+with a 16-bit offset, and binutils has no 68000 PLT). Even with those, a
+dynamic exec measured about 10 times slower than a static one, because
+ld.elf_so spends ~3.4 s of CPU time relocating libc on every exec. A
+single crunchbin still shares its text between all processes through
+the page cache.
+
+Anything that needs to write goes to tmpfs (`/tmp`, `/var`). A
+read-write mount of md0 fails with EROFS.
+
+## Console
+
+DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
+Kernel printf is polled. `/dev/console` (major 0 → duart 14,0),
+`/dev/tty00` and `/dev/tty01` are interrupt driven: IRQ 2, vector 0x58,
+RX drained in a softint. `consinit` sets up channel A for polled
+output before autoconfiguration; `duart_attach` then completes the
+tty/interrupt setup in the autoconf softc.
+
+## Clock and Performance
+
+The PI/T interrupts at `hz`, 50 by default (`options HZ` in the
+config; `PIT_PRELOAD(hz)` in `pitreg.h`). There is no hardware
+timecounter: NetBSD's clockinterrupt timecounter counts ticks, so time
+resolution is one tick (20 ms).
+
+At 8 MHz the clock tick is the main fixed cost. The MI timecounter,
+callout and scheduler code takes ~16K cycles (2 ms) per tick. The
+measurements below come from the emulator's cycle profiler: idle is
+`sleep 10` at the shell, and "work" is the CPU time of a fixed command
+mix with the idle overhead subtracted.
+
+| Kernel | Idle CPU | Work |
+|--------|----------|------|
+| 100 Hz, generic C paths (before) | 28.9% | 15.7 s |
+| 100 Hz, 68010 `__muldi3` only | 22.6% | 15.8 s |
+| 100 Hz, + mutex stubs | 19.8% | 14.3 s |
+| 50 Hz, + mutex stubs (current) | 12.6% | 14.2 s |
+
+Two port files provide the fast paths. Neither changes shared code:
+- `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need
+  `casl`, which the 68010 lacks, so the port masks interrupts instead
+  (it is uniprocessor).
+- `cmmc68/muldi3_68010.s`: a 68010 `__muldi3`, linked ahead of libkern's
+  generic C version.
+
+## Key Port Files
+
+```
+sys/arch/cmmc68/
+  include/
+    cmmc68_mem.h      Single source of layout/console/boot constants
+    vmparam.h         VA layout, USRSTACK, MAXSSIZ, mmap gap
+    param.h           PAGE_SIZE, MAXPHYS, kernel VA budget (NKMEMPAGES)
+    pmap.h            pmap + vm_page_md (PV list, ref/mod attrs)
+    mmu.h             MMU registers and PTE bits
+    duartreg.h        MC68681 registers and baud table
+  cmmc68/
+    locore.s          Reset entry, bootloader handoff, 68010 bus error stub,
+                      interrupt stub (traps, rei, context switch and copyin/out
+                      are the shared m68k ones)
+    pmap.c            Context-based pmap (see above)
+    ctx_subr.s        Cross-context PTE access helpers
+    machdep.c         cpu_startup, consinit, machine_reboot (via monitor)
+    genassym.cf       Additions to the shared m68k genassym.cf
+    intr.c            Vectored interrupt dispatch
+    duart.c           MC68681: console + tty driver
+    pit.c             MC68230 PI/T: system clock at hz
+    clock.c           Clock glue
+    mainbus.c         Probes PI/T and DUART, attaches via config_search
+    mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
+    muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
+  conf/
+    CMMC68            Kernel config
+    kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
+                      .eh_frame discarded)
+  stand/
+    boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
+    mkmram.py         MRAM image builder
+distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
+    Makefile, list, etc.rc, gettytab, master.passwd, ...
+etc/etc.cmmc68/ttys   Console getty (std.38400)
+```
+
+## Shared m68k Code on Trunk
+
+Between January and December 2026 upstream moved much of what every
+m68k port used to carry into `sys/arch/m68k`, much of it for 68010
+machines. The port uses it:
+
+- **Traps and interrupts.** `trap()` (`m68k_trap.c`), `trap_subr.s`
+  (the trap stubs, `rei`/`rte_ast`, `buserr_common`), `switch_subr.s`
+  and `vectors.c` are all shared now. The port's `trap.c` and most of
+  `locore.s` are gone. ASTs are per-LWP (`l_md.md_astpending`); the port's
+  interrupt stub uses `INTERRUPT_ENTER`/`INTERRUPT_EXIT`, which also keep
+  `ci_idepth` for `cpu_intr_p()`.
+- **`cpu_info`.** `locore.s` includes `m68k/m68k/locore_data.s`, which puts
+  `cpu_info_primary` and `tmpstk` in the first page of `.data`; `curlwp` is
+  `cpuinfo.ci_curlwp`, and `mutex_stubs.s` reads it from there.
+- **genassym.** The shared `m68k/m68k/genassym.cf` plus a short
+  `cmmc68/genassym.cf` of port additions (`GENASSYM_EXTRAS`).
+- **Startup and reboot.** `cpu_startup()` ends with `cpu_startup_common()`
+  (banner, memory totals, `phys_map`); reboot is `cpu_reboot_common()`,
+  which syncs, runs shutdown hooks and calls the port's `machine_reboot()`
+  (the monitor trampoline) or `machine_halt()`.
+- **Defaults.** `UPAGES`, `MAXEXEC` (1) and the UBC window limits
+  (32 x 8 KB) come from the 68010 section of `<m68k/param.h>`. The port
+  still sets its own kmem arena size before including it.
+- **MMU option.** `M68K_MMU_CMMC68` implies `M68K_MMU_CUSTOM`.
+- **No `__HAVE_M68K_BROKEN_RMC`.** Every shared test of it now also tests
+  `__mc68010__`, so the port no longer defines it (the kernel code is
+  unchanged).
+- **`PAGE_SIZE`** is `(1 << PGSHIFT)`. `<m68k/param.h>` no longer defines
+  `NBPG` for `_MODULE` builds, which broke the module build when
+  `PAGE_SIZE` was `NBPG`.
+
+Two places differ from what an upstream 68010 port would do:
+
+- **`M68010` is passed with `CPPFLAGS`, not `options M68010`.** The
+  option also builds `arch/m68k/m68k/buserr_10.s`, which finds out whether
+  a bus error was an MMU fault by reading the MMU's bus error register;
+  it knows only the Sun-2 and Phaethon 1 MMUs and stops with `#error`
+  otherwise. The CMMC68 MMU has no such register, so `locore.s` has its
+  own `buserr10`: a bus error at or above the I/O window (`0xF00000`) is
+  a real bus error, anything else is an MMU fault (`T_MMUFLT`). The
+  upstream-style alternative is a few lines in `buserr_10.s`.
+- **The SSW passed to `trap()` has DF cleared on writes.** DF (Data
+  Fetch) tells software it may complete a faulted read by filling the
+  data input buffer; it is undefined on writes, where RW alone says what
+  the cycle was. The shared `WRFAULT()` (like sun2's since 2001) still
+  requires DF=0 for a write, so when DF happens to be set a write fault
+  is handled as a read and copy-on-write loops forever. The port's stub
+  clears DF on writes before calling `trap()`, so the shared test works
+  unmodified.
+
+Still port-local because trunk has no 68010 version: the mutex fast
+paths (`mutex_stubs.s`; trunk's 68010 mutexes use the C paths) and
+`__muldi3` (`muldi3_68010.s`; the shared `muldi3.S` refuses to build for
+the 68010).
+
+## Changes to Shared NetBSD Code
+
+The port should live in `sys/arch/cmmc68`, `distrib/cmmc68` and
+`etc/etc.cmmc68`. Every change outside those directories has to be
+carried forward on each merge from upstream. This section lists all of
+them, relative to the upstream trunk commit the port sits on:
+
+```
+git diff 85fb4ec73212 HEAD -- . ':!sys/arch/cmmc68' ':!distrib/cmmc68' ':!etc/etc.cmmc68'
+```
+
+Each change is listed with what it does and whether it can go away.
+
+### Needed to add a port
+
+These are the same kind of change any new NetBSD port makes. They are
+small and unlikely to conflict.
+
+| File | Change |
+|------|--------|
+| `build.sh` | `MACHINE=cmmc68 MACHINE_ARCH=m68000` |
+| `share/mk/bsd.own.mk` | Adds cmmc68 to `MACHINES.m68000`. (Trunk itself now builds every m68000 machine without PIC or PIE, with the small 2005 jemalloc, and with a trimmed feature set, as the port did.) |
+| `tools/headerlist` | cmmc68 `disklabel.h`, `elf_machdep.h` |
+
+### Kernel: functional changes
+
+| File | Change | Needed? |
+|------|--------|---------|
+| `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
+| `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
+| `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c`, `chacha/chacha_impl.c` | A `NO_CRYPTO_SELFTEST` guard skips the boot-time known-answer tests, which are slow on a 68010. The config sets it in `CPPFLAGS`. | Optional; it saves boot time. Off by default. |
+
+### Reverted
+
+These were changed at some point during bring-up and are now back to
+upstream:
+
+- `sys/uvm/uvm_page.c`: an old change caused the hang at "MMU BOOT" on
+  reboot.
+- Leftovers with no functional effect (whitespace, comments, removed
+  `DEBUG` printfs, equivalent rewrites): `m68k_syscall.c`,
+  `switch_subr.s`, `md_root.c`, `exec_elf.c`, `kern_exec.c`,
+  `kern_fork.c`, `kern_lwp.c`, `kern_rwlock.c`, `kern_softint.c`,
+  `kern_timeout.c`, `subr_vmem.c`, `vfs_lookup.c`, `vfs_mount.c`,
+  `vfs_syscalls.c`, `ufs_lookup.c`, `uvm_fault.c`, and the noise in
+  `uvm_km.c`.
+- `kern_synch.c` (an m68k header included in MI code) and
+  `init_main.c` (changed init messages): debugging leftovers.
+- `uvm_physseg.c` added every loaded segment to `physmem`, which would
+  double count on any port that sets it. `pmap_bootstrap2()` now sets
+  `physmem` itself, to the same value.
+- `uvm_bio.c` unmapped the UBC window, and `uvm_pdaemon.c` made an idle
+  pagedaemon sleep for a second. Both worked around problems from when
+  the bootloader mapped all of kernel VA and KVA ran out; the bootloader
+  now leaves dynamic KVA invalid, and there are 8 MB of it.
+- `subr_autoconf.c` skipped the two mountroot config threads. They are
+  joined and freed once root is mounted, so the saving was temporary.
+- `m68k/include/fcode.h` and `m68k/include/Makefile`: an
+  `__ASSEMBLER__` guard and an install of `m68k/fcode.h`. The port's
+  `asm.h` is now just `#include <m68k/asm.h>`: the assembly
+  gets `FC_*` from the shared genassym, and the C code includes
+  `<m68k/fcode.h>` directly.
+- `usr.bin/login/common.c` let root log in on any tty missing from
+  `/etc/ttys`. Both roots ship `etc/etc.cmmc68/ttys`, where the console
+  is `secure`.
+- `usr.bin/login/Makefile` left `LOGIN_CAP` out of crunched builds. With
+  it back, the crunched binaries are ~10 KB larger and login works the
+  same (without `/etc/login.conf` the default class applies).
+- The generated `etc/MAKEDEV` and a stray `sys/arch/sun2/conf/CMMC68`
+  (both committed on the old branch) were not carried over to trunk.
+- `lib/libc/Makefile` (`MKLIBCMIN`) and the `MKPIE` part of
+  `bsd.own.mk` were dropped in the move to trunk. `MKLIBCMIN` dated from
+  the shared-library experiment; static links pull in only the objects a
+  program uses, and trunk builds m68000 with the small 2005 jemalloc.
+  Trunk turns off PIC and PIE for m68000 by itself.
+- The 68010 mutex stubs and `__muldi3` briefly lived in the shared
+  m68k code; they are in port files now (`mutex_stubs.s`,
+  `muldi3_68010.s`).
+
+### Userland and build
+
+| File | Change | Needed? |
+|------|--------|---------|
+| `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables -fno-unwind-tables`. Unwind tables add ~15% to every binary, and nothing on the port uses them. Affects sun2 too. | Optional (size). |
+| `.gitignore`, `README.md` | Repo only | n/a |
+
+### Not changed
+
+The toolchain (gcc, binutils) is stock. The 68010 code generation
+problems were avoided rather than patched: the userland is static
+instead of PIC, and the kernel fast paths that the shared m68k code
+builds on `casl` are written in port files.

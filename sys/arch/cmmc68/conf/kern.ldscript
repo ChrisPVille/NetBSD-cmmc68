@@ -1,0 +1,103 @@
+/*	$NetBSD: kern.ldscript,v 1.1 2024/01/01 00:00:00 cmmc68 Exp $	*/
+
+/*
+ * Linker script for NetBSD/cmmc68 kernel
+ *
+ * Physical placement is decided by the bootloader, page by page:
+ *   [KERNBASE, __data_start)   text, rodata, link sets: read-only, run in
+ *                              place from the MRAM kernel slot
+ *   [__data_start, _end)       .data and .bss: copied/zeroed in SRAM
+ * Nothing writable may be placed below __data_start (the bootloader maps
+ * that range read-only), so __data_start must stay page aligned and every
+ * section before it must be read-only.
+ *
+ * Unwind tables (.eh_frame) are not used by the kernel and are discarded
+ * from the image; for external debugging of crash dumps build with
+ * makeoptions DEBUG="-g" and use netbsd.gdb, which carries full DWARF
+ * including .debug_frame.
+ */
+
+#include "assym.h"
+
+__PAGE_SIZE = 0x1000;
+
+ENTRY(_start)
+SECTIONS
+{
+	/* Kernel starts at 0x00C00000 (12:3:1 VA split) */
+	. = 0x00C00000;
+
+	.text :
+	{
+		KEEP(*(.text._start));
+		*(.text)
+		*(.text.*)
+		*(.stub)
+		. = ALIGN(__PAGE_SIZE);
+	} =0xCC
+	_etext = . ;
+	PROVIDE(etext = .);
+
+	. = ALIGN(__PAGE_SIZE);
+	__rodata_start = .;
+
+	.rodata :
+	{
+		*(.rodata)
+		*(.rodata.*)
+		. = ALIGN(16);
+		__CTOR_LIST__ = .;
+		*(.ctors)
+		__CTOR_END__ = .;
+	}
+
+	. = ALIGN(__PAGE_SIZE);
+
+	__data_start = .;
+	.data :
+	{
+		*(.data)
+	}
+
+	. = ALIGN(16);
+	.data.cacheline_aligned :
+	{
+		*(.data.cacheline_aligned)
+	}
+	. = ALIGN(16);
+	.data.read_mostly :
+	{
+		*(.data.read_mostly)
+	}
+	. = ALIGN(16);
+
+	_edata = .;
+	PROVIDE(edata = .);
+	__bss_start = .;
+	.bss :
+	{
+		*(.bss)
+		*(.bss.*)
+		*(COMMON)
+		. = ALIGN(__PAGE_SIZE);
+	}
+
+	. = ALIGN(__PAGE_SIZE);
+
+	/* End of the kernel image */
+	__kernel_end = .;
+
+	_end = .;
+	PROVIDE(end = .);
+
+	.note.netbsd.ident :
+	{
+		KEEP(*(.note.netbsd.ident));
+	}
+
+	/DISCARD/ :
+	{
+		*(.eh_frame)
+		*(.eh_frame_hdr)
+	}
+}

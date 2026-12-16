@@ -802,7 +802,7 @@ MACHINES.coldfire=	evbcf
 MACHINES.hppa=		hppa
 MACHINES.i386=		i386
 MACHINES.ia64=		ia64
-MACHINES.m68000=	sun2 hb68k
+MACHINES.m68000=	sun2 hb68k cmmc68
 MACHINES.m68k=		amiga atari cesfic hp300 luna68k mac68k \
 			mvme68k news68k next68k sun3 virt68k x68k
 MACHINES.m68ksf=	mac68k

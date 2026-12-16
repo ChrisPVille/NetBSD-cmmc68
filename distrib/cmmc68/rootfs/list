@@ -1,0 +1,108 @@
+#	$NetBSD$
+#
+# Operational rootfs: everything is one static crunched binary.
+# No passwd(1): the root is read-only, and libhack lacks the getgrgid_r
+# that libutil's pw_mkdb code needs.
+
+SRCDIRS bin sbin libexec usr.bin usr.sbin
+
+# /bin
+PROG	bin/cat
+PROG	bin/chmod
+PROG	bin/cp
+PROG	bin/date
+PROG	bin/dd
+PROG	bin/df
+PROG	bin/echo
+PROG	bin/ed
+PROG	bin/expr
+PROG	bin/hostname
+PROG	bin/kill
+PROG	bin/ln
+PROG	bin/ls
+PROG	bin/mkdir
+PROG	bin/mv
+PROG	bin/ps
+PROG	bin/pwd
+PROG	bin/rm
+PROG	bin/rmdir
+PROG	bin/sh
+PROG	bin/sleep
+PROG	bin/stty
+PROG	bin/sync
+PROG	bin/test	bin/[
+
+# /sbin
+PROG	sbin/chown	sbin/chgrp
+PROG	sbin/dmesg
+PROG	sbin/ifconfig
+PROG	sbin/init
+PROG	sbin/mknod
+PROG	sbin/mount
+PROG	sbin/mount_ffs	sbin/mount_ufs
+PROG	sbin/mount_tmpfs
+PROG	sbin/ping
+PROG	sbin/reboot	sbin/halt
+PROG	sbin/route
+PROG	sbin/sysctl
+PROG	sbin/umount
+
+# /usr/bin
+PROG	usr/bin/awk
+SPECIAL	awk		srcdir	external/historical/nawk/bin
+PROG	usr/bin/bc
+SPECIAL	bc		srcdir	external/bsd/bc/bin
+PROG	usr/bin/cut
+PROG	usr/bin/diff
+PROG	usr/bin/du
+PROG	usr/bin/env
+PROG	usr/bin/find
+PROG	usr/bin/grep	usr/bin/egrep usr/bin/fgrep
+PROG	usr/bin/head
+PROG	usr/bin/hexdump	usr/bin/od
+PROG	usr/bin/id	usr/bin/groups usr/bin/whoami
+PROG	usr/bin/less	usr/bin/more
+SPECIAL	less		srcdir	external/bsd/less/bin/less
+PROG	usr/bin/login
+PROG	usr/bin/mktemp
+PROG	usr/bin/nc
+PROG	usr/bin/netstat
+PROG	usr/bin/patch
+PROG	usr/bin/sed
+PROG	usr/bin/sort
+PROG	usr/bin/tail	usr/bin/tac
+PROG	usr/bin/tee
+PROG	usr/bin/touch
+PROG	usr/bin/tr
+PROG	usr/bin/uname
+PROG	usr/bin/uniq
+PROG	usr/bin/vi	usr/bin/ex usr/bin/view
+SPECIAL	vi		srcdir	external/bsd/nvi/usr.bin/nvi
+PROG	usr/bin/vmstat
+PROG	usr/bin/wc
+PROG	usr/bin/who
+PROG	usr/bin/xargs
+
+# /usr/sbin
+PROG	usr/sbin/traceroute
+
+# /libexec
+PROG	libexec/getty
+
+ARGVLN	sh -sh
+
+# libhack.o is built by the Makefile (Makefile.inc)
+LIBS	libhack.o -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
+
+# Configuration files
+COPY	${CURDIR}/master.passwd			etc/master.passwd
+COPY	${NETBSDSRCDIR}/etc/group		etc/group
+COPY	${CURDIR}/etc.rc			etc/rc		555
+COPY	${CURDIR}/gettytab			etc/gettytab
+COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
+COPY	${CURDIR}/motd				etc/motd
+
+# Shell profile and hushlogin (suppress copyright from login)
+COPY	${CURDIR}/dot.profile			.profile
+COPY	${CURDIR}/dot.profile			root/.profile
+COPY	${CURDIR}/hushlogin			root/.hushlogin

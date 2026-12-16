@@ -106,6 +106,13 @@ LDFLAGS+=	-Wl,--fatal-warnings
 
 LDFLAGS+=	-Wl,--warn-shared-textrel
 
+# m68000: no DWARF unwind tables for plain C; nothing on this port uses
+# them and they add ~15% to every binary (C++ code that uses exceptions
+# still gets them through -fexceptions).
+.if ${MACHINE_ARCH} == "m68000"
+CFLAGS+=	-fno-asynchronous-unwind-tables -fno-unwind-tables
+.endif
+
 .if ${WARNS} > 1
 CFLAGS+=	-Wreturn-type -Wswitch -Wshadow
 .endif

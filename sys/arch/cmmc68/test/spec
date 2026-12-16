@@ -1,0 +1,6 @@
+/set type=dir uid=0 gid=0 mode=0755
+.               type=dir
+./dev           type=dir
+./dev/console   type=char mode=0600 device=netbsd,0,0
+./sbin          type=dir
+./sbin/init     type=file mode=0555

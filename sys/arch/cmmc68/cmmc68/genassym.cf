@@ -1,0 +1,20 @@
+#	$NetBSD$
+#
+# Copyright (c) 2024 The NetBSD Foundation, Inc.
+# All rights reserved.
+#
+# cmmc68-specific additions to arch/m68k/m68k/genassym.cf (appended via
+# GENASSYM_EXTRAS).  Makefile.cmmc68 defines __MUTEX_PRIVATE for genassym,
+# since the common file includes <sys/mutex.h> before this one is read.
+#
+
+include <sys/mutex.h>
+include <machine/vmparam.h>
+
+# Spin mutex fast paths (mutex_stubs.s)
+define	CI_MTX_COUNT		offsetof(struct cpu_info, ci_mtx_count)
+define	CI_MTX_OLDSPL		offsetof(struct cpu_info, ci_mtx_oldspl)
+define	MTX_IPL			offsetof(struct kmutex, mtx_ipl)
+
+# locore.s
+define	USRSTACK		USRSTACK

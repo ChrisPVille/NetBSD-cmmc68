@@ -1,0 +1,18 @@
+#	$NetBSD$
+
+/set				type=dir uname=root gname=wheel mode=0755
+
+.
+./bin
+./dev
+./etc
+./libexec
+./mnt
+./root
+./sbin
+./tmp				mode=01777
+./usr
+./usr/bin
+./var
+./var/log
+./var/run

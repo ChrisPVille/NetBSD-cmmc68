@@ -85,6 +85,11 @@ struct md_conf {
  */
 extern void md_attach_hook(int, struct md_conf *);
 extern void md_open_hook(int, struct md_conf *);
+/*
+ * MEMORY_DISK_PHYS: the MD code copies len bytes of a fixed image from
+ * physical address pa (md_addr holds the image's physical address).
+ */
+extern void md_phys_read(void *, paddr_t, size_t);
 extern void md_root_setconf(char *, size_t);
 
 extern int md_is_root;

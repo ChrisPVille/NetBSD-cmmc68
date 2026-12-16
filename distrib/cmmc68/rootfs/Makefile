@@ -1,0 +1,56 @@
+#	$NetBSD$
+#
+# Operational rootfs: one static crunched binary (rootfsbin) with every
+# program hard-linked to it, like the initrd.  The port has no shared
+# libraries: 68010 PIC needs toolchain changes, and on this CPU ld.elf_so
+# costs ~10x the exec time of a static binary.  One crunched binary still
+# shares its text between all processes through the page cache.
+
+.include <bsd.own.mk>
+.include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
+
+IMAGE=		rootfs.fs
+IMAGESIZE=	5120k
+MAKEFS_FLAGS+=	-f 128
+WARNS=		1
+DBG=		-Os
+
+CRUNCHBIN=	rootfsbin
+
+# Link at VA 0x1000 (page 0 is the null guard); max-page-size matches the
+# 4 KB MMU page.  See ../initrd/Makefile for the OBJCOPY_REMOVE_FLAGS reason.
+CRUNCHGEN_FLAGS=	-V LDSTATIC=-static \
+	-V DBG="${DBG}" -V NOMAN= -V NOLIBCSANITIZER= \
+	-V NOSANITIZER= -V NOPIE= -V NOSSP= -V NOFORT= \
+	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000
+CRUNCHENV+=	OBJCOPY_REMOVE_FLAGS="-R .eh_frame_hdr -R .note -R .ident -R .comment -R .copyright -R .note.netbsd.mcmodel"
+LISTS=		${.CURDIR}/list
+MTREECONF=	${.CURDIR}/mtree.cmmc68
+IMAGEENDIAN=	be
+MAKEDEVTARGETS=	ramdisk
+
+IMAGEDEPENDS+=	${CRUNCHBIN} \
+		dot.profile \
+		${NETBSDSRCDIR}/etc/group \
+		${.CURDIR}/master.passwd \
+		${.CURDIR}/etc.rc \
+		${.CURDIR}/gettytab \
+		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
+		${.CURDIR}/motd
+
+# libhack: small replacements for large libc pieces (and for jemalloc,
+# which does not work on this machine).
+HACKSRC=	${DISTRIBDIR}/utils/libhack
+.include	"${HACKSRC}/Makefile.inc"
+${CRUNCHBIN}:	libhack.o
+
+SMALLPROG=	0
+CRUNCHGEN_FLAGS+=	-V USE_PAM=no -V USE_KERBEROS=no -V USE_SKEY=no \
+	-V USE_YP=no -V MKIPSEC=no
+.include "${DISTRIBDIR}/common/Makefile.crunch"
+.include "${DISTRIBDIR}/common/Makefile.makedev"
+.include "${DISTRIBDIR}/common/Makefile.image"
+
+release::
+
+.include <bsd.prog.mk>

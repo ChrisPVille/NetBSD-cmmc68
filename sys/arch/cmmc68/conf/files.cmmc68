@@ -1,0 +1,70 @@
+#	$NetBSD: files.cmmc68,v 1.1 2024/01/01 00:00:00 cmmc68 Exp $
+#
+# CMMC68 (MC68010 with custom MMU) kernel configuration files
+
+# Include device majors
+include "arch/cmmc68/conf/majors.cmmc68"
+
+# maxpartitions must be the first item in files.${ARCH}
+maxpartitions 8
+
+maxusers 2 8 64
+
+# MMU option (a custom MMU, like hb68k's M68K_MMU_PGMMU)
+defflag	opt_m68k_arch.h	M68K_MMU_CMMC68: M68K_MMU_CUSTOM
+
+# Console device selection
+defflag	opt_consdev.h	CONSDEV_DUART
+
+# Machine-dependent files
+# Note: locore.s is handled specially via MD_OBJS in Makefile.cmmc68
+file	arch/cmmc68/cmmc68/machdep.c
+file	arch/cmmc68/cmmc68/autoconf.c
+file	arch/cmmc68/cmmc68/intr.c
+file	arch/cmmc68/cmmc68/pmap.c
+file	arch/cmmc68/cmmc68/ctx_subr.s
+file	arch/cmmc68/cmmc68/mutex_stubs.s
+file	arch/cmmc68/cmmc68/muldi3_68010.s
+# Common m68k files not in files.m68k (ipl2psl_table)
+file	arch/m68k/m68k/m68k_intr.c
+
+# Console support
+file	dev/cons.c
+
+
+#
+# Mainbus (system bus)
+#
+device	mainbus { }
+attach	mainbus at root
+file	arch/cmmc68/cmmc68/mainbus.c		mainbus needs-flag
+
+# Clock
+device	clock
+attach	clock at mainbus
+file	arch/cmmc68/cmmc68/clock.c		clock needs-flag
+
+# MC68230 PI/T (timer + parallel port)
+device	pit
+attach	pit at mainbus
+file	arch/cmmc68/cmmc68/pit.c		pit needs-flag
+
+# MC68681 DUART (dual serial)
+device	duart
+attach	duart at mainbus
+file	arch/cmmc68/cmmc68/duart.c		duart needs-flag
+
+# Memory device
+device	mem
+attach	mem at mainbus
+file	arch/cmmc68/cmmc68/mem.c		mem needs-flag
+
+# Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
+# which is already included above
+
+# Consolidated kernel stubs (includes all stub implementations)
+file	arch/cmmc68/cmmc68/stubs.c
+
+# Memory disk root
+file	dev/md_root.c				memory_disk_hooks
+
