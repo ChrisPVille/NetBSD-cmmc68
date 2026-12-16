@@ -10,6 +10,32 @@ The machine is designed to be freestanding. The kernel, its root file
 systems and the bootloader are written to MRAM once and run in place
 from there. Nothing is downloaded at boot.
 
+## Status
+
+Everything below has been checked in the emulator.
+
+**Works**
+- Boot from MRAM: the bootloader checks the kernel checksum and offers
+  a root choice (initrd/rootfs/single). The kernel runs in place, with
+  text read-only in MRAM.
+- Reboot through the monitor, including after a panic.
+- Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
+  console/tty, and mem.
+- A context-based pmap using all 128 MMU contexts, with fork and
+  copy-on-write. Up to 100 processes (`NPROC`); after that, fork fails
+  with EAGAIN.
+- Multi-user boot to a login on the DUART console at 38400 baud.
+- Static crunched roots: the initrd (22 programs) and the rootfs (~70).
+  Both are read-only, with tmpfs on `/tmp` and `/var`.
+
+**Not yet**
+- No storage or network hardware: the only disk is the read-only md
+  root, and there is no swap and no persistent writable file system.
+- Exec is slow: each command takes about 1-2 s to start.
+- The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
+- The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+  the old memory map, where the kernel was loaded into RAM at boot.
+
 ## Building
 
 Build the cross-toolchain first (one-time):
@@ -282,6 +308,33 @@ RX drained in a softint. `consinit` sets up channel A for polled
 output before autoconfiguration; `duart_attach` then completes the
 tty/interrupt setup in the autoconf softc.
 
+## Clock and Performance
+
+The PI/T interrupts at `hz`, 50 by default (`options HZ` in the
+config; `PIT_PRELOAD(hz)` in `pitreg.h`). There is no hardware
+timecounter: NetBSD's clockinterrupt timecounter counts ticks, so time
+resolution is one tick (20 ms).
+
+At 8 MHz the clock tick is the main fixed cost. The MI timecounter,
+callout and scheduler code takes ~16K cycles (2 ms) per tick. The
+measurements below come from the emulator's cycle profiler: idle is
+`sleep 10` at the shell, and "work" is the CPU time of a fixed command
+mix with the idle overhead subtracted.
+
+| Kernel | Idle CPU | Work |
+|--------|----------|------|
+| 100 Hz, generic C paths (before) | 28.9% | 15.7 s |
+| 100 Hz, 68010 `__muldi3` only | 22.6% | 15.8 s |
+| 100 Hz, + mutex stubs | 19.8% | 14.3 s |
+| 50 Hz, + mutex stubs (current) | 12.6% | 14.2 s |
+
+Two port files provide the fast paths. Neither changes shared code:
+- `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need
+  `casl`, which the 68010 lacks, so the port masks interrupts instead
+  (it is uniprocessor).
+- `cmmc68/muldi3_68010.s`: a 68010 `__muldi3`, linked ahead of libkern's
+  generic C version.
+
 ## Key Port Files
 
 ```
@@ -301,10 +354,11 @@ sys/arch/cmmc68/
     trap.c            Trap/bus-error dispatch, syscalls
     intr.c            Vectored interrupt dispatch
     duart.c           MC68681: console + tty driver
-    pit.c             MC68230 PI/T: 100 Hz clock
+    pit.c             MC68230 PI/T: system clock at hz
     clock.c           Clock glue
     mainbus.c         Probes PI/T and DUART, attaches via config_search
-    mutex_stubs.s     Spin mutex fast paths (uniprocessor, no DIAGNOSTIC)
+    mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
+    muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
   conf/
     CMMC68            Kernel config
     kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
@@ -317,24 +371,76 @@ distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
 etc/etc.cmmc68/ttys   Console getty (std.38400)
 ```
 
-## Out-of-Tree Modifications
+## Changes to Shared NetBSD Code
 
-These shared NetBSD sources have cmmc68-specific changes:
+The port should live in `sys/arch/cmmc68`, `distrib/cmmc68` and
+`etc/etc.cmmc68`. Every change outside those directories has to be
+carried forward on each merge from upstream. This section lists all of
+them, relative to the upstream base (the parent of `ceac0e060035`):
+
+```
+git diff ceac0e060035^ HEAD -- . ':!sys/arch/cmmc68' ':!distrib/cmmc68' ':!etc/etc.cmmc68'
+```
+
+Each change is listed with what it does and whether it can go away.
+
+### Needed to add a port
+
+These are the same kind of change any new NetBSD port makes. They are
+small and unlikely to conflict.
 
 | File | Change |
 |------|--------|
-| `sys/uvm/uvm_km.c` | Disables the vmem qcache for arenas < 2 MB and uses a 4-page quantum cache for arenas < 64 MB, preventing 64 KB pool allocations that exhaust small KVA |
-| `sys/uvm/uvm_bio.c` | pmap_kremove in ubc_init for stale PTE cleanup |
-| `sys/dev/md.c`, `md.h` | `MEMORY_DISK_RDONLY`: opening a fixed image for writing, or writing to it, fails with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical and reads go through the MD hook `md_phys_read()` |
-| `sys/conf/files` | `MEMORY_DISK_RDONLY`, `MEMORY_DISK_PHYS` added to opt_md.h |
-| `sys/arch/m68k/include/mutex.h`, `m68k/lock_stubs.s` | 68010 adaptive mutex_enter/exit stubs: no casl, so the owner word is updated with interrupts masked (uniprocessor only); spin mutexes branch to mutex_spin_enter/exit |
-| `common/lib/libc/arch/m68k/gen/muldi3.S`, `sys/lib/libkern/arch/m68k/Makefile.inc` | 68010 version of __muldi3 (muluw-based; skips zero high words) used in libkern for m68000 instead of the generic C one |
-| `sys/crypto/{aes,blake2,chacha}/...` | NO_CRYPTO_SELFTEST guard |
-| `bin/sh/Makefile` | SH_FULL guard around SMALLPROG (libedit in ramdisk sh) |
-| `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables` (no unwind tables in C code) |
-| `lib/libc/Makefile` | `MKLIBCMIN` option for a reduced libc |
+| `build.sh` | `MACHINE=cmmc68 MACHINE_ARCH=m68000` |
+| `share/mk/bsd.own.mk` | Adds cmmc68 to `MACHINES.m68000`. Turns off `MKPIE` for m68000, which affects sun2 too (the userland is static, and 68010 PIC doesn't work without toolchain changes) |
+| `tools/headerlist` | cmmc68 `disklabel.h`, `elf_machdep.h` |
+| `sys/arch/m68k/include/Makefile` | Installs `m68k/fcode.h`, which cmmc68's `<machine/fcode.h>` includes |
+| `sys/arch/m68k/include/fcode.h` | `!__ASSEMBLER__` guard around the inline functions, because cmmc68's `asm.h` includes it. **Could be port-local:** `asm.h` could define the few `FC_*` constants itself |
 
-## Known Issues
+### Kernel: functional changes
 
-1. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
-   the old memory map, where the kernel was loaded into RAM at boot.
+| File | Change | Needed? |
+|------|--------|---------|
+| `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
+| `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. Also adds an unused `error` variable and a blank line (noise). | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
+| `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c`, `chacha/chacha_impl.c` | A `NO_CRYPTO_SELFTEST` guard skips the boot-time known-answer tests, which are slow on a 68010. The config sets it in `CPPFLAGS`. | Optional; it saves boot time. Off by default. |
+| `sys/uvm/uvm_physseg.c` | `uvm_physseg_plug()` adds the pages to `physmem`. Every port that sets `physmem` itself would double count. | **No, should move:** set `physmem` in `pmap_bootstrap2()`, as other ports do, then revert. |
+| `sys/uvm/uvm_bio.c` | `pmap_kremove()` of the UBC window in `ubc_init()`. Written for when the bootloader pre-mapped all kernel VA. | **Probably not any more.** The bootloader now leaves dynamic kernel VA invalid. Revert and retest. |
+| `sys/uvm/uvm_pdaemon.c` | The pagedaemon sleeps one second (`kpause`) when it has nothing to do instead of looping. A workaround for busy looping when KVA ran out. Changes pagedaemon behavior on every port. | **Probably not.** KVA is no longer the limit (8 MB, RAM runs out first). Revert and retest with the fork-until-out-of-memory test. |
+| `sys/kern/subr_autoconf.c` | `mountroot_config_threads` 2 → 0: skips two mountroot config kthreads (saves ~16 KB of u-areas). | Optional. Small saving; affects every port. |
+| `sys/kern/init_main.c` | Always prints "init: trying"; hides ENOENT exec errors; drops "init: not found"; removes comments. | **No:** cosmetic. Revert. |
+| `sys/kern/kern_synch.c` | `#include <m68k/pcb.h>` in an MI file (breaks non-m68k kernels), plus braces and marker comments. | **No:** debugging leftovers. Revert. |
+
+### Kernel: no functional effect
+
+These differ from upstream only by whitespace, blank lines, comments,
+an equivalent rewrite, or the removal of `DEBUG`-only printfs. They can
+all be reverted with no effect on the port, and doing so removes most of
+the merge-conflict surface:
+
+`sys/arch/m68k/m68k/m68k_syscall.c`, `sys/arch/m68k/m68k/switch_subr.s`,
+`sys/dev/md_root.c`, `sys/kern/exec_elf.c`, `sys/kern/kern_exec.c`,
+`sys/kern/kern_fork.c`, `sys/kern/kern_lwp.c`, `sys/kern/kern_rwlock.c`,
+`sys/kern/kern_softint.c`, `sys/kern/kern_timeout.c`,
+`sys/kern/subr_vmem.c`, `sys/kern/vfs_lookup.c`, `sys/kern/vfs_mount.c`,
+`sys/kern/vfs_syscalls.c`, `sys/ufs/ufs/ufs_lookup.c`,
+`sys/uvm/uvm_fault.c`.
+
+### Userland and build
+
+| File | Change | Needed? |
+|------|--------|---------|
+| `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables -fno-unwind-tables`. Unwind tables add ~15% to every binary, and nothing on the port uses them. Affects sun2 too. | Optional (size). |
+| `lib/libc/Makefile` | `MKLIBCMIN` option for a reduced libc | For the crunched roots |
+| `usr.bin/login/Makefile` | No `LOGIN_CAP` in crunched builds | For the crunched roots |
+| `usr.bin/login/common.c` | `rootterm()` allows root on a tty that `getttynam()` can't find. **This weakens login security.** The reason isn't recorded; `/dev/console` is listed as secure in `etc/etc.cmmc68/ttys`. | Find out why, then revert. |
+| `etc/MAKEDEV` | Generated file, committed; deleted in the working tree | Repo housekeeping |
+| `.gitignore`, `README.md` | Repo only | n/a |
+
+### Not changed
+
+The toolchain (gcc, binutils) is stock. The 68010 code generation
+problems were avoided rather than patched: the userland is static
+instead of PIC, and the kernel fast paths that the shared m68k code
+builds on `casl` are written in port files. `sys/uvm/uvm_page.c` was
+changed at one point and has been restored to upstream.

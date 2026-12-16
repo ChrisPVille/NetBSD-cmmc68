@@ -37,32 +37,25 @@ RCSID("$NetBSD: muldi3.S,v 1.2 2020/05/31 12:37:07 rin Exp $")
 |
 | * Return lower 64bit of (X * Y) into %d0:%d1.
 |
-| * Intended for 68060 and 68010:
+| * Intended for 68060:
 |   - GCC does not emit __muldi3() for 68020-40, that have 32 * 32 --> 64 mulul.
-|   - mulsl is not implemented for 68010, so there the cross terms are
-|     built from 16 * 16 --> 32 muluw as well.
+|   - mulsl (and moveml) are not implemented for 68010.
 |
 | * Notation:
 |   - H32:L32 --> higher:lower 32bit of variable
 |   - H:L     --> higher:lower 16bit of variable/register
 
 #ifdef __mc68010__
-#define NSAVED	4		/* %d2-%d5 */
-#else
-#define NSAVED	3		/* %d2-%d4 */
+#error "not for 68010"
 #endif
 
-#define X_H32 ((NSAVED + 1) * 4)
+#define X_H32 (4 * 4)
 #define X_L32 (X_H32 + 4)
 #define Y_H32 (X_L32 + 4)
 #define Y_L32 (Y_H32 + 4)
 
 ENTRY(__muldi3)
-#ifdef __mc68010__
-	moveml	%d2-%d5, -(%sp)	| push %d2-%d5
-#else
 	moveml	%d2-%d4, -(%sp)	| push %d2-%d4
-#endif
 
 | First, calculate (X_L32 * Y_L32) as a 64bit integer.
 
@@ -110,50 +103,6 @@ ENTRY(__muldi3)
 |
 | (%d0), (%d1), %d2 = C, %d3 = free, %d4 = free
 
-#ifdef __mc68010__
-| Low 32bit of a 32 * 32 product from 16 * 16 --> 32 muluw:
-|   a * b = a(L) * b(L) + ((a(H) * b(L) + a(L) * b(H)) << 16)
-|
-| (%d0), (%d1), %d2 = C, %d3-%d5 = free
-
-| A zero high word skips its cross term: GCC has no 32 * 32 --> 64
-| pattern here, so 32 * 32 and 64 * 32 products come through here too.
-
-	movel	Y_H32(%sp), %d3	| b = Y_H32
-	jeq	2f		| E = 0
-	movel	%a0, %d0	| a = X_L32
-	movel	%d0, %d4
-	muluw	%d3, %d4	| a(L) * b(L)
-	movel	%d0, %d5
-	swap	%d5
-	muluw	%d3, %d5	| a(H) * b(L)
-	swap	%d3
-	muluw	%d0, %d3	| a(L) * b(H)
-	addw	%d3, %d5
-	swap	%d5
-	clrw	%d5
-	addl	%d5, %d4	| E = X_L32 * Y_H32
-	addl	%d4, %d2	| C += E
-
-2:	movel	X_H32(%sp), %d3	| b = X_H32
-	jeq	3f		| F = 0
-	movel	%a1, %d0	| a = Y_L32
-	movel	%d0, %d4
-	muluw	%d3, %d4	| a(L) * b(L)
-	movel	%d0, %d5
-	swap	%d5
-	muluw	%d3, %d5	| a(H) * b(L)
-	swap	%d3
-	muluw	%d0, %d3	| a(L) * b(H)
-	addw	%d3, %d5
-	swap	%d5
-	clrw	%d5
-	addl	%d5, %d4	| F = X_H32 * Y_L32
-	addl	%d4, %d2	| C += F
-3:	movel	%d2, %d0	| %d0 = C + E + F
-
-	moveml	(%sp)+, %d2-%d5	| pop %d2-%d5
-#else
 	movel	%a0, %d0	| restore X_L32
 	movel	%a1, %d3	| restore Y_L32
 	mulsl	Y_H32(%sp), %d0	| E = X_L32 * Y_H32
@@ -162,6 +111,5 @@ ENTRY(__muldi3)
 	addl	%d3, %d0	| %d0 = E + F
 
 	moveml	(%sp)+, %d2-%d4	| pop %d2-%d4
-#endif
 	rts
 END(__muldi3)

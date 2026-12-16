@@ -32,7 +32,6 @@
 #include "opt_lockdebug.h"
 
 #include <machine/asm.h>
-#include <machine/psl.h>
 
 #include "assym.h"
 
@@ -93,45 +92,6 @@ STRONG_ALIAS(_atomic_cas_ulong_ni,_atomic_cas_32)
 #endif /* __mc68010__ || __HAVE_M68K_BROKEN_RMC */
 
 #if !defined(LOCKDEBUG)
-
-#if defined(__mc68010__)
-/*
- * The 68010 has no casl, and no multiprocessor systems.  Masking
- * interrupts makes the test and update of the owner atomic: interrupt
- * handlers never take adaptive mutexes, and a soft interrupt that
- * blocks on this mutex (setting the waiters bit) cannot run in between,
- * so mutex_exit cannot lose a wakeup.  Spin mutexes go straight to
- * mutex_spin_enter/mutex_spin_exit (MD stubs, or the MI fallbacks).
- */
-ENTRY(mutex_enter)
-	movl	4(%sp),%a0
-	movw	%sr,%d1
-	oriw	#PSL_HIGHIPL,%sr
-	tstl	(%a0)
-	jne	1f
-	movl	_C_LABEL(curlwp),(%a0)
-	movw	%d1,%sr
-	rts
-1:	movw	%d1,%sr
-	btst	#0,3(%a0)		| MUTEX_BIT_SPIN
-	jne	_C_LABEL(mutex_spin_enter)
-	jra	_C_LABEL(mutex_vector_enter)
-
-ENTRY(mutex_exit)
-	movl	4(%sp),%a0
-	movl	_C_LABEL(curlwp),%d0
-	movw	%sr,%d1
-	oriw	#PSL_HIGHIPL,%sr
-	cmpl	(%a0),%d0
-	jne	1f
-	clrl	(%a0)
-	movw	%d1,%sr
-	rts
-1:	movw	%d1,%sr
-	btst	#0,3(%a0)		| MUTEX_BIT_SPIN
-	jne	_C_LABEL(mutex_spin_exit)
-	jra	_C_LABEL(mutex_vector_exit)
-#endif /* __mc68010__ */
 
 #if !defined(__mc68010__) && !defined(__HAVE_M68K_BROKEN_RMC)
 /*

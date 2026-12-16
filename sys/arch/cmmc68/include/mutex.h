@@ -1,10 +1,14 @@
 #include <m68k/mutex.h>
 
 /*
- * Uniprocessor spin mutexes need no lock word without DIAGNOSTIC or
- * LOCKDEBUG; cmmc68/mutex_stubs.s then provides mutex_spin_enter/exit
- * (kern_mutex.c drops the stubs itself under LOCKDEBUG).
+ * cmmc68/mutex_stubs.s provides the mutex fast paths; the shared m68k
+ * ones need casl, which the 68010 lacks.  kern_mutex.c ignores both
+ * under LOCKDEBUG, and the spin stubs assume a uniprocessor kernel
+ * without DIAGNOSTIC (no spin lock word).
  */
-#if defined(__MUTEX_PRIVATE) && !defined(DIAGNOSTIC) && !defined(MULTIPROCESSOR)
+#ifdef __MUTEX_PRIVATE
+#define	__HAVE_MUTEX_STUBS		1
+#if !defined(DIAGNOSTIC) && !defined(MULTIPROCESSOR)
 #define	__HAVE_SPIN_MUTEX_STUBS		1
+#endif
 #endif

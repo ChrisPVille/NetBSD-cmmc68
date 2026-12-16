@@ -1,15 +1,27 @@
 /*	$NetBSD$	*/
 
 /*
- * Spin mutex stubs for CMMC68 (MC68010, uniprocessor).
+ * Mutex stubs for CMMC68 (MC68010, uniprocessor).
  *
- * Without DIAGNOSTIC or LOCKDEBUG on a uniprocessor, kern_mutex.c keeps
- * no lock word for spin mutexes: entering one only raises the IPL and
- * counts the nesting in curcpu(), and exiting the outermost one restores
- * the saved IPL.  These do exactly that without the C call chain
- * (mutex_vector_enter), which the 100 Hz clock path hits constantly.
- * <machine/mutex.h> defines __HAVE_SPIN_MUTEX_STUBS under the same
- * condition.
+ * The shared m68k stubs (arch/m68k/m68k/lock_stubs.s) use casl, which
+ * the 68010 lacks, so on this CPU kernel mutexes would otherwise go
+ * through the C paths in kern_mutex.c on every operation.  The 100 Hz
+ * clock path alone takes several mutexes per tick.
+ *
+ * mutex_enter/mutex_exit: adaptive mutexes.  The 68010 is uniprocessor
+ * only, so the owner word is tested and set with interrupts masked
+ * instead of with casl; a waiter can only set MUTEX_BIT_WAITERS from
+ * another LWP, which cannot run in between, so no wakeup is lost.
+ * Anything but the uncontended case goes to mutex_vector_enter/exit,
+ * except spin mutexes, which go straight to mutex_spin_enter/exit.
+ *
+ * mutex_spin_enter/mutex_spin_exit: without DIAGNOSTIC or LOCKDEBUG on
+ * a uniprocessor, kern_mutex.c keeps no lock word for spin mutexes:
+ * entering one only raises the IPL and counts the nesting in curcpu(),
+ * and exiting the outermost one restores the saved IPL.
+ *
+ * <machine/mutex.h> defines __HAVE_MUTEX_STUBS and
+ * __HAVE_SPIN_MUTEX_STUBS under the same conditions as below.
  */
 
 #include "opt_lockdebug.h"
@@ -21,6 +33,45 @@
 
 	.file	"mutex_stubs.s"
 	.text
+
+#if !defined(LOCKDEBUG)
+
+/*
+ * mutex_enter(kmutex_t *mtx)
+ */
+ENTRY(mutex_enter)
+	movl	4(%sp),%a0
+	movw	%sr,%d1
+	oriw	#PSL_HIGHIPL,%sr
+	tstl	(%a0)			| unowned?
+	jne	1f
+	movl	_C_LABEL(curlwp),(%a0)
+	movw	%d1,%sr
+	rts
+1:	movw	%d1,%sr
+	btst	#0,3(%a0)		| MUTEX_BIT_SPIN
+	jne	_C_LABEL(mutex_spin_enter)
+	jra	_C_LABEL(mutex_vector_enter)
+
+/*
+ * mutex_exit(kmutex_t *mtx)
+ */
+ENTRY(mutex_exit)
+	movl	4(%sp),%a0
+	movl	_C_LABEL(curlwp),%d0
+	movw	%sr,%d1
+	oriw	#PSL_HIGHIPL,%sr
+	cmpl	(%a0),%d0		| owned by us, no waiters?
+	jne	1f
+	clrl	(%a0)
+	movw	%d1,%sr
+	rts
+1:	movw	%d1,%sr
+	btst	#0,3(%a0)		| MUTEX_BIT_SPIN
+	jne	_C_LABEL(mutex_spin_exit)
+	jra	_C_LABEL(mutex_vector_exit)
+
+#endif /* !LOCKDEBUG */
 
 #if !defined(LOCKDEBUG) && !defined(DIAGNOSTIC)
 

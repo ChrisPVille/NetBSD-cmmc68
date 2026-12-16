@@ -4,7 +4,7 @@
  * MC68230 PI/T (Parallel Interface / Timer) driver for CMMC68.
  *
  * Timer: 24-bit countdown at 8 MHz / 32 = 250 kHz, generates
- * 100 Hz interrupts (vector 0x50) for the system clock.
+ * hz interrupts (vector 0x50) for the system clock.
  *
  * Parallel port: Port A output, Port B input (printer stub).
  */
@@ -63,18 +63,21 @@ pit_attach(device_t parent, device_t self, void *aux)
 }
 
 /*
- * Start the PIT timer at 100 Hz.
+ * Start the PIT timer at hz (options HZ, 100 by default).
  * Called from cpu_initclocks().
  */
 void
 pit_timer_start(void)
 {
 	volatile uint8_t *pit = PIT_REGS;
+	const uint32_t preload = PIT_PRELOAD(hz);
 
-	/* Load 24-bit preload value: 2500 = 0x0009C4 */
-	pit[PIT_CPRH] = (PIT_PRELOAD >> 16) & 0xFF;
-	pit[PIT_CPRM] = (PIT_PRELOAD >> 8) & 0xFF;
-	pit[PIT_CPRL] = PIT_PRELOAD & 0xFF;
+	KASSERT(preload > 0 && preload <= 0xFFFFFF);
+
+	/* Load the 24-bit preload value */
+	pit[PIT_CPRH] = (preload >> 16) & 0xFF;
+	pit[PIT_CPRM] = (preload >> 8) & 0xFF;
+	pit[PIT_CPRL] = preload & 0xFF;
 
 	/* Enable timer: CLK/32, zero detect interrupt, timer enable */
 	pit[PIT_TCR] = TCR_ENABLE | TCR_CLK_32 | TCR_ZD_INT;

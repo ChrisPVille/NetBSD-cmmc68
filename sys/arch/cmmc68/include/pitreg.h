@@ -47,10 +47,10 @@
 /* TSR bits */
 #define TSR_ZDS		0x01	/* Zero Detect Status */
 
-/* Timer vector and preload for 100 Hz */
+/* Timer vector and clock; the preload is PIT_PRELOAD(hz) */
 #define PIT_TIMER_VEC	0x50
 #define PIT_CLK_HZ	8000000
 #define PIT_PRESCALER	32
-#define PIT_PRELOAD	(PIT_CLK_HZ / PIT_PRESCALER / 100)  /* 2500 = 0x9C4 */
+#define PIT_PRELOAD(hz)	(PIT_CLK_HZ / PIT_PRESCALER / (hz))  /* 100 Hz: 2500 */
 
 #endif /* _CMMC68_PITREG_H_ */

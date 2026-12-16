@@ -46,6 +46,11 @@ options 	BUFPAGES=32			# 128 KB
 options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
 
 # Console options
+# Clock tick rate.  Each tick costs ~16K cycles (2 ms at 8 MHz) in the
+# MI timecounter, callout and scheduler code; at 100 Hz that was ~20% of
+# an idle CPU, at 50 Hz it is ~13%.  Timers and sleeps round to 20 ms.
+options 	HZ=50
+
 options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
 options		CONSDEV_DUART	# Use DUART channel A as console
 

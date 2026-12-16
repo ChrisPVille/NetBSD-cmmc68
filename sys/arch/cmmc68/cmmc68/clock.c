@@ -17,7 +17,7 @@
 /*
  * Clock/timer driver for CMMC68.
  *
- * The system clock is driven by the MC68230 PIT timer at 100 Hz.
+ * The system clock is driven by the MC68230 PIT timer at hz (options HZ).
  * cpu_initclocks() installs the DUART interrupt vector and starts the PIT.
  */
 
@@ -43,12 +43,6 @@ extern void pit_timer_start(void);
 extern int pit_present;
 
 /*
- * Clock interrupt frequency
- */
-#define	CLOCK_HZ	100		/* 100 Hz */
-#define	CLOCK_TICK	(1000000 / CLOCK_HZ)
-
-/*
  * Clock state
  */
 static volatile uint32_t clock_count;
@@ -70,14 +64,14 @@ cpu_initclocks(void)
 	if (!pit_present)
 		panic("cpu_initclocks: PIT timer not found");
 	pit_timer_start();
-	printf("Clock initialized: 100 Hz (PIT)\n");
+	printf("Clock initialized: %d Hz (PIT)\n", hz);
 
 	/*
 	 * Seed the entropy pool.
 	 *
 	 * CMMC68 has no hardware RNG, no persistent storage for saved
 	 * entropy, and the clockinterrupt timecounter produces perfectly
-	 * predictable deltas (constant 10ms ticks), so rnd_delta_estimate()
+	 * predictable deltas (constant ticks), so rnd_delta_estimate()
 	 * never credits any entropy samples.  Without seeding, the first
 	 * getrandom() call blocks indefinitely waiting for entropy.
 	 *
