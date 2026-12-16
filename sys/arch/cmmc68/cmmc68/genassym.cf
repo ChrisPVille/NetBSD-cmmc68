@@ -6,9 +6,12 @@
 # genassym.cf for CMMC68 port - based on atari and hp300 ports
 #
 
+quote #define __MUTEX_PRIVATE
+
 include <sys/param.h>
 include <sys/buf.h>
 include <sys/proc.h>
+include <sys/mutex.h>
 include <sys/mbuf.h>
 include <sys/msgbuf.h>
 include <sys/syscall.h>
@@ -41,6 +44,10 @@ define __HAVE_M68K_BROKEN_RMC	1
 endif
 
 # lwp & proc fields
+define	CI_MTX_COUNT		offsetof(struct cpu_info, ci_mtx_count)
+define	CI_MTX_OLDSPL		offsetof(struct cpu_info, ci_mtx_oldspl)
+define	MTX_IPL			offsetof(struct kmutex, mtx_ipl)
+
 define	L_PCB			offsetof(struct lwp, l_addr)
 define	L_PROC			offsetof(struct lwp, l_proc)
 define	L_MD_REGS		offsetof(struct lwp, l_md.md_regs)

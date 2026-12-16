@@ -11,9 +11,14 @@ SRCS+=	ffs.S
 .if defined(MACHINE_ARCH) && (${MACHINE_ARCH} == "m68000")
 SRCS+=	mulsi3.S divsi3.S udivsi3.S modsi3.S umodsi3.S
 .endif
-.if defined(MACHINE_ARCH) && ${MACHINE_ARCH} == "m68k"
-SRCS+=	muldi3.S random.S
+.if defined(MACHINE_ARCH) && \
+    (${MACHINE_ARCH} == "m68k" || ${MACHINE_ARCH} == "m68000")
+SRCS+=	muldi3.S
 .else
 muldi3.o muldi3.po muldi3.pico muldi3.d: muldi3.c
+.endif
+.if defined(MACHINE_ARCH) && ${MACHINE_ARCH} == "m68k"
+SRCS+=	random.S
+.else
 random.o random.po random.pico random.d: random.c
 .endif

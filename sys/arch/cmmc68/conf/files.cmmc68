@@ -23,6 +23,7 @@ file	arch/cmmc68/cmmc68/autoconf.c
 file	arch/cmmc68/cmmc68/intr.c
 file	arch/cmmc68/cmmc68/pmap.c
 file	arch/cmmc68/cmmc68/ctx_subr.s
+file	arch/cmmc68/cmmc68/mutex_stubs.s
 file	arch/cmmc68/cmmc68/trap.c
 # Common m68k files
 file	arch/m68k/m68k/cacheops.c

@@ -304,6 +304,7 @@ sys/arch/cmmc68/
     pit.c             MC68230 PI/T: 100 Hz clock
     clock.c           Clock glue
     mainbus.c         Probes PI/T and DUART, attaches via config_search
+    mutex_stubs.s     Spin mutex fast paths (uniprocessor, no DIAGNOSTIC)
   conf/
     CMMC68            Kernel config
     kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
@@ -326,6 +327,8 @@ These shared NetBSD sources have cmmc68-specific changes:
 | `sys/uvm/uvm_bio.c` | pmap_kremove in ubc_init for stale PTE cleanup |
 | `sys/dev/md.c`, `md.h` | `MEMORY_DISK_RDONLY`: opening a fixed image for writing, or writing to it, fails with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical and reads go through the MD hook `md_phys_read()` |
 | `sys/conf/files` | `MEMORY_DISK_RDONLY`, `MEMORY_DISK_PHYS` added to opt_md.h |
+| `sys/arch/m68k/include/mutex.h`, `m68k/lock_stubs.s` | 68010 adaptive mutex_enter/exit stubs: no casl, so the owner word is updated with interrupts masked (uniprocessor only); spin mutexes branch to mutex_spin_enter/exit |
+| `common/lib/libc/arch/m68k/gen/muldi3.S`, `sys/lib/libkern/arch/m68k/Makefile.inc` | 68010 version of __muldi3 (muluw-based; skips zero high words) used in libkern for m68000 instead of the generic C one |
 | `sys/crypto/{aes,blake2,chacha}/...` | NO_CRYPTO_SELFTEST guard |
 | `bin/sh/Makefile` | SH_FULL guard around SMALLPROG (libedit in ramdisk sh) |
 | `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables` (no unwind tables in C code) |

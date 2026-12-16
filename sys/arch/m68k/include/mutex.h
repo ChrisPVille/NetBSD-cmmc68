@@ -62,7 +62,12 @@ struct kmutex {
 #define	mtx_lock		u.s.mtxs_lock
 
 #define	__HAVE_SIMPLE_MUTEXES		1
-#if !defined(__mc68010__) && !defined(__HAVE_M68K_BROKEN_RMC)
+/*
+ * The stubs use casl, which needs working read-modify-write cycles.
+ * The 68010 has no casl, but it is uniprocessor only, so its stubs mask
+ * interrupts around the owner update instead (no RMC cycle either).
+ */
+#if defined(__mc68010__) || !defined(__HAVE_M68K_BROKEN_RMC)
 #define	__HAVE_MUTEX_STUBS		1
 #endif
 
