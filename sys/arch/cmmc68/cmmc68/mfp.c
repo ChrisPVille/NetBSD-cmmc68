@@ -150,7 +150,7 @@ mfp_match(device_t parent, cfdata_t cf, void *aux)
 }
 
 static void
-mfp_attach(device_t self, device_t parent, void *aux)
+mfp_attach(device_t parent, device_t self, void *aux)
 {
 	mfp_attached = 1;
 	aprint_normal(": MC68901 MFP\n");

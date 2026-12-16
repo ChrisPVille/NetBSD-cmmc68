@@ -20,7 +20,6 @@
 #include <machine/vectors.h>
 #include <machine/pitreg.h>
 
-void pit_timer_init(void);
 void pit_timer_start(void);
 void pit_timer_intr(struct clockframe *);
 
@@ -30,7 +29,7 @@ static void pit_attach(device_t, device_t, void *);
 CFATTACH_DECL_NEW(pit, 0,
     pit_match, pit_attach, NULL, NULL);
 
-int pit_present;		/* set by pit_timer_init, checked by cpu_initclocks */
+int pit_present;		/* set by pit_attach, checked by cpu_initclocks */
 static int pit_attached;
 
 static int
@@ -40,12 +39,13 @@ pit_match(device_t parent, cfdata_t cf, void *aux)
 }
 
 static void
-pit_attach(device_t self, device_t parent, void *aux)
+pit_attach(device_t parent, device_t self, void *aux)
 {
 	volatile uint8_t *pit = PIT_REGS;
 	extern char intrhand_autovec[];
 
 	pit_attached = 1;
+	pit_present = 1;
 
 	/* Set Timer Interrupt Vector Register */
 	pit[PIT_TIVR] = PIT_TIMER_VEC;
@@ -60,33 +60,6 @@ pit_attach(device_t self, device_t parent, void *aux)
 	pit[PIT_PCDDR] = 0x00;	/* Port C all inputs */
 
 	aprint_normal(": MC68230 PI/T, timer + parallel\n");
-}
-
-/*
- * Initialize PIT hardware and install interrupt vector.
- * Called early during boot, before cpu_initclocks().
- */
-void
-pit_timer_init(void)
-{
-	volatile uint8_t *pit = PIT_REGS;
-	extern char intrhand_autovec[];
-
-	pit_present = 1;
-
-	/* Set Timer Interrupt Vector Register */
-	pit[PIT_TIVR] = PIT_TIMER_VEC;
-
-	/* Install interrupt handler at vector 0x50 */
-	vec_set_entry(PIT_TIMER_VEC, intrhand_autovec);
-
-	/* Configure parallel port: Port A = output, Port B = input */
-	pit[PIT_PGCR] = 0x00;
-	pit[PIT_PADDR] = 0xFF;
-	pit[PIT_PBDDR] = 0x00;
-	pit[PIT_PCDDR] = 0x00;
-
-	printf("pit0: MC68230 PI/T, timer + parallel\n");
 }
 
 /*

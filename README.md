@@ -229,7 +229,8 @@ process limit.
       and data really are.
 4. **Kernel init**:
    1. `pmap_bootstrap2()` loads free SRAM and residual MRAM into UVM.
-   2. Autoconfiguration.
+   2. Autoconfiguration: mainbus probes the PI/T and DUART with
+      badaddr and attaches them through `config_search`.
    3. Mounts md0 from the FS window.
    4. Starts `/sbin/init`.
 5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB) and `/var`
@@ -269,9 +270,9 @@ read-write mount of md0 fails with EROFS.
 DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
 Kernel printf is polled. `/dev/console` (major 0 → duart 14,0),
 `/dev/tty00` and `/dev/tty01` are interrupt driven: IRQ 2, vector 0x58,
-RX drained in a softint. The DUART is set up from `mainbus_attach`
-through `duart_hw_init()` with a static softc, because the autoconf path
-isn't used (see Known Issues).
+RX drained in a softint. `consinit` sets up channel A for polled
+output before autoconfiguration; `duart_attach` then completes the
+tty/interrupt setup in the autoconf softc.
 
 ## Key Port Files
 
@@ -294,7 +295,7 @@ sys/arch/cmmc68/
     duart.c           MC68681: console + tty driver
     pit.c             MC68230 PI/T: 100 Hz clock
     clock.c           Clock glue
-    mainbus.c         Manual device init (no config_search)
+    mainbus.c         Probes PI/T and DUART, attaches via config_search
   conf/
     CMMC68            Kernel config
     kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
@@ -324,11 +325,8 @@ These shared NetBSD sources have cmmc68-specific changes:
 
 ## Known Issues
 
-1. **config_search crash**: a T_FMTERR (format error) during device
-   autoconfiguration. Workaround: mainbus initializes devices by hand
-   (`pit_timer_init`, `duart_hw_init`).
-2. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
+1. **KVA ceiling**: ~45 minimal processes exhaust kernel VA, which
    hangs the machine. NPROC=40 avoids this for typical processes; very
    heavy ones (many mappings or open files) could still reach it.
-3. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
+2. The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
    the old memory map, where the kernel was loaded into RAM at boot.

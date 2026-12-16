@@ -66,7 +66,7 @@ int fault_code;
 
 /*
  * DUART polled console functions.
- * Minimal channel A setup — runs before duart_hw_init() / duart_attach().
+ * Minimal channel A setup — runs before duart_attach().
  * Later reinit by the attach routine is safe (full reset sequence).
  */
 static void

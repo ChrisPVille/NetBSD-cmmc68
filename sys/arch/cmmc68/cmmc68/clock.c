@@ -182,7 +182,7 @@ clock_match(device_t parent, cfdata_t cf, void *aux)
 }
 
 static void
-clock_attach(device_t self, device_t parent, void *aux)
+clock_attach(device_t parent, device_t self, void *aux)
 {
 	clock_attached = 1;
 	aprint_normal(": system clock\n");

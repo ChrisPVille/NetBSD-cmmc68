@@ -59,7 +59,6 @@ static int duart_match(device_t, cfdata_t, void *);
 static void duart_attach(device_t, device_t, void *);
 static void duart_soft(void *);
 void duart_intr(void);
-void duart_hw_init(void);
 
 CFATTACH_DECL_NEW(duart, sizeof(struct duart_softc),
     duart_match, duart_attach, NULL, NULL);
@@ -170,45 +169,21 @@ duart_setup(struct duart_softc *sc)
 	duart_sc = sc;
 }
 
-/*
- * Hardware initialization called directly from mainbus_attach.
- *
- * mainbus does not use config_found() (see the config_search known issue
- * in the README), so duart_attach() never runs.  Set the device up here
- * with a static softc so the tty devices (/dev/console via cn_dev,
- * /dev/tty00, /dev/tty01) work.
- */
-void
-duart_hw_init(void)
-{
-	static struct duart_softc duart_softc_store;
-
-	if (duart_sc != NULL)
-		return;
-	duart_setup(&duart_softc_store);
-	printf("duart0: MC68681 DUART, 2 channels\n");
-}
-
 /* ------------------------------------------------------------------ */
 
 static int
 duart_match(device_t parent, cfdata_t cf, void *aux)
 {
-	return (duart_sc == NULL || duart_sc->sc_dev == NULL);
+	return duart_sc == NULL;
 }
 
 static void
-duart_attach(device_t self, device_t parent, void *aux)
+duart_attach(device_t parent, device_t self, void *aux)
 {
 	struct duart_softc *sc = device_private(self);
 
-	if (duart_sc != NULL) {
-		/* Already set up by duart_hw_init(); just record the device. */
-		duart_sc->sc_dev = self;
-	} else {
-		sc->sc_dev = self;
-		duart_setup(sc);
-	}
+	sc->sc_dev = self;
+	duart_setup(sc);
 	aprint_normal(": MC68681 DUART, 2 channels\n");
 }
 

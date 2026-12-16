@@ -15,7 +15,7 @@ mem_match(device_t parent, cfdata_t cf, void *aux)
 }
 
 static void
-mem_attach(device_t self, device_t parent, void *aux)
+mem_attach(device_t parent, device_t self, void *aux)
 {
 	mem_attached = 1;
 	aprint_normal("\n");
