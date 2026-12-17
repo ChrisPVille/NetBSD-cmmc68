@@ -2,6 +2,11 @@
  * Freestanding kernel microbenchmarks, run as /sbin/init.
  * No libc, no %a5: raw syscalls only.  See PERFORMANCE.md.
  *
+ * mktest.sh also builds this file with -DPERFTEST_FP, linked with libm,
+ * libgcc's soft-float routines and the few libc members libm needs, as
+ * /sbin/fptest.  init forks and execs it last, so that its size does not
+ * change the fork and exec numbers.
+ *
  * Every result is in CPU cycles.  Time comes from clock_gettime(), whose
  * only timecounter is the clock interrupt: the PI/T runs from the CPU
  * clock, so one tick is PIT_CLK_HZ/hz cycles whatever the real crystal
@@ -11,7 +16,14 @@
  * untimed warm-up run first takes one-time costs (pool and context
  * allocation, page cache fills) out of the numbers.  Results include the
  * clock interrupt's share, as a program sees it; clock_tick reports
- * that share separately.
+ * that share separately.  The sf_* and lm_* floating-point results are
+ * the exception: they are user-mode CPU work, so the clock share and the
+ * loop overhead are taken out.
+ *
+ * For its first ~11 s of uptime the kernel is busy with background work
+ * of its own.  Nothing is measured until SETTLE_MS: the time before it is
+ * spent in 1 s spin windows, and boot_background reports the cycles the
+ * kernel took from them beyond the steady state.
  *
  * Output: one "PERF <name> <cycles/op> <ops> <total cycles>" line per
  * test, then "PERF done"; init then exits 99.
@@ -20,6 +32,9 @@ typedef unsigned long size_t;
 
 #define	CYC_PER_MS	8000UL		/* PIT_CLK_HZ / 1000 (pitreg.h) */
 #define	MIN_MS		4000UL		/* >= 200 ticks at 50 Hz */
+#define	SETTLE_MS	20000UL		/* uptime before measuring anything */
+#define	AVAIL_MS	16000UL		/* >= 800 ticks for user_cpu_avail */
+#define	WIN_ITER	444444UL	/* ~1 s spin window */
 #define	PG		4096
 
 #define SYSCALL(name, num) \
@@ -263,34 +278,66 @@ measure(const char *name, void (*op)(unsigned long), unsigned long n,
 	return cyc;
 }
 
-void
-cmain(void)
+/* ---- boot background, CPU share, clock tick ---- */
+
+static unsigned long avail_x10000;	/* user share of the CPU, 10000 = 100% */
+
+static void
+print3(const char *name, unsigned long a, unsigned long b, unsigned long c)
 {
-	unsigned long n, cyc;
-
-	if (sys_getpid() != 1)
-		sys_exit(0);		/* exec'd by op_fork_exec */
-
-	con = sys_open("/dev/console", 2, 0);
-	puts_("PERF start\n");
-
-	/* CPU left to a user loop: 10000 = 100.00% */
-	n = 1000000;
-	for (;;) {
-		unsigned long ms = run(op_spin, n);
-		if (ms >= MIN_MS) {
-			cyc = ms * CYC_PER_MS;
-			break;
-		}
-		n *= 2;
-	}
-	puts_("PERF user_cpu_avail_x10000 ");
-	putn(n * SPIN_CYC / (cyc / 10000));
+	puts_("PERF ");
+	puts_(name);
 	puts_(" ");
-	putn(n);
+	putn(a);
 	puts_(" ");
-	putn(cyc);
+	putn(b);
+	puts_(" ");
+	putn(c);
 	puts_("\n");
+}
+
+static void
+settle_and_calibrate(void)
+{
+	static unsigned long win[64];
+	unsigned long t0, t1, nw = 0, i, n, cyc, ms, steady, elapsed;
+
+	/* 1 s spin windows until SETTLE_MS of uptime */
+	t1 = tick_edge();
+	elapsed = 0;
+	do {
+		t0 = t1;
+		op_spin(WIN_ITER);
+		t1 = now_ms();
+		win[nw] = (t1 - t0) * CYC_PER_MS;
+		elapsed += win[nw++];
+	} while (t1 < SETTLE_MS && nw < 64);
+
+	/* CPU left to a user loop, over >= AVAIL_MS */
+	n = 4000000;
+	for (;;) {
+		ms = run(op_spin, n);
+		if (ms >= AVAIL_MS)
+			break;
+		n = n * (AVAIL_MS + AVAIL_MS / 8) / ms;
+	}
+	cyc = ms * CYC_PER_MS;
+	avail_x10000 = n * SPIN_CYC / (cyc / 10000);
+	print3("user_cpu_avail_x10000", avail_x10000, n, cyc);
+
+	/*
+	 * Background work: window time beyond the steady state.  The last
+	 * windows must be steady (within 2 ticks), or the kernel was still
+	 * busy at SETTLE_MS.
+	 */
+	steady = WIN_ITER * SPIN_CYC / avail_x10000 * 10000 +
+	    WIN_ITER * SPIN_CYC % avail_x10000 * 10000 / avail_x10000;
+	for (i = nw - 3; i < nw; i++)
+		if (win[i] > steady + 2 * CYC_PER_MS * 20 ||
+		    win[i] + 2 * CYC_PER_MS * 20 < steady)
+			fail |= 64;
+	print3("boot_background", elapsed > nw * steady ?
+	    elapsed - nw * steady : 0, nw, elapsed);
 
 	/* What each clock tick took from the loop, in cycles */
 	{
@@ -301,15 +348,161 @@ cmain(void)
 			fail |= 32;
 		} else {
 			unsigned long ticks = cyc / (CYC_PER_MS * 1000 / ci[0]);
-			puts_("PERF clock_tick ");
-			putn((cyc - n * SPIN_CYC) / ticks);
-			puts_(" ");
-			putn(ticks);
-			puts_(" ");
-			putn(cyc - n * SPIN_CYC);
-			puts_("\n");
+			print3("clock_tick", (cyc - n * SPIN_CYC) / ticks, ticks,
+			    cyc - n * SPIN_CYC);
 		}
 	}
+}
+
+#ifdef PERFTEST_FP
+/* ---- soft-float (libgcc) and libm, in user-mode CPU cycles ---- */
+
+double sqrt(double), sin(double), exp(double), log(double), atan(double);
+
+#define	NV	16
+static volatile double dv[NV] = { 1.5, 2.25, 3.125, 0.7, 12.5, 99.75, 0.031,
+    7.0, 10.0, 0.25, 60.2, 3.3, 4.4, 5.5, 6.6, 0.123 };
+static volatile float fv[NV] = { 1.5f, 2.25f, 3.125f, 0.7f, 12.5f, 99.75f,
+    0.031f, 7.0f, 10.0f, 0.25f, 60.2f, 3.3f, 4.4f, 5.5f, 6.6f, 0.123f };
+static volatile double dres;
+static volatile float fres;
+
+#define	BINOP(nm, T, v, r, expr)						\
+static void nm(unsigned long n) {					\
+	unsigned long i;						\
+	for (i = 0; i < n; i++) {					\
+		T a = v[i & 15], b = v[(i + 5) & 15];			\
+		r = (expr);						\
+	}								\
+}
+#define	UNOP(nm, T, v, r, expr)						\
+static void nm(unsigned long n) {					\
+	unsigned long i;						\
+	for (i = 0; i < n; i++) {					\
+		T a = v[i & 15];					\
+		r = (expr);						\
+	}								\
+}
+#define	BASE2(nm, T, v, r)		/* the loop, both loads and the store */	\
+static void nm(unsigned long n) {					\
+	unsigned long i;						\
+	for (i = 0; i < n; i++) {					\
+		T a = v[i & 15], b = v[(i + 5) & 15];			\
+		(void)b;						\
+		r = a;							\
+	}								\
+}
+BASE2(op_dbase2, double, dv, dres)
+BASE2(op_fbase2, float, fv, fres)
+UNOP(op_dbase1, double, dv, dres, a)
+BINOP(op_dadd, double, dv, dres, a + b)
+BINOP(op_dmul, double, dv, dres, a * b)
+BINOP(op_ddiv, double, dv, dres, a / b)
+BINOP(op_fadd, float, fv, fres, a + b)
+BINOP(op_fmul, float, fv, fres, a * b)
+BINOP(op_fdiv, float, fv, fres, a / b)
+UNOP(op_sqrt, double, dv, dres, sqrt(a))
+UNOP(op_sin, double, dv, dres, sin(a))
+UNOP(op_exp, double, dv, dres, exp(a))
+UNOP(op_log, double, dv, dres, log(a))
+UNOP(op_atan, double, dv, dres, atan(a))
+
+/* Like measure(), but report user-mode CPU cycles less "base" per op. */
+static unsigned long
+measure_cpu(const char *name, void (*op)(unsigned long), unsigned long n,
+    unsigned long base)
+{
+	unsigned long ms, per;
+
+	op(n);
+	for (;;) {
+		ms = run(op, n);
+		if (ms >= MIN_MS)
+			break;
+		if (ms < 200)
+			n *= 10;
+		else
+			n = n * (MIN_MS + MIN_MS / 8) / ms;
+	}
+	per = ms * CYC_PER_MS / n * avail_x10000 / 10000;
+	per = per > base ? per - base : 0;
+	if (name != 0)
+		print3(name, per, n, ms * CYC_PER_MS);
+	return per;
+}
+
+static void
+fp_tests(void)
+{
+	unsigned long b2d, b2f, b1d;
+
+	b2d = measure_cpu(0, op_dbase2, 10000, 0);
+	b2f = measure_cpu(0, op_fbase2, 10000, 0);
+	b1d = measure_cpu(0, op_dbase1, 10000, 0);
+	measure_cpu("sf_dadd", op_dadd, 1000, b2d);
+	measure_cpu("sf_dmul", op_dmul, 1000, b2d);
+	measure_cpu("sf_ddiv", op_ddiv, 1000, b2d);
+	measure_cpu("sf_fadd", op_fadd, 1000, b2f);
+	measure_cpu("sf_fmul", op_fmul, 1000, b2f);
+	measure_cpu("sf_fdiv", op_fdiv, 1000, b2f);
+	measure_cpu("lm_sqrt", op_sqrt, 100, b1d);
+	measure_cpu("lm_sin", op_sin, 100, b1d);
+	measure_cpu("lm_exp", op_exp, 100, b1d);
+	measure_cpu("lm_log", op_log, 100, b1d);
+	measure_cpu("lm_atan", op_atan, 100, b1d);
+}
+
+#endif
+
+/* Fork and exec /sbin/fptest, passing the user CPU share. */
+static void
+run_fptest(void)
+{
+	char num[12], *argv[3], *envp[1];
+	unsigned long v = avail_x10000;
+	int i = sizeof(num) - 1, pid, st;
+
+	num[i] = 0;
+	do {
+		num[--i] = '0' + v % 10;
+		v /= 10;
+	} while (v);
+	argv[0] = "fptest";
+	argv[1] = &num[i];
+	argv[2] = 0;
+	envp[0] = 0;
+	if ((pid = sys_fork()) == 0) {
+		sys_execve("/sbin/fptest", argv, envp);
+		sys_exit(1);
+	}
+	if (pid < 0 || sys_wait4(pid, &st, 0, 0) != pid || st != 0)
+		fail |= 128;
+}
+
+void
+cmain(long *sp)
+{
+	if (sys_getpid() != 1) {
+#ifdef PERFTEST_FP
+		/* sp: argc, argv[0], argv[1] = user CPU share */
+		const char *a = (const char *)sp[2];
+
+		con = sys_open("/dev/console", 2, 0);
+		avail_x10000 = 0;
+		while (a != 0 && *a >= '0' && *a <= '9')
+			avail_x10000 = avail_x10000 * 10 + (*a++ - '0');
+		if (avail_x10000 == 0)
+			sys_exit(2);
+		fp_tests();
+		sys_exit(0);
+#endif
+		sys_exit(0);		/* exec'd by op_fork_exec */
+	}
+
+	con = sys_open("/dev/console", 2, 0);
+	puts_("PERF start\n");
+
+	settle_and_calibrate();
 
 	measure("getpid", op_getpid, 1000, 1);
 	measure("fork_exit_wait", op_fork, 10, 1);
@@ -326,13 +519,15 @@ cmain(void)
 		fail |= 16;
 	measure("pread_4k", op_pread, 100, 1);
 
+	run_fptest();
+
 	puts_(fail ? "PERF FAILED " : "PERF done ");
 	putn(fail);
 	puts_("\n");
 	sys_exit(fail ? 200 + fail : 99);
 }
 
-__asm__(".text\n.globl _start\n_start:\n\tjsr cmain\n1:\tbras 1b\n");
+__asm__(".text\n.globl _start\n_start:\n\tmovel %sp,%sp@-\n\tjsr cmain\n1:\tbras 1b\n");
 
 /* NetBSD ELF note: required by the kernel's native ELF probe */
 __asm__(".section .note.netbsd.ident,\"a\",@note\n\t.p2align 2\n"

@@ -339,8 +339,8 @@ mix with the idle overhead subtracted.
 `sys/arch/cmmc68/test/PERFORMANCE.md` describes a cycle-based
 performance suite (`perftest.c`, `perf.py`) with a baseline and history
 table. Run it after any change that might affect speed. It measures the
-clock tick at ~33K cycles while a process runs, about twice the idle
-figure above.
+clock tick at ~19K cycles (12% of the CPU) while a process runs, in
+line with the idle figure above.
 
 Two port files provide the fast paths. Neither changes shared code:
 - `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need

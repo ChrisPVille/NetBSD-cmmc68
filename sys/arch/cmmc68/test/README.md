@@ -8,14 +8,14 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | File | Purpose |
 |------|---------|
 | `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input |
-| `mktest.sh` | Compiles a test into a 256 KB FFS root and wraps it in an MRAM image |
+| `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
-| `perftest.c` | Kernel microbenchmarks in CPU cycles (syscall, fork, exec, faults, pipes, reads, clock tick). Exit 99 = finished. See `PERFORMANCE.md` |
+| `perftest.c` | Kernel microbenchmarks in CPU cycles (boot background, clock tick, syscall, fork, exec, faults, pipes, reads), then soft-float and libm costs from `/sbin/fptest`. Exit 99 = finished. See `PERFORMANCE.md` |
 | `perf.py` | Performance suite driver: `perf.py micro` runs perftest, `perf.py system` times shell workloads on the rootfs |
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
-| `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`) |
+| `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`, optional `/sbin/fptest`) |
 
 Example:
 

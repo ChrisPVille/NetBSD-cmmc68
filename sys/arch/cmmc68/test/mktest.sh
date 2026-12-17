@@ -27,8 +27,25 @@ $T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
     -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
     -Wl,-z,max-page-size=0x1000 -Wl,-e,_start \
     -o "$OUT/root/sbin/init" "$SRC" "$KB/lib/kern/libkern.a"
+# perftest.c runs its floating-point tests from /sbin/fptest: the same
+# source with -DPERFTEST_FP, linked with libm and libgcc's soft-float
+# routines (and the libc members libm uses) from the distribution build.
+# They go before libkern, which then only fills in what they lack.
+if grep -q PERFTEST_FP "$SRC"; then
+	DESTDIR=${DESTDIR:-$TOP/obj/destdir.cmmc68}
+	LIBS=
+	for l in libm.a libgcc.a libc.a libgcc.a; do
+		[ -f "$DESTDIR/usr/lib/$l" ] ||
+		    { echo "$DESTDIR/usr/lib/$l missing" >&2; exit 1; }
+		LIBS="$LIBS $DESTDIR/usr/lib/$l"
+	done
+	$T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
+	    -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
+	    -Wl,-z,max-page-size=0x1000 -Wl,-e,_start -DPERFTEST_FP \
+	    -o "$OUT/root/sbin/fptest" "$SRC" $LIBS "$KB/lib/kern/libkern.a"
+fi
 rm -f "$OUT/test.fs"
-"$TOOLDIR/nbmakefs" -t ffs -B be -s 256k -o density=8192 \
+"$TOOLDIR/nbmakefs" -t ffs -B be -s 512k -o density=8192 \
     -F "$HERE/spec" "$OUT/test.fs" "$OUT/root" >/dev/null
 python3 "$HERE/../stand/mkmram.py" --boot "$HERE/../stand/boot/boot.bin" \
     --kernel "$KB/netbsd" --kernel-bin "$KB/netbsd.bin" \

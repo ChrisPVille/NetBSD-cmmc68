@@ -40,6 +40,12 @@ def micro(image):
                              "%d loop iterations, %d cycles" % (n, tot)))
             elif name == "clock_tick":
                 rows.append((name, str(per), "%d ticks, %d cycles taken" % (n, tot)))
+            elif name == "boot_background":
+                rows.append((name, str(per), "beyond steady state in %d 1 s spin "
+                             "windows (%d cycles) before measuring" % (n, tot)))
+            elif name.startswith(("sf_", "lm_")):
+                rows.append((name, str(per), "user CPU cycles per op, clock share "
+                             "and loop removed; %d ops" % n))
             else:
                 rows.append((name, str(per), "%d ops, %d cycles" % (n, tot)))
     if not re.search(r"PERF done", out):
