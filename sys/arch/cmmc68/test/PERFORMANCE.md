@@ -292,6 +292,11 @@ FPU card design. Plan:
   normal.
 - Kernel side: only a way to map the FPU's register page into user
   space (a small device `mmap` or a fixed VA, port-local).
+- Hardware requirement: the 68882's user-accessible registers (the CIRs)
+  must decode into a 4 KB physical page of their own, page-aligned,
+  with nothing else in it. The MMU maps and protects whole 4 KB pages,
+  so any other device or register sharing that page would be exposed
+  to every process that uses the FPU.
 - Rejected for now: lazy FPU ownership (map the page only into the
   owner, switch state on fault, ~2K cycles per owner change). Under
   the soft-float ABI it buys only persistent FPCR/FPSR and a one-entry
