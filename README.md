@@ -55,7 +55,7 @@ link against. It ends with a `checkflist` failure, because the port has
 no set lists (`distrib/sets/lists/*/md.cmmc68`), but by then everything
 has been built and installed. `-u` skips the tree-wide `cleandir`.
 
-Then use the wrapper script in the parent `netbsd/` directory:
+Then use the wrapper script in the cmmc-68 top project directory (wip/not included):
 
 ```bash
 ./netbsd/build.sh            # boot + initrd + rootfs + kernel + MRAM image
