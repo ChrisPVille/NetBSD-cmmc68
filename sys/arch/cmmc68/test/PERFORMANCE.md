@@ -248,6 +248,61 @@ memory operand. Trapping F-line instructions instead costs ~300–450
 cycles per FPU instruction with a lean assembly handler, or ~4K
 through `trap()`, and needs a hard-float userland build.
 
+## Planned work
+
+Decided, not yet done. Add a History row when each lands.
+
+**copyin/copyout with `movem.l`.** Expected: ~11.5 → ~4.8 cycles per
+byte, so `pread_4k` ~85.7K → ~58K cycles, with similar gains for pipe,
+`read`/`write` and exec argument copies. Plan:
+
+- Port-local `copyin`/`copyout` (and `kcopy`-style variants as
+  needed) that use plain `movem.l`, relying on the MMU letting
+  supervisor accesses reach user pages and enforcing write protection
+  for them (check COW on hardware).
+- An explicit range check: the whole buffer must lie below
+  `VM_MAXUSER_ADDRESS`, failing with EFAULT, since the MMU no longer
+  rejects kernel addresses passed in from user space.
+- In `buserr10`, rewrite the function code in the frame `trap()` sees
+  to user data when the fault address is a user address and
+  `pcb_onfault` is set, so faults resolve against the user map (the
+  shared `trap()` sends supervisor data faults to `kernel_map`). This
+  follows the existing DF rewrite.
+- A small guard in the shared `sys/arch/m68k/m68k/copy.s` so the port
+  can supply its own routines. This is the only shared change.
+- DMA is not worth it here: user buffers would need wiring and
+  physical addresses.
+
+**MC68882 library: direct issue, self-contained calls.** Waiting on the
+FPU card design. Plan:
+
+- Replace libgcc's soft-float routines and libm's entry points with
+  routines that drive the memory-mapped 68882 directly, keeping the
+  soft-float ABI and an unpatched GCC. Estimates are in the table
+  above.
+- Each call is self-contained: write the abort bit on entry (~17
+  cycles, also covers a signal handler interrupting a routine), load
+  operands, compute, read the result back. No FPU state is kept
+  between calls and the kernel never saves or restores FPU registers.
+- Each routine is a restartable atomic sequence (`rasctl`), so a
+  context switch mid-routine restarts it from the top. Cost: ~1K
+  cycles per switch into an FPU-using process for the RAS lookup
+  (~30 sequences). Response checking alone is not enough: another
+  process can change `fp0` mid-routine and every response still looks
+  normal.
+- Kernel side: only a way to map the FPU's register page into user
+  space (a small device `mmap` or a fixed VA, port-local).
+- Rejected for now: lazy FPU ownership (map the page only into the
+  owner, switch state on fault, ~2K cycles per owner change). Under
+  the soft-float ABI it buys only persistent FPCR/FPSR and a one-entry
+  result cache, ~5–10%. DMA to the FPU does not pay either: per-call
+  data is 4–16 bytes and a full register save is break-even with the
+  CPU.
+- Check on hardware: that an abort on an idle 68882 is harmless, and
+  the instruction timings above.
+- Later, if needed: multi-operation helpers (dot product, polynomial),
+  ~316 cycles per dot-product element against ~7,100 in soft-float.
+
 ## History
 
 Add a row whenever a change is meant to affect performance, or when a

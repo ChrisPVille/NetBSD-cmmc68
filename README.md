@@ -34,6 +34,9 @@ Everything below has been checked in the emulator.
   root, and there is no swap and no persistent writable file system.
 - Exec is slow: starting a command from the shell costs ~4.6M cycles
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
+- Planned: a faster `movem.l` copyin/copyout, and a library that drives
+  a memory-mapped MC68882 (waiting on the FPU card). Both are described
+  under "Planned work" in `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
 - The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
   the old memory map, where the kernel was loaded into RAM at boot.
