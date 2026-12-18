@@ -83,6 +83,9 @@ pit0		at mainbus0
 # MC68681 DUART (dual serial)
 duart0		at mainbus0
 
+# MC68882 FPU card (optional; probed)
+fpu0		at mainbus0
+
 # Memory device
 mem0		at mainbus0
 

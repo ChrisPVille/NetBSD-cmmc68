@@ -54,6 +54,11 @@ device	duart
 attach	duart at mainbus
 file	arch/cmmc68/cmmc68/duart.c		duart needs-flag
 
+# MC68881/MC68882 as a peripheral (user mode access, lazy ownership)
+device	fpu
+attach	fpu at mainbus
+file	arch/cmmc68/cmmc68/fpu_periph.c		fpu needs-flag
+
 # Memory device
 device	mem
 attach	mem at mainbus

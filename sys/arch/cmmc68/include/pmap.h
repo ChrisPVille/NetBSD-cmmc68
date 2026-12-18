@@ -37,4 +37,18 @@ do {									\
 	(pg)->mdpage.mdpg_attrs = 0;					\
 } while (/*CONSTCOND*/0)
 
+#ifdef _KERNEL
+/*
+ * MC68882 peripheral (cmmc68/fpu_periph.c): user mode reaches the FPU page
+ * only in the context of the LWP that owns the 68882.
+ */
+struct lwp;
+struct frame;
+extern struct lwp *fpu_lwp;
+void	pmap_fpu_grant(void);
+void	pmap_fpu_revoke(void);
+bool	pmap_fpu_granted(void);
+int	fpu_fault(struct frame *);
+#endif
+
 #endif /* _CMMC68_PMAP_H_ */

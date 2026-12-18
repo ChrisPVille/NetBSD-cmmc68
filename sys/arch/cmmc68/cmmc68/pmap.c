@@ -442,12 +442,61 @@ pmap_ctx_init(u_int ctx)
 	}
 }
 
+/*
+ * FPU page.  The MC68882's registers are mapped supervisor-only in
+ * every context by the static I/O map.  User mode may reach them in at
+ * most one context at a time, that of the LWP that owns the 68882
+ * (fpu_periph.c): pmap_fpu_grant() sets the user bit there.  All of this runs
+ * at splhigh().
+ */
+static u_int	pmap_fpu_ctx;		/* context with the user bit, or 0 */
+
+void
+pmap_fpu_revoke(void)
+{
+	int s = splhigh();
+	u_int ctx = pmap_fpu_ctx;
+
+	if (ctx != 0) {
+		if (ctx == pmap_cur_ctx)
+			PTW[CMMC68_FPU_VPN] &= ~PTE_U;
+		else
+			mmu_ctx_write_pte(ctx, CMMC68_FPU_VPN,
+			    mmu_ctx_read_pte(ctx, CMMC68_FPU_VPN) & ~PTE_U);
+		pmap_fpu_ctx = 0;
+	}
+	splx(s);
+}
+
+/* Let user mode reach the FPU page in the current context only. */
+void
+pmap_fpu_grant(void)
+{
+	int s = splhigh();
+
+	KASSERT(pmap_cur_ctx != 0);
+	if (pmap_fpu_ctx != pmap_cur_ctx) {
+		pmap_fpu_revoke();
+		PTW[CMMC68_FPU_VPN] |= PTE_U;
+		pmap_fpu_ctx = pmap_cur_ctx;
+	}
+	splx(s);
+}
+
+bool
+pmap_fpu_granted(void)
+{
+	return pmap_fpu_ctx != 0 && pmap_fpu_ctx == pmap_cur_ctx;
+}
+
 static void
 pmap_ctx_free(pmap_t pm)
 {
 	u_int ctx = PM_CTX(pm);
 
 	KASSERT(ctx != 0 && pmap_ctx_owner[ctx] == pm);
+	if (ctx == pmap_fpu_ctx)
+		pmap_fpu_revoke();	/* the owner faults again in its next context */
 	if (ctx == pmap_cur_ctx) {
 		int s = splhigh();
 		pmap_cur_ctx = 0;
@@ -731,6 +780,15 @@ pmap_activate(struct lwp *l)
 		ctx = PM_CTX(pm);
 		PM_STAMP(pm) = ++pmap_ctx_clock;
 	}
+
+	/*
+	 * LWPs that share an address space (threads, a vfork child)
+	 * share the context too: only the one that owns the 68882 may
+	 * run with the FPU page open.
+	 */
+	if (__predict_false(pmap_fpu_ctx != 0) && ctx == pmap_fpu_ctx &&
+	    l != fpu_lwp)
+		pmap_fpu_revoke();
 
 	if (ctx != pmap_cur_ctx) {
 		s = splhigh();

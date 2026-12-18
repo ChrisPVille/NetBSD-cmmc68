@@ -4,7 +4,9 @@
  *
  * mktest.sh also builds this file with -DPERFTEST_FP, linked with libm,
  * libgcc's soft-float routines and the few libc members libm needs, as
- * /sbin/fptest.  init forks and execs it last, so that its size does not
+ * /sbin/fptest, and once more with libfp882 (arch/cmmc68/fp882) linked
+ * ahead of them as /sbin/fptest882, which does the same arithmetic on the
+ * MC68882.  init forks and execs them last, so that their size does not
  * change the fork and exec numbers.
  *
  * Every result is in CPU cycles.  Time comes from clock_gettime(), whose
@@ -355,9 +357,24 @@ settle_and_calibrate(void)
 }
 
 #ifdef PERFTEST_FP
-/* ---- soft-float (libgcc) and libm, in user-mode CPU cycles ---- */
+/*
+ * ---- floating point, in user-mode CPU cycles ----
+ *
+ * /sbin/fptest has libgcc's soft-float routines and libm (sf_, lm_).
+ * /sbin/fptest882 is the same code linked with libfp882 first, so the
+ * same operations go to the MC68882 (fp_, fm_).
+ */
 
 double sqrt(double), sin(double), exp(double), log(double), atan(double);
+
+#ifdef PERFTEST_FP882
+double fp882_dot(const double *, const double *, unsigned);
+#define	SF	"fp_"
+#define	LM	"fm_"
+#else
+#define	SF	"sf_"
+#define	LM	"lm_"
+#endif
 
 #define	NV	16
 static volatile double dv[NV] = { 1.5, 2.25, 3.125, 0.7, 12.5, 99.75, 0.031,
@@ -407,6 +424,38 @@ UNOP(op_exp, double, dv, dres, exp(a))
 UNOP(op_log, double, dv, dres, log(a))
 UNOP(op_atan, double, dv, dres, atan(a))
 
+/* 16-element dot product: the C loop, and the library's routine */
+static double da[NV] = { 1.5, 2.25, 3.125, 0.7, 12.5, 99.75, 0.031, 7.0,
+    10.0, 0.25, 60.2, 3.3, 4.4, 5.5, 6.6, 0.123 };
+static double db[NV] = { 0.5, 1.25, 2.5, 8.0, 0.75, 1.0, 3.0, 0.2,
+    4.0, 16.0, 0.1, 2.0, 9.0, 0.3, 1.1, 7.7 };
+
+static void
+op_dot(unsigned long n)
+{
+	const volatile double *a = da, *b = db;
+	unsigned long i;
+	unsigned j;
+
+	for (i = 0; i < n; i++) {
+		double s = 0;
+		for (j = 0; j < NV; j++)
+			s += a[j] * b[j];
+		dres = s;
+	}
+}
+
+#ifdef PERFTEST_FP882
+static void
+op_dot882(unsigned long n)
+{
+	unsigned long i;
+
+	for (i = 0; i < n; i++)
+		dres = fp882_dot(da, db, NV);
+}
+#endif
+
 /* Like measure(), but report user-mode CPU cycles less "base" per op. */
 static unsigned long
 measure_cpu(const char *name, void (*op)(unsigned long), unsigned long n,
@@ -439,24 +488,32 @@ fp_tests(void)
 	b2d = measure_cpu(0, op_dbase2, 10000, 0);
 	b2f = measure_cpu(0, op_fbase2, 10000, 0);
 	b1d = measure_cpu(0, op_dbase1, 10000, 0);
-	measure_cpu("sf_dadd", op_dadd, 1000, b2d);
-	measure_cpu("sf_dmul", op_dmul, 1000, b2d);
-	measure_cpu("sf_ddiv", op_ddiv, 1000, b2d);
-	measure_cpu("sf_fadd", op_fadd, 1000, b2f);
-	measure_cpu("sf_fmul", op_fmul, 1000, b2f);
-	measure_cpu("sf_fdiv", op_fdiv, 1000, b2f);
-	measure_cpu("lm_sqrt", op_sqrt, 100, b1d);
-	measure_cpu("lm_sin", op_sin, 100, b1d);
-	measure_cpu("lm_exp", op_exp, 100, b1d);
-	measure_cpu("lm_log", op_log, 100, b1d);
-	measure_cpu("lm_atan", op_atan, 100, b1d);
+	measure_cpu(SF "dadd", op_dadd, 1000, b2d);
+	measure_cpu(SF "dmul", op_dmul, 1000, b2d);
+	measure_cpu(SF "ddiv", op_ddiv, 1000, b2d);
+	measure_cpu(SF "fadd", op_fadd, 1000, b2f);
+	measure_cpu(SF "fmul", op_fmul, 1000, b2f);
+	measure_cpu(SF "fdiv", op_fdiv, 1000, b2f);
+	measure_cpu(LM "sqrt", op_sqrt, 100, b1d);
+	measure_cpu(LM "sin", op_sin, 100, b1d);
+	measure_cpu(LM "exp", op_exp, 100, b1d);
+	measure_cpu(LM "log", op_log, 100, b1d);
+	measure_cpu(LM "atan", op_atan, 100, b1d);
+	/* per 16-element dot product, loop included */
+	measure_cpu(SF "dot16", op_dot, 100, 0);
+#ifdef PERFTEST_FP882
+	measure_cpu(SF "dot16_lib", op_dot882, 100, 0);
+#endif
 }
 
 #endif
 
-/* Fork and exec /sbin/fptest, passing the user CPU share. */
-static void
-run_fptest(void)
+/*
+ * Fork and exec an fptest binary, passing the user CPU share.  Returns
+ * zero if it ran to the end.
+ */
+static int
+run_fptest(const char *path)
 {
 	char num[12], *argv[3], *envp[1];
 	unsigned long v = avail_x10000;
@@ -472,11 +529,10 @@ run_fptest(void)
 	argv[2] = 0;
 	envp[0] = 0;
 	if ((pid = sys_fork()) == 0) {
-		sys_execve("/sbin/fptest", argv, envp);
+		sys_execve(path, argv, envp);
 		sys_exit(1);
 	}
-	if (pid < 0 || sys_wait4(pid, &st, 0, 0) != pid || st != 0)
-		fail |= 128;
+	return pid < 0 || sys_wait4(pid, &st, 0, 0) != pid || st != 0;
 }
 
 void
@@ -519,7 +575,11 @@ cmain(long *sp)
 		fail |= 16;
 	measure("pread_4k", op_pread, 100, 1);
 
-	run_fptest();
+	if (run_fptest("/sbin/fptest"))
+		fail |= 128;
+	/* Dies on SIGBUS at its first FPU access if there is no MC68882. */
+	if (run_fptest("/sbin/fptest882"))
+		puts_("PERF fp882 skipped: no MC68882, or no /sbin/fptest882\n");
 
 	puts_(fail ? "PERF FAILED " : "PERF done ");
 	putn(fail);

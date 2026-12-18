@@ -88,10 +88,16 @@ Both commands print markdown table rows that can be pasted below.
 | `sf_dadd`, `sf_dmul`, `sf_ddiv` | One double add, multiply, divide: libgcc soft-float, called by compiled code |
 | `sf_fadd`, `sf_fmul`, `sf_fdiv` | The same in single precision |
 | `lm_sqrt`, `lm_sin`, `lm_exp`, `lm_log`, `lm_atan` | One libm call, arguments 0.03–100 |
+| `sf_dot16` | Dot product of two 16-element double arrays, compiled C, soft-float |
+| `fp_dadd` … `fp_fdiv`, `fm_sqrt` … `fm_atan`, `fp_dot16` | The same operations and the same source, linked with libfp882: each call runs on the MC68881/MC68882 |
+| `fp_dot16_lib` | The same dot product in one call of libfp882's `fp882_dot()`, which keeps the sum in the FPU |
 
 The floating-point tests run in `/sbin/fptest`, which `perftest` forks
 and execs last, so that the 190 KB binary does not change the fork and
-exec numbers.
+exec numbers. `/sbin/fptest882` is the same source linked with
+libfp882 (`../fp882`) ahead of libm and libgcc; `perftest` runs it
+after `fptest`. Without the FPU card it dies on its first FPU access
+and `perftest` reports the `fp_*` and `fm_*` tests as skipped.
 
 **System** (`perf.py system`; an empty window, two `sysctl` execs, is
 subtracted from each):
@@ -184,8 +190,11 @@ would pay off:
   way to replace the shared `copy.s`.
 - **The shell itself is slow:** one trivial loop iteration costs 212K
   cycles in user mode.
-- **Floating point is all software:** a double add costs 1.5K cycles,
-  a multiply 5.6K, and libm functions 13–110K.
+- **Floating point is software unless a program links libfp882:** a
+  double add costs 1.5K cycles, a multiply 5.6K, and libm functions
+  13–110K. On the FPU card the same calls cost 270–500 cycles (see
+  "MC68881/MC68882 library" below). The userland in the roots is not
+  linked with libfp882.
 
 ## Bus, DMA and FPU estimates
 
@@ -218,35 +227,127 @@ every interrupt: the console runs at 38,400 baud, and the DUART holds
 ~4 characters (~1 ms, ~2 KB of burst), so bursts must stay around 1 KB
 or use the DMAC's rate-limited auto-request.
 
-**MC68882 at 16 MHz, memory-mapped.** Assuming one wait state per FPU
-access, each FPU instruction costs the 68010:
+**MC68881/MC68882, memory-mapped.** The estimates that were here are
+replaced by the measurements under "MC68881/MC68882 library" below.
+Two alternatives were estimated and not built: trapping F-line
+instructions costs ~300–450 cycles per FPU instruction with a lean
+assembly handler, or ~4K through `trap()`, and needs a hard-float
+userland build.
 
-| FPU instruction | CPU cycles |
+## MC68881/MC68882 library
+
+Done 2026-12-18: libfp882 (`sys/arch/cmmc68/fp882`, with its own
+README) and the kernel's lazy FPU ownership (`cmmc68/fpu_periph.c`;
+see "Floating Point" in the top-level README).
+
+libfp882 replaces libgcc's soft-float arithmetic and libm's common
+entry points with routines that drive the memory-mapped FPU directly
+from user mode. The soft-float ABI and the compiler are unchanged.
+
+**Measured** (`perf.py micro`, same source for both columns, cycles per
+call including the call):
+
+| Operation | Soft-float | libfp882 | Ratio |
+|---|---:|---:|---:|
+| Double add | 1,482 | 457 | 3.2 |
+| Double multiply | 5,585 | 476 | 11.7 |
+| Double divide | 4,509 | 494 | 9.1 |
+| Single add | 1,026 | 266 | 3.9 |
+| Single multiply | 2,135 | 266 | 8.0 |
+| Single divide | 2,085 | 284 | 7.3 |
+| `sqrt` | 12,577 | 297 | 42 |
+| `sin` | 93,841 | 438 | 214 |
+| `exp` | 85,441 | 495 | 173 |
+| `log` | 97,879 | 492 | 199 |
+| `atan` | 108,294 | 439 | 247 |
+| Dot product, 16 elements, compiled C | 113,376 | 18,641 | 6.1 |
+| Dot product, 16 elements, `fp882_dot()` | | 4,243 | 27 |
+
+Other costs:
+
+| What | Cycles |
 |---|---:|
-| Register to register (command, response) | ~46 |
-| Double operand from memory (command, response, two longs, release) | ~135 |
-| Double result out (command, polls, two longs read) | ~110–130 |
+| Change of FPU owner (fault, save, load, rerun) | ~8,100 |
+| Kernel paths with the FPU attached but unused (`getpid`, fork, exec, pipe) | no change |
 
-An add takes the FPU ~28 CPU cycles, a multiply ~38, a divide ~54,
-`fsin` ~200 and `fetox` ~250 (68882 figures, still to be checked), so
-simple operations are bound by this protocol, not by the FPU. A library
-that replaces libgcc's soft-float routines and libm's entry points,
-keeping the soft-float ABI, would cost per call:
+How to read these:
 
-| Operation | Soft-float (measured) | Direct-issue library (estimate) |
-|---|---:|---:|
-| Double add / multiply / divide | 1,486 / 5,621 / 4,539 | ~500 / ~520 / ~550 |
-| Single add / multiply / divide | 1,038 / 2,161 / 2,114 | ~420 |
-| `sqrt` | 12,777 | ~450 |
-| `sin` / `exp` / `log` / `atan` | 94,782 / 85,645 / 98,764 / 109,558 | ~600–750 |
+- The numbers depend on the emulator's FPU model. It charges each
+  instruction the MC68881 manual's execution time, as far as recalled
+  (approximate: add 51 FPU clocks, multiply 71, divide 103, `fsqrt`
+  107, `fsin` 391, `fetox` 497, plus 14–46 for converting a single or
+  double operand), with the FPU at 16 MHz and the CPU at 8 MHz, and no
+  wait states on the FPU's bus cycles. The card's schematic has an
+  MC68881 and a 16 MHz oscillator. An MC68882 is faster; the model
+  uses the same times for both.
+- Simple operations are bound by the protocol, not by the FPU: a
+  double add spends ~25 cycles in the FPU's adder and the rest moving
+  16 bytes in and 8 out through the interface registers and on the
+  call itself. That is why add, multiply and divide cost about the
+  same, and why `fp882_dot()` (265 cycles per element) beats compiled
+  code (1,165 per element): it moves two operands per element instead
+  of four and reads one result at the end.
+- A change of owner costs four times the ~2K estimated before it was
+  built. Saving and loading are ~135 bus accesses to the FPU from C
+  (two state frames, FP0–FP7 and the control registers each way), on
+  top of the bus error entry and exit. It is paid only when two FPU
+  users alternate: a context switch costs ~50K cycles
+  (`pipe_roundtrip` / 2), so the worst case adds ~16%. Assembly for the
+  save and load loops would cut it; not needed so far.
+- Comparisons, negation and conversions between integers and floating
+  point stay in software (integer code is faster for the first two).
 
-Each call loads its operands into the FPU and reads the result back,
-because the soft-float ABI passes values in integer registers and on
-the stack. Routines that do more per call (a dot product, a polynomial)
-keep values in FPU registers within the call, at ~135 cycles per
-memory operand. Trapping F-line instructions instead costs ~300–450
-cycles per FPU instruction with a lean assembly handler, or ~4K
-through `trap()`, and needs a hard-float userland build.
+**Why lazy ownership.** The FPU's register page is user-accessible in
+one MMU context at a time, the owner's. Another process that touches
+it faults; the kernel saves the owner's state, loads the faulting
+process's state and moves the mapping. Nothing is done on a context
+switch that does not change the owner. This is chosen for isolation:
+with the page open to all FPU users, any process could read another's
+values left in `fp0`–`fp7`, change the FPCR for everyone, or write an
+arbitrary frame to the restore register. Each process having its own
+state also keeps the library simple: no abort on entry, no restartable
+sequences, no FPCR load per call. A routine preempted in the middle of
+an exchange resumes where it stopped, because the state frame holds
+the instruction in progress.
+
+Rejected:
+
+- One page shared by all FPU users, with self-contained calls (abort
+  on entry, restartable sequences). No isolation, and ~1K cycles per
+  context switch for the sequence lookup.
+- Supervisor-only FPU behind a lean trap: isolated, but ~300–450
+  cycles more per call, which would double the cost of an add.
+- DMA to the FPU: per-call data is 4–16 bytes, and a full register
+  save is break-even with the CPU.
+
+Hardware requirements, which the card must meet:
+
+- The FPU's interface registers decode into a 4 KB physical page of
+  their own (0xFD6000), with nothing else in it. The MMU maps and
+  protects whole pages.
+- No supervisor-only decode on the card: the MMU decides who reaches
+  the page.
+- Recommended: an FPU reset the kernel can trigger from a
+  supervisor-only register outside that page, as the sure recovery if
+  a restore ever leaves the chip stuck. The kernel does not use one
+  yet; it relies on a null restore.
+
+Still to check on the hardware:
+
+- A state save and restore through the interface registers with an
+  instruction in progress: which frame the chip gives while it waits
+  for an operand, and that restoring it resumes the exchange. The
+  emulator's model does this with an idle frame.
+- That a null restore always recovers the chip.
+- That a command may be written while the previous instruction still
+  executes (the library does not wait first; it polls the response
+  register after the write, as a 68020 does).
+- Wait states on the FPU's bus cycles and the real execution times.
+
+Possible later: link the roots' programs that use floating point with
+libfp882 (they would then need the card), more multi-operation
+helpers (polynomial evaluation, matrix kernels), and assembly save and
+load loops.
 
 ## Planned work
 
@@ -273,41 +374,6 @@ byte, so `pread_4k` ~85.7K → ~58K cycles, with similar gains for pipe,
 - DMA is not worth it here: user buffers would need wiring and
   physical addresses.
 
-**MC68882 library: direct issue, self-contained calls.** Waiting on the
-FPU card design. Plan:
-
-- Replace libgcc's soft-float routines and libm's entry points with
-  routines that drive the memory-mapped 68882 directly, keeping the
-  soft-float ABI and an unpatched GCC. Estimates are in the table
-  above.
-- Each call is self-contained: write the abort bit on entry (~17
-  cycles, also covers a signal handler interrupting a routine), load
-  operands, compute, read the result back. No FPU state is kept
-  between calls and the kernel never saves or restores FPU registers.
-- Each routine is a restartable atomic sequence (`rasctl`), so a
-  context switch mid-routine restarts it from the top. Cost: ~1K
-  cycles per switch into an FPU-using process for the RAS lookup
-  (~30 sequences). Response checking alone is not enough: another
-  process can change `fp0` mid-routine and every response still looks
-  normal.
-- Kernel side: only a way to map the FPU's register page into user
-  space (a small device `mmap` or a fixed VA, port-local).
-- Hardware requirement: the 68882's user-accessible registers (the CIRs)
-  must decode into a 4 KB physical page of their own, page-aligned,
-  with nothing else in it. The MMU maps and protects whole 4 KB pages,
-  so any other device or register sharing that page would be exposed
-  to every process that uses the FPU.
-- Rejected for now: lazy FPU ownership (map the page only into the
-  owner, switch state on fault, ~2K cycles per owner change). Under
-  the soft-float ABI it buys only persistent FPCR/FPSR and a one-entry
-  result cache, ~5–10%. DMA to the FPU does not pay either: per-call
-  data is 4–16 bytes and a full register save is break-even with the
-  CPU.
-- Check on hardware: that an abort on an idle 68882 is harmless, and
-  the instruction timings above.
-- Later, if needed: multi-operation helpers (dot product, polynomial),
-  ~316 cycles per dot-product element against ~7,100 in soft-float.
-
 ## History
 
 Add a row whenever a change is meant to affect performance, or when a
@@ -317,6 +383,8 @@ regression is found. Use the numbers from `perf.py`.
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | 2026-12-16 | `dc8b46e995b3` | Baseline (move to 11.99.11, GCC 14) | 33,239\* | 2,816 | 614,736 | 71,785 | 4,632,000 | 195,200,000 |
 | 2026-12-17 | `560400b96df6` | Suite only: measure after the boot background; soft-float and libm tests | 18,819 | 2,803 | 604,745 | 71,875 | 4,624,000 | 195,040,000 |
+
+| 2026-12-18 | uncommitted | MC68881/MC68882: libfp882 and lazy FPU ownership. Kernel numbers within the suite's resolution of the row above (same with and without the card); double add 1,482 → 457, `sin` 93,841 → 438 with libfp882 | 19,158 | 2,816 | 620,350 | 71,428 | 4,672,000 | 195,520,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

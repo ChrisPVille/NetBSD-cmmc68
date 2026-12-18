@@ -22,17 +22,35 @@ fi
 [ -n "$TOOLDIR" ] || { echo "no tooldir with m68010--netbsdelf-gcc" >&2; exit 1; }
 T=$TOOLDIR/m68010--netbsdelf
 
+DESTDIR=${DESTDIR:-$TOP/obj/destdir.cmmc68}
+FP882=$HERE/../fp882
+
+# libfp882, the MC68882 library, built into the output directory.
+build_fp882() {
+	[ -f "$OUT/fp882/libfp882.a" ] && return
+	${MAKE:-make} -s -C "$FP882" CROSS="$T-" BUILD="$OUT/fp882" ||
+	    { echo "libfp882 build failed" >&2; exit 1; }
+}
+
 mkdir -p "$OUT/root/sbin" "$OUT/root/dev"
+# A test that includes fp882.h (fputest.c) gets the library, its
+# self-test and libgcc (for the conversions the library leaves alone).
+EXTRA=
+if grep -q 'fp882/fp882\.h' "$SRC"; then
+	build_fp882
+	EXTRA="$FP882/test/selftest.c $OUT/fp882/libfp882.a $DESTDIR/usr/lib/libgcc.a"
+fi
 $T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
     -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
     -Wl,-z,max-page-size=0x1000 -Wl,-e,_start \
-    -o "$OUT/root/sbin/init" "$SRC" "$KB/lib/kern/libkern.a"
+    -o "$OUT/root/sbin/init" "$SRC" $EXTRA "$KB/lib/kern/libkern.a"
 # perftest.c runs its floating-point tests from /sbin/fptest: the same
 # source with -DPERFTEST_FP, linked with libm and libgcc's soft-float
 # routines (and the libc members libm uses) from the distribution build.
 # They go before libkern, which then only fills in what they lack.
+# /sbin/fptest882 is the same again with libfp882 ahead of them, so the
+# arithmetic and the libm entry points it covers go to the MC68882.
 if grep -q PERFTEST_FP "$SRC"; then
-	DESTDIR=${DESTDIR:-$TOP/obj/destdir.cmmc68}
 	LIBS=
 	for l in libm.a libgcc.a libc.a libgcc.a; do
 		[ -f "$DESTDIR/usr/lib/$l" ] ||
@@ -43,6 +61,13 @@ if grep -q PERFTEST_FP "$SRC"; then
 	    -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
 	    -Wl,-z,max-page-size=0x1000 -Wl,-e,_start -DPERFTEST_FP \
 	    -o "$OUT/root/sbin/fptest" "$SRC" $LIBS "$KB/lib/kern/libkern.a"
+	build_fp882
+	$T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
+	    -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
+	    -Wl,-z,max-page-size=0x1000 -Wl,-e,_start \
+	    -DPERFTEST_FP -DPERFTEST_FP882 \
+	    -o "$OUT/root/sbin/fptest882" "$SRC" "$OUT/fp882/libfp882.a" \
+	    $LIBS "$KB/lib/kern/libkern.a"
 fi
 rm -f "$OUT/test.fs"
 "$TOOLDIR/nbmakefs" -t ffs -B be -s 512k -o density=8192 \

@@ -21,7 +21,10 @@ Everything below has been checked in the emulator.
   text read-only in MRAM.
 - Reboot through the monitor, including after a panic.
 - Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
-  console/tty, and mem.
+  console/tty, mem, and the FPU card (MC68881 or MC68882) if present.
+- Floating point on the FPU card for programs linked with libfp882
+  (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
+  "Floating Point" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
   copy-on-write. Up to 100 processes (`NPROC`); after that, fork fails
   with EAGAIN.
@@ -34,9 +37,10 @@ Everything below has been checked in the emulator.
   root, and there is no swap and no persistent writable file system.
 - Exec is slow: starting a command from the shell costs ~4.6M cycles
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
-- Planned: a faster `movem.l` copyin/copyout, and a library that drives
-  a memory-mapped MC68882 (waiting on the FPU card). Both are described
-  under "Planned work" in `sys/arch/cmmc68/test/PERFORMANCE.md`.
+- The userland itself is still soft-float: only programs linked with
+  libfp882 use the FPU card, and such a program needs it.
+- Planned: a faster `movem.l` copyin/copyout, described under "Planned
+  work" in `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
 - The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
   the old memory map, where the kernel was loaded into RAM at boot.
@@ -352,6 +356,56 @@ Two port files provide the fast paths. Neither changes shared code:
 - `cmmc68/muldi3_68010.s`: a 68010 `__muldi3`, linked ahead of libkern's
   generic C version.
 
+## Floating Point
+
+The 68010 has no coprocessor interface, so the FPU card's MC68881 or MC68882
+("the 68882" below) is a
+memory-mapped peripheral: its interface registers sit alone in the
+4 KB page at 0xFD6000. Programs do not trap to use it. libfp882
+(`sys/arch/cmmc68/fp882`, with its own README) replaces the soft-float
+arithmetic and the common libm functions with routines that write
+commands and operands straight to those registers from user mode. The
+compiler and the soft-float ABI are unchanged.
+
+The kernel (`cmmc68/fpu_periph.c`) keeps processes apart:
+
+- The page is mapped supervisor-only in every MMU context. User mode
+  reaches it only in the context of the LWP that owns the 68882, where
+  the pmap sets the PTE's user bit.
+- Any other LWP that touches the page takes a bus error. The handler
+  saves the owner's state into its PCB, resets the 68882, loads the
+  new LWP's state, moves the user bit and reruns the access. Nothing
+  is done on a context switch, so only FPU users pay, and only when
+  the owner changes (about 8,100 cycles).
+- State is saved and restored through the interface registers, as a
+  68020 executes `fsave`, `fmovem` and `frestore`. The state frame
+  holds an instruction in progress, so a program preempted in the
+  middle of an exchange with the 68882 resumes where it stopped.
+- A new process starts with a reset 68882 and the FPCR set to round
+  results to double (what libfp882 needs for IEEE results). `fork`
+  copies the state, `exec` resets it, and a signal handler runs with an
+  idle 68882 while the interrupted state waits in the signal context.
+- LWPs that share an address space share an MMU context, so
+  `pmap_activate()` closes the page when it switches to one that is
+  not the owner.
+
+Signal delivery to an LWP with FPU state costs a save, and a change of
+owner if it is not the owner. The handler gets the 68882 with the
+idle state frame taken at attach.
+
+Measured in the emulator, a double add costs 457 cycles against 1,482
+in soft-float, and `sin` 438 against 93,841; see "MC68881/MC68882
+library" in `sys/arch/cmmc68/test/PERFORMANCE.md`. `dmesg` shows which
+chip was found (`fpu0: MC68881` or `MC68882`, told apart by the size
+of the idle state frame).
+
+The kernel never computes with the FPU. Without the card, `fpu0` does
+not attach and a program linked with libfp882 gets SIGBUS at its first
+floating-point operation.
+
+Not done: `ptrace` and core dumps see the FPU state as of the last
+save, not the live registers.
+
 ## Key Port Files
 
 ```
@@ -375,13 +429,16 @@ sys/arch/cmmc68/
     duart.c           MC68681: console + tty driver
     pit.c             MC68230 PI/T: system clock at hz
     clock.c           Clock glue
-    mainbus.c         Probes PI/T and DUART, attaches via config_search
+    mainbus.c         Probes PI/T, DUART and FPU, attaches via config_search
+    fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
   conf/
     CMMC68            Kernel config
     kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
                       .eh_frame discarded)
+  fp882/              libfp882: user-mode MC68881/2 library (bare metal and
+                      NetBSD), self-test and bare-metal example
   stand/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
@@ -476,6 +533,7 @@ small and unlikely to conflict.
 |------|--------|---------|
 | `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
+| `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
 | `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c`, `chacha/chacha_impl.c` | A `NO_CRYPTO_SELFTEST` guard skips the boot-time known-answer tests, which are slow on a 68010. The config sets it in `CPPFLAGS`. | Optional; it saves boot time. Off by default. |
 
 ### Reverted

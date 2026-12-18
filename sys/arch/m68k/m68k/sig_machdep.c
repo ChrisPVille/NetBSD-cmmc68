@@ -73,7 +73,16 @@ int sigpid = 0;
 #define SDB_FPSTATE	0x04
 #endif
 
-#ifdef M68K_FPCOPROC
+/*
+ * FPU context goes into and comes out of an mcontext when the FPU is a
+ * coprocessor, or when the port drives one as a peripheral and provides
+ * fpu_save() and fpu_restore() itself.
+ */
+#if defined(M68K_FPCOPROC) || defined(__HAVE_M68K_PERIPH_FPU)
+#define	M68K_FPCONTEXT
+#endif
+
+#ifdef M68K_FPCONTEXT
 struct fpframe fpu_idle_frame;
 
 /*
@@ -95,7 +104,7 @@ struct fpframe fpu_idle_frame;
 #define	FPFRAME_IS_NULL(fp)						\
 	(FPU_IS_68060 ? FPFRAME_IS_NULL_68060(fp)			\
 		      : FPFRAME_IS_NULL_68881(fp))
-#endif /* M68K_FPCOPROC */
+#endif /* M68K_FPCONTEXT */
 
 /* convert 68881 %fpsr code into siginfo ksi_code */
 u_int
@@ -259,7 +268,7 @@ cpu_getmcontext(struct lwp *l, mcontext_t *mcp, u_int *flags)
 		frame->f_format = frame->f_vector = 0;
 	}
 
-#ifdef M68K_FPCOPROC
+#ifdef M68K_FPCONTEXT
 	struct pcb *pcb = lwp_getpcb(l);
 	struct fpframe *fpf = &pcb->pcb_fpregs;
 
@@ -290,7 +299,7 @@ cpu_getmcontext(struct lwp *l, mcontext_t *mcp, u_int *flags)
 		mcp->__fpregs.__fp_piaddr = fpf->fpf_fpiar;
 		*flags |= _UC_FPU;
 	}
-#endif /* M68K_FPCOPROC */
+#endif /* M68K_FPCONTEXT */
 }
 
 int
@@ -376,7 +385,7 @@ cpu_setmcontext(struct lwp *l, const mcontext_t *mcp, u_int flags)
 		frame->f_pc = gr[_REG_PC];
 	}
 
-#ifdef M68K_FPCOPROC
+#ifdef M68K_FPCONTEXT
 	const __fpregset_t *fpr = &mcp->__fpregs;
 	struct pcb *pcb = lwp_getpcb(l);
 	struct fpframe *fpf = &pcb->pcb_fpregs;
@@ -438,7 +447,7 @@ cpu_setmcontext(struct lwp *l, const mcontext_t *mcp, u_int flags)
 	if (fputype != FPU_NONE && l == curlwp) {
 		fpu_restore(fpf);
 	}
-#endif /* M68K_FPCOPROC */
+#endif /* M68K_FPCONTEXT */
 
 	if ((flags & _UC_TLSBASE) != 0)
 		lwp_setprivate(l, (void *)(uintptr_t)mcp->_mc_tlsbase);

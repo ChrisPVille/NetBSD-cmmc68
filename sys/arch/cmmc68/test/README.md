@@ -8,14 +8,15 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | File | Purpose |
 |------|---------|
 | `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input |
-| `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build |
+| `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build, and `/sbin/fptest882`, linked with libfp882 (`../fp882`, built with GNU make) ahead of them. A test that includes `fp882.h` is linked with libfp882 and its self-test |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
-| `perftest.c` | Kernel microbenchmarks in CPU cycles (boot background, clock tick, syscall, fork, exec, faults, pipes, reads), then soft-float and libm costs from `/sbin/fptest`. Exit 99 = finished. See `PERFORMANCE.md` |
+| `perftest.c` | Kernel microbenchmarks in CPU cycles (boot background, clock tick, syscall, fork, exec, faults, pipes, reads), then soft-float and libm costs from `/sbin/fptest` and the same operations on the MC68882 from `/sbin/fptest882`. Exit 99 = finished. See `PERFORMANCE.md` |
+| `fputest.c` | MC68882 test: libfp882's self-test, then per-LWP FPU state in the kernel (two processes alternating, a change of owner in the middle of an instruction, signal handlers, fork, exec, threads) and the cost of a change of owner. Exit 88 = pass; exit 89 = no FPU card (a child's first access ended in SIGBUS) |
 | `perf.py` | Performance suite driver: `perf.py micro` runs perftest, `perf.py system` times shell workloads on the rootfs |
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
-| `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`, optional `/sbin/fptest`) |
+| `spec` | mtree spec for the test root (`/dev/console`, `/sbin/init`, optional `/sbin/fptest` and `/sbin/fptest882`) |
 
 Example:
 
@@ -26,6 +27,8 @@ Example:
 ./emu_run.py /tmp/mt/cmmc68-mram.bin 200 'init died=>'
 ./mktest.sh contest.c /path/to/compile/CMMC68 /tmp/ct
 ./emu_run.py /tmp/ct/cmmc68-mram.bin 60 'type: =>Z\r'
+./mktest.sh fputest.c /path/to/compile/CMMC68 /tmp/ft
+EXIT_ON='init died' ./emu_run.py /tmp/ft/cmmc68-mram.bin 200
 ```
 
 `emu_run.py image seconds ['regex=>reply' ...]`. Environment variables:

@@ -7,5 +7,16 @@
 
 #define __HAVE_DEVICE_REGISTER
 #define __HAVE_MM_MD_KERNACC
+/*
+ * The MC68882 is a peripheral here (cmmc68/fpu_periph.c), and the port
+ * provides the fpu_save()/fpu_restore() that the m68k signal code calls.
+ * switch_subr.s already has stubs under those names for kernels without
+ * a coprocessor, so the C names are redirected to the port's versions.
+ */
+#define __HAVE_M68K_PERIPH_FPU
+#if defined(_KERNEL) && !defined(_LOCORE)
+#define	fpu_save	fpu_periph_save
+#define	fpu_restore	fpu_periph_restore
+#endif
 
 #endif /* !_CMMC68_TYPES_H_ */

@@ -12,6 +12,7 @@
 #include <sys/device.h>
 
 #include <machine/cpu.h>
+#include <machine/cmmc68_mem.h>
 #include <machine/pitreg.h>
 #include <machine/duartreg.h>
 
@@ -50,6 +51,8 @@ mainbus_probe_addr(const char *name)
 		return (void *)(PIT_BASE + PIT_TIVR);
 	if (strcmp(name, "duart") == 0)
 		return (void *)(DUART_BASE + DU_SRA);
+	if (strcmp(name, "fpu") == 0)
+		return (void *)CMMC68_FPU_PA;
 	return NULL;
 }
 

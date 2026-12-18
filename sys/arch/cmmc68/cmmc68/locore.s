@@ -214,6 +214,11 @@ ASENTRY_NOPROFILE(start)
  * (The shared buserr_10.s does the same job for the Sun-2 and Phaethon 1
  * MMUs by reading their bus error registers.)
  *
+ * One I/O page is special: user mode may reach the FPU card's page, but
+ * only in the context of the LWP that owns the 68882 (see fpu_periph.c).  A
+ * user-mode bus error there is first offered to fpu_fault(), which
+ * switches the owner and has the access rerun.
+ *
  * The SSW passed to trap() has DF (Data Fetch) cleared on writes.  DF
  * says software may complete a faulted read by filling the data input
  * buffer; it is undefined for writes, where RW alone identifies the
@@ -243,8 +248,25 @@ GLOBAL(addrerr10)
 	jeq	Lisaerr			| yes, go to it
 	andl	#0x00FFFFFF,%d1		| 24-bit address bus
 	cmpl	#CMMC68_IO_VA,%d1	| in the I/O window?
-	jcc	_ASM_LABEL(buserr_common) | yes: real bus error
-	movl	#T_MMUFLT,%sp@-		| no: MMU fault
+	jcs	Lismmuflt		| no: MMU fault
+	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
+	jne	_ASM_LABEL(buserr_common) | yes: real bus error
+	andl	#0x00FFF000,%d1
+	cmpl	#CMMC68_FPU_PA,%d1	| user access to the FPU page?
+	jne	_ASM_LABEL(buserr_common) | no: real bus error
+	pea	%sp@(8)			| trap frame
+	jbsr	_C_LABEL(fpu_fault)	| make this LWP the FPU's owner
+	addql	#4,%sp
+	tstl	%d0			| done?
+	jeq	_ASM_LABEL(buserr_common) | no: real bus error
+	addql	#8,%sp			| pop SSW and fault VA
+	movl	%sp@(FR_SP),%a0		| restore the user SP
+	movl	%a0,%usp
+	moveml	%sp@+,#0x7FFF		| and the user registers
+	addql	#8,%sp			| toss SSP and stack adjust
+	rte				| rerun the faulted bus cycle
+Lismmuflt:
+	movl	#T_MMUFLT,%sp@-		| MMU fault
 	jra	_ASM_LABEL(faultstkadj)	| and deal with it
 Lisaerr:
 	movl	#T_ADDRERR,%sp@-	| mark address error

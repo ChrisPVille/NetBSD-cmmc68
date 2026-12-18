@@ -29,7 +29,7 @@ def emu(image, secs, script, exit_on):
     return p.stdout.decode(errors="replace").replace("\0", "")
 
 def micro(image):
-    out = emu(image, 300, [], r"PERF (done|FAILED)|panic")
+    out = emu(image, 600, [], r"PERF (done|FAILED)|panic")
     rows = []
     for line in out.splitlines():
         m = re.match(r"PERF (\S+) (\d+) (\d+) (\d+)\s*$", line.strip())
@@ -43,7 +43,7 @@ def micro(image):
             elif name == "boot_background":
                 rows.append((name, str(per), "beyond steady state in %d 1 s spin "
                              "windows (%d cycles) before measuring" % (n, tot)))
-            elif name.startswith(("sf_", "lm_")):
+            elif name.startswith(("sf_", "lm_", "fp_", "fm_")):
                 rows.append((name, str(per), "user CPU cycles per op, clock share "
                              "and loop removed; %d ops" % n))
             else:

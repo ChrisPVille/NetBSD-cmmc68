@@ -5,3 +5,4 @@
 ./sbin          type=dir
 ./sbin/init     type=file mode=0555
 ./sbin/fptest   type=file mode=0555 optional
+./sbin/fptest882 type=file mode=0555 optional
