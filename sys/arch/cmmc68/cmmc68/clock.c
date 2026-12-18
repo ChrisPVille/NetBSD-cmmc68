@@ -138,21 +138,24 @@ setstatclockrate(int newhz)
 }
 
 /*
- * Delay for n microseconds
+ * Delay for n microseconds.
+ *
+ * A busy loop, timed by counting cycles, so it also works with
+ * interrupts off (cpu_reboot() uses it that way).  On the 8 MHz
+ * MC68010 one pass of "subql #1,Dn; jne" takes 8 + 10 = 18 clock
+ * cycles, 2.25 us, so n microseconds are n * 4/9 passes;
+ * n/2 - n/16 + n/128 is that to within 0.2% without a multiply or a
+ * divide.  The call adds about 10 us, which only matters for delays
+ * too short to be meaningful on this machine anyway.
  */
 void
 _delay(u_int n)
 {
-	volatile uint32_t count;
+	u_int passes = (n >> 1) - (n >> 4) + (n >> 7);
 
-	/* Simple delay loop calibrated for ~1us per iteration */
-	/* This needs to be calibrated based on CPU speed */
-	while (n--) {
-		count = 10;
-		while (count--) {
-			__asm volatile("nop");
-		}
-	}
+	if (passes == 0)
+		return;
+	__asm volatile("1: subql #1,%0; jne 1b" : "+d" (passes));
 }
 
 /*

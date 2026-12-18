@@ -180,6 +180,14 @@ machine_reboot(int howto, char *bootstr)
 {
         volatile uint16_t *tramp;
 
+        /*
+         * The monitor reports on its own console (the MFP), not on the
+         * DUART, and counts down for about 5 seconds before it autoboots,
+         * so say what the silence on this console is.
+         */
+        printf("restarting through the ROM monitor; it autoboots after "
+            "a few seconds\n");
+
         /* Disable interrupts */
         __asm__ volatile("oriw #0x0700, %%sr" ::: "cc");
 
