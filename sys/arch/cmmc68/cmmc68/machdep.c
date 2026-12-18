@@ -310,6 +310,14 @@ cpu_startup(void)
 
 	/* Banner, memory totals, phys_map (arch/m68k/m68k/m68k_machdep.c) */
 	cpu_startup_common();
+
+	/*
+	 * main() now sets up its subsystems without printing anything.
+	 * That takes 12 seconds at 8 MHz, 9.5 of them in the
+	 * known-answer tests of the entropy pool (Keccak) and of the
+	 * random number generator (SHA-256).
+	 */
+	printf("Kernel self-tests...\n");
 }
 
 /*

@@ -1102,8 +1102,12 @@ start_init(void *arg)
 #ifdef DEBUG
 		aprint_normal("init: copying out path `%s' %d\n", path, i);
 #else
-		if (boothowto & RB_ASKNAME || path != initpaths[0])
-			printf("init: trying %s\n", path);
+		/*
+		 * cmmc68: always say so.  On an 8 MHz 68010 init and
+		 * the shell that runs /etc/rc need 6 seconds before
+		 * rc can print anything.
+		 */
+		printf("init: starting %s\n", path);
 #endif
 		arg0 = STACK_ALLOC(ucp, i);
 		ucp = STACK_MAX(arg0, i);
