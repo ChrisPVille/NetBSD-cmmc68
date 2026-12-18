@@ -21,40 +21,27 @@
 #include <uvm/uvm_extern.h>
 #include <uvm/uvm_map.h>
 
-#include <machine/bootinfo.h>
 #include <machine/cmmc68_mem.h>
 #include <machine/vmparam.h>
 #include <machine/frame.h>
 
 #include <machine/cpu.h>
+#include <m68k/seglist.h>
 #include <m68k/vectors.h>
 
 #include <dev/cons.h>
 #include <dev/md.h>
+#include <dev/mm.h>
 
 #include "opt_md.h"
 
 #include <machine/duartreg.h>
 
-/* machine[] and machine_arch[] are in m68k/m68k/m68k_machdep.c */
-
 /*
- * CPU/MMU/FPU types (m68k standard)
- * These are also defined in locore.s, so we use 'extern' here
+ * machine[], machine_arch[], setregs(), cpu_exec_aout_makecmds() and
+ * mm_md_physacc() (which goes by phys_seg_list[], filled in by the RAM
+ * probe in pmap.c) are in m68k/m68k/m68k_machdep.c.
  */
-extern int cputype;
-extern int mmutype;
-extern int fputype;
-
-/*
- * VM map for physical memory
- */
-
-/*
- * Fault information (used by trap handler)
- */
-vaddr_t fault_addr;
-int fault_code;
 
 /*
  * DUART polled console functions.
@@ -127,22 +114,8 @@ static struct consdev duart_consdev = {
 /*
  * Function prototypes
  */
-psize_t physmem_size(void);
-void initcpu(void);
-void identifycpu(void);
-void setregs(struct lwp *, struct exec_package *, vaddr_t);
-u_int cpu_frequency(void);
-int mm_md_physacc(paddr_t, vm_prot_t);
-int mm_md_kernacc(void *, vm_prot_t, bool *);
-void cpu_startup(void);
-void consinit(void);
-void cpu_dumpconf(void);
-int cpu_exec_aout_makecmds(struct lwp *, struct exec_package *);
-void machine_userret(struct lwp *);
-int sys_sysarch(struct lwp *, void *, register_t *);
-void straytrap(int, u_short);
 void cmmc68_monitor_vectors(void);
-void machine_init(paddr_t);
+void machine_init(void);
 
 /*
  * Bootloader handoff (saved in locore.s _start)
@@ -159,17 +132,7 @@ extern paddr_t kernel_text_pa, kernel_data_pa;
 extern unsigned int user_stack_guard_size;
 
 /*
- * Boot information
- */
-struct bootinfo bootinfo;
-
-/*
- * CPU identification
- */
-const char cpu_model[] = "MC68010";
-
-/*
- * Startup data  
+ * Kernel image boundaries (locore.s, kern.ldscript)
  */
 extern char kernel_text[];
 extern char etext[];
@@ -177,30 +140,12 @@ extern char edata[];
 extern char end[];
 
 /*
- * Available memory range
- */
-int avail_start, avail_end;
-
-/*
- * Initialize boot information
- */
-void
-bootinfo_init(void)
-{
-	bootinfo.bi_memsize = CMMC68_RAM_END;	/* 8 MB MRAM + 4 MB SRAM */
-	bootinfo.bi_kernelstart = (uint32_t)kernel_text;
-	bootinfo.bi_kernelend = (uint32_t)end;
-	bootinfo.bi_ramdisk_pa = ramdisk_pa;
-	bootinfo.bi_ramdisk_size = ramdisk_size;
-}
-
-/*
  * Identify CPU
  */
-void
+static void
 identifycpu(void)
 {
-        printf("CPU: %s\n", cpu_model);
+        printf("CPU: MC68010\n");
         printf("  Clock: 8 MHz\n");
         printf("  MMU: Custom CMMC68 MMU\n");
 }
@@ -223,14 +168,11 @@ machine_halt(void)
 /*
  * Reboot (called from cpu_reboot_common()).
  *
- * The 'reset' instruction clears the MMU context register, putting
- * the MMU into bypass mode (VA = PA).  After that, code at kernel VA
- * (0xC0XXXX mapped to PA 0x400000+) is no longer reachable.
- *
- * Solution: write a small trampoline to monitor SRAM at 0xFF0000,
- * which is identity-mapped (VA = PA both with and without MMU).
- * The trampoline executes 'reset' then jumps to the bootloader
- * entry at PA 0xFE0200.
+ * The 'reset' instruction clears the MMU control register, putting
+ * the MMU into bypass mode (VA = PA), so the kernel's own text is no
+ * longer reachable once it has run.  It is therefore executed from a
+ * small trampoline in the monitor's SRAM at 0xFF0000, which is
+ * identity mapped (VA = PA with and without the MMU).
  */
 void
 machine_reboot(int howto, char *bootstr)
@@ -264,31 +206,6 @@ machine_reboot(int howto, char *bootstr)
 }
 
 /*
- * Set up registers for exec
- * Note: This is implemented in m68k/m68k/m68k_machdep.c
- */
-
-/*
- * CPU frequency
- */
-u_int
-cpu_frequency(void)
-{
-        return 8000000;  /* 8 MHz */
-}
-
-/*
- * Check physical memory access
- */
-int
-mm_md_physacc(paddr_t pa, vm_prot_t prot)
-{
-        /* Allow access to all physical memory for now */
-        /* TODO: Add proper bounds checking */
-        return 0;
-}
-
-/*
  * Check kernel memory access
  */
 int
@@ -301,12 +218,12 @@ mm_md_kernacc(void *ptr, vm_prot_t prot, bool *handled)
 }
 
 /*
- * Write to process memory (for ptrace)
+ * Text of a process has been written (ptrace, exec): the MC68010 has
+ * no cache to flush.
  */
 void
 pmap_procwr(struct proc *p, vaddr_t va, size_t len)
 {
-        /* TODO: Implement cache flush after write */
 }
 
 /*
@@ -330,6 +247,14 @@ cpu_startup(void)
         printf("  virtual_avail=0x%lx virtual_end=0x%lx\n",
             (unsigned long)virtual_avail,
             (unsigned long)virtual_end);
+	/* What the RAM probe found (pmap_ram_init()) */
+	for (int i = 0; i < VM_PHYSSEG_MAX; i++) {
+		if (phys_seg_list[i].ps_start == phys_seg_list[i].ps_end)
+			break;
+		printf("  RAM: 0x%06lx-0x%06lx\n",
+		    (unsigned long)phys_seg_list[i].ps_start,
+		    (unsigned long)phys_seg_list[i].ps_end - 1);
+	}
         printf("  physmem=%d avail=%d\n", (int)physmem, uvm_availmem(false));
         if (ramdisk_size > 0)
                 printf("  root image: pa=0x%lx size=%lu (read-only, unmapped)\n",
@@ -401,19 +326,6 @@ dumpsys(void)
 }
 
 /*
- * Return to user mode
- */
-void
-machine_userret(struct lwp *l)
-{
-        /* Nothing needed for CMMC68 */
-}
-
-/*
- * Machine-specific initialization called from locore.s after MMU enabled
- * This is called with the next physical address after kernel
- */
-/*
  * Forward the MFP interrupt vectors (64-79) to the ROM monitor.
  *
  * The MC68901 MFP is wired to IRQ 7 and belongs to the monitor: its Timer A
@@ -444,12 +356,13 @@ cmmc68_monitor_vectors(void)
 	}
 }
 
+/*
+ * Machine-specific initialization, called from locore.s after the pmap
+ * bootstrap and before main().
+ */
 void
-machine_init(paddr_t nextpa)
+machine_init(void)
 {
-	/* Initialize boot information */
-	bootinfo_init();
-
 	if (cmmc68_boot_flags & CMMC68_BOOT_SINGLE)
 		boothowto |= RB_SINGLE;
 

@@ -3,7 +3,7 @@
 INCSDIR= /usr/include/cmmc68
 
 INCS=	ansi.h aout_machdep.h asm.h autoconf.h \
-	bootinfo.h bswap.h bus.h \
+	bswap.h bus.h \
 	cmmc68_mem.h \
 	cdefs.h cpu.h \
 	db_machdep.h disklabel.h \

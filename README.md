@@ -110,6 +110,17 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
 
+The table is the standard configuration, and the bootloader and
+`mkmram.py` assume it. The kernel does not: nothing tells it how much
+memory there is, so `pmap_ram_init()` probes the physical address space
+from 0 to 0xEFFFFF in 256 KB steps (`CMMC68_RAM_PROBE_*`), reading one
+byte of each step through a scratch mapping. A bus error means the step
+is not populated; a successful read means it is RAM. Everything found,
+minus the MRAM image slots and the kernel's own SRAM, goes to UVM, so
+memory added anywhere below the I/O space is used without a rebuild.
+The populated ranges are printed at boot (`RAM: ...`) and are what
+`/dev/mem` allows access to.
+
 The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 `cmmc68_mem.h`:
 
@@ -277,7 +288,8 @@ process limit.
    3. `pmap_bootstrap1()` reads the bootloader's PTEs to find where text
       and data really are.
 4. **Kernel init**:
-   1. `pmap_bootstrap2()` loads free SRAM and residual MRAM into UVM.
+   1. `pmap_bootstrap2()` probes for RAM and loads what is free (SRAM
+      past the kernel, residual MRAM, any extra RAM) into UVM.
    2. Autoconfiguration: mainbus probes the PI/T and DUART with
       badaddr and attaches them through `config_search`.
    3. Mounts md0 from the root image's physical address.

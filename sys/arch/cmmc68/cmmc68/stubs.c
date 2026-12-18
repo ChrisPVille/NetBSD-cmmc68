@@ -34,15 +34,3 @@ bus_space_unmap(bus_space_tag_t t, bus_space_handle_t bsh, bus_size_t size)
 {
 }
 
-/*
- * Console table (needed by com.c)
- * Note: cn_tab is also defined in dev/cons.c, so we don't define it here
- */
-extern struct consdev *cn_tab;
-
-/*
- * Note: kernel_text is defined in locore.s
- * Note: _delay is implemented in clock.c
- * Note: vec_init is now provided by m68k/m68k/vectors.c
- */
-

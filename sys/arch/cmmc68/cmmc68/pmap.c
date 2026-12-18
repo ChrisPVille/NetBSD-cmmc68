@@ -79,6 +79,8 @@
 #include <machine/cmmc68_mem.h>
 
 #include <m68k/fcode.h>
+#include <m68k/m68k.h>
+#include <m68k/seglist.h>
 
 /* ------------------------------------------------------------------ */
 /* Context helpers (ctx_subr.s) */
@@ -91,7 +93,7 @@ void		mmu_ctx_fill(u_int, u_int, u_int, u_int);
 void		mmu_bcast_pte(const uint8_t *, u_int, u_int, u_int);
 
 /* Forward declarations of non-MI entry points */
-paddr_t	pmap_bootstrap1(vaddr_t, paddr_t);
+void	pmap_bootstrap1(vaddr_t);
 void	pmap_unwire(pmap_t, vaddr_t);
 void	pmap_zero_page_area(paddr_t, off_t, size_t);
 bool	pmap_pageidlezero(paddr_t);
@@ -157,6 +159,19 @@ vaddr_t	kernel_static_end;	/* end of the bootloader's static kernel map */
 
 /* Bootloader handoff (locore.s) */
 extern volatile uint32_t cmmc68_image_pa;
+
+/*
+ * Lowest and highest physical address managed by UVM.  Nothing in the
+ * port reads them, but the shared m68k_machdep.c references the symbols.
+ */
+paddr_t	avail_start, avail_end;
+
+/* A physical address range [start, end) */
+struct pmap_physrange {
+	paddr_t	start;
+	paddr_t	end;
+};
+static u_int	pmap_nphysseg;		/* segments given to UVM */
 
 /* Authoritative kernel PTEs for VPN 0x700-0xFFF */
 static uint16_t	pmap_kshadow[NKPTE];
@@ -594,11 +609,10 @@ pmap_ctx_return(u_int prev)
 /*
  * Called from locore.s (MMU on, context 0, BSS cleared) with the end of
  * the kernel image.  Derive the kernel's placement from the page table
- * the bootloader built, carve out the lwp0 u-area and return the next
- * free physical address.
+ * the bootloader built and carve out the lwp0 u-area.
  */
-paddr_t
-pmap_bootstrap1(vaddr_t kend, paddr_t reloff)
+void
+pmap_bootstrap1(vaddr_t kend)
 {
 	extern char __data_start[];
 	vaddr_t kend_r = m68k_round_page(kend);
@@ -614,8 +628,111 @@ pmap_bootstrap1(vaddr_t kend, paddr_t reloff)
 
 	kernel_pmap_store.pm_count = 1;
 	PM_CTX(&kernel_pmap_store) = 0;
+}
 
-	return KDATA_VTOP(virtual_avail);
+/*
+ * Is there RAM at pa?  Map the page at a scratch VA and read one byte:
+ * nothing answers at an unpopulated address, so the read ends in a bus
+ * error, which buserr10 (locore.s) hands to badaddr_read() instead of
+ * treating it as a page fault because nofault is set.  The page is only
+ * read, so the contents of MRAM and of the running kernel are untouched.
+ */
+static bool
+pmap_ram_probe(paddr_t pa)
+{
+	u_int vpn = VA_VPN(pmap_scratch_va);
+	bool bad;
+
+	PTW[vpn] = pmap_mkpte(pa, VM_PROT_READ, false);
+	bad = badaddr_read((void *)pmap_scratch_va, 1, NULL);
+	PTW[vpn] = PTE_INVALID;
+	return !bad;
+}
+
+/*
+ * Give [start, end) to UVM, less whatever part of it is in one of the
+ * reserved ranges.
+ */
+static void
+pmap_physload(paddr_t start, paddr_t end, const struct pmap_physrange *resv,
+    u_int nresv)
+{
+	u_int i;
+
+	for (i = 0; i < nresv; i++) {
+		if (resv[i].end <= start || resv[i].start >= end)
+			continue;
+		if (start < resv[i].start)
+			pmap_physload(start, resv[i].start, &resv[i + 1],
+			    nresv - i - 1);
+		if (resv[i].end < end)
+			pmap_physload(resv[i].end, end, &resv[i + 1],
+			    nresv - i - 1);
+		return;
+	}
+
+	if (pmap_nphysseg == VM_PHYSSEG_MAX)
+		return;
+	pmap_nphysseg++;
+	uvm_page_physload(atop(start), atop(end), atop(start), atop(end),
+	    VM_FREELIST_DEFAULT);
+	physmem += atop(end - start);
+	if (avail_end == 0 || start < avail_start)
+		avail_start = start;
+	if (end > avail_end)
+		avail_end = end;
+}
+
+/*
+ * Find the RAM and give the free part of it to UVM.
+ *
+ * Neither the bootloader nor the monitor says how much memory there is,
+ * so every CMMC68_RAM_PROBE_STEP (256 KB) of the physical address space
+ * below the I/O space is probed.  Each run of populated steps becomes
+ * an entry of phys_seg_list[] (which is what /dev/mem allows access to,
+ * see mm_md_physacc_regular()), and goes to UVM except for:
+ *   - the MRAM image slots (the bootloader, the kernel's text and .data
+ *     image and the root images), or all of MRAM if the residue past
+ *     the slots is not to be used as page memory;
+ *   - the SRAM holding the kernel's .data/.bss, the lwp0 u-area and the
+ *     message buffer.
+ * physmem counts the pages given to UVM.
+ */
+static void
+pmap_ram_init(void)
+{
+	const struct pmap_physrange resv[] = {
+		{ CMMC68_MRAM_PA,
+#if CMMC68_MRAM_FREE_TO_UVM
+		  cmmc68_image_pa + MRAM_FREE_OFF
+#else
+		  CMMC68_MRAM_PA + CMMC68_MRAM_SIZE
+#endif
+		},
+		{ kernel_data_pa, KDATA_VTOP(kernel_static_end) },
+	};
+	paddr_t pa, start = 0;
+	bool inrun = false;
+	u_int nseg = 0;
+
+	for (pa = 0; pa <= CMMC68_RAM_PROBE_END; pa += CMMC68_RAM_PROBE_STEP) {
+		if (pa < CMMC68_RAM_PROBE_END && pmap_ram_probe(pa)) {
+			if (!inrun) {
+				start = pa;
+				inrun = true;
+			}
+			continue;
+		}
+		if (!inrun)
+			continue;
+		inrun = false;
+		if (nseg == VM_PHYSSEG_MAX)
+			continue;	/* absurdly fragmented: ignore */
+		phys_seg_list[nseg].ps_start = start;
+		phys_seg_list[nseg].ps_end = pa;
+		nseg++;
+		pmap_physload(start, pa, resv, __arraycount(resv));
+	}
 }
 
 /*
@@ -625,7 +742,6 @@ pmap_bootstrap1(vaddr_t kend, paddr_t reloff)
 void *
 pmap_bootstrap2(void)
 {
-	paddr_t start, end;
 	vaddr_t va;
 	u_int i;
 
@@ -666,25 +782,8 @@ pmap_bootstrap2(void)
 	pmap_nlive = 1;
 	pmap_cur_ctx = 0;
 
-	/*
-	 * Physical memory: SRAM after the kernel's static data, then
-	 * (optionally) the residual MRAM past the image slots.  physmem
-	 * counts the pages given to UVM.
-	 */
-	start = KDATA_VTOP(kernel_static_end);
-	end = CMMC68_SRAM_PA + CMMC68_SRAM_SIZE;
-	uvm_page_physload(atop(start), atop(end), atop(start), atop(end),
-	    VM_FREELIST_DEFAULT);
-	physmem = atop(end - start);
-#if CMMC68_MRAM_FREE_TO_UVM
-	start = cmmc68_image_pa + MRAM_FREE_OFF;
-	end = CMMC68_MRAM_PA + CMMC68_MRAM_SIZE;
-	if (start < end) {
-		uvm_page_physload(atop(start), atop(end), atop(start),
-		    atop(end), VM_FREELIST_DEFAULT);
-		physmem += atop(end - start);
-	}
-#endif
+	/* Physical memory (needs the scratch slots and vec_init) */
+	pmap_ram_init();
 
 	/* lwp0 */
 	memset((void *)lwp0uarea, 0, USPACE);

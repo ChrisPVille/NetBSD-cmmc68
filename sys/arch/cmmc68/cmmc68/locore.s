@@ -130,29 +130,14 @@ ASENTRY_NOPROFILE(start)
 	dbra	%d0,1b
 
 	/*
-	 * pmap_bootstrap1(kernel_end_va, reloff) derives the kernel's
-	 * physical placement from the bootloader's page table and returns
-	 * the next free physical address (in SRAM).
+	 * pmap_bootstrap1(kernel_end_va) derives the kernel's physical
+	 * placement from the bootloader's page table.
 	 */
-	pea	%a5@			| reloff (0)
 	pea	_C_LABEL(end)		| end of kernel VA
 	RELOC(pmap_bootstrap1,%a0)
-	jbsr	%a0@			| pmap_bootstrap1(end, reloff)
-	addql	#8,%sp
+	jbsr	%a0@			| pmap_bootstrap1(end)
+	addql	#4,%sp
 
-	/* Updated nextpa returned in %d0 */
-	movl	%d0, %d7
-
-	/* NOTE: %d7 is now off-limits!! */
-
-/*
- * The MMU is already enabled by the bootloader; nothing to do here.
- */
-
-/*
- * Should be running mapped from this point on
- */
-	Lmmuenabled:
 	ASRELOC(tmpstk,%a0)
 	movl	%a0,%sp			| re-load the temporary stack
 
@@ -162,7 +147,10 @@ ASENTRY_NOPROFILE(start)
 	RELOC(cmmc68_monitor_vectors,%a0)
 	jbsr	%a0@			| forward MFP vectors to the ROM monitor
 
-/* phase 2 of pmap setup, returns pointer to lwp0 uarea in %a0 */
+/*
+ * phase 2 of pmap setup: probes for RAM (bus errors, so after vec_init),
+ * returns pointer to lwp0 uarea in %a0
+ */
 	RELOC(pmap_bootstrap2,%a0)
 	jbsr	%a0@
 
@@ -179,14 +167,9 @@ ASENTRY_NOPROFILE(start)
 	jbsr	%a1@
 	addql	#4,%sp
 1:
-	/* CMMC68 uses 68010, no cache control needed */
-	| 	movl	#CACHE_ON,%d0
-	| 	movc	%d0,%cacr		| clear cache(s)
-/* final setup for C code */
-	movl	%d7,%sp@-		| push nextpa saved above
+/* final setup for C code (the 68010 has no cache to turn on) */
 	RELOC(machine_init,%a0)
 	jbsr	%a0@			| additional pre-main initialization
-	addql	#4,%sp
 /*
  * Create a fake exception frame so that cpu_lwp_fork() can copy it.
  * main() never returns; we exit to user mode from a forked process
@@ -211,6 +194,10 @@ ASENTRY_NOPROFILE(start)
  * real bus error (e.g. a badaddr() probe of a missing card) and goes to
  * buserr_common in trap_subr.s, which honours nofault; anything else is
  * an invalid or write-protected page, reported to trap() as T_MMUFLT.
+ * The exception is a supervisor access while nofault is set: that is the
+ * kernel probing physical memory through a mapping (pmap_ram_probe()),
+ * where the fault address is the mapping's VA, so it too is a real bus
+ * error.
  * (The shared buserr_10.s does the same job for the Sun-2 and Phaethon 1
  * MMUs by reading their bus error registers.)
  *
@@ -248,7 +235,7 @@ GLOBAL(addrerr10)
 	jeq	Lisaerr			| yes, go to it
 	andl	#0x00FFFFFF,%d1		| 24-bit address bus
 	cmpl	#CMMC68_IO_VA,%d1	| in the I/O window?
-	jcs	Lismmuflt		| no: MMU fault
+	jcs	Lnotio			| no: MMU fault, unless probing
 	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
 	jne	_ASM_LABEL(buserr_common) | yes: real bus error
 	andl	#0x00FFF000,%d1
@@ -265,6 +252,11 @@ GLOBAL(addrerr10)
 	moveml	%sp@+,#0x7FFF		| and the user registers
 	addql	#8,%sp			| toss SSP and stack adjust
 	rte				| rerun the faulted bus cycle
+Lnotio:
+	tstl	_C_LABEL(nofault)	| kernel probing for a bus error?
+	jeq	Lismmuflt		| no: MMU fault
+	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
+	jne	_ASM_LABEL(buserr_common) | yes: real bus error
 Lismmuflt:
 	movl	#T_MMUFLT,%sp@-		| MMU fault
 	jra	_ASM_LABEL(faultstkadj)	| and deal with it

@@ -31,13 +31,26 @@
  * root filesystem images) execute/are read in place from MRAM.  All
  * writable kernel state lives in SRAM.  Unused MRAM past the image
  * slots is handed to UVM as ordinary page memory.
+ *
+ * The sizes below are the standard configuration, which is what the
+ * bootloader and the image builder assume: the image lives in MRAM and
+ * the kernel's .data/.bss at the start of SRAM.  The kernel itself does
+ * not rely on them for sizing memory; it probes for RAM (see below).
  */
 #define	CMMC68_MRAM_PA		0x000000
 #define	CMMC68_MRAM_SIZE	0x800000	/* 8 MB */
 #define	CMMC68_SRAM_PA		0x800000
 #define	CMMC68_SRAM_SIZE	0x400000	/* 4 MB */
-#define	CMMC68_RAM_END		0xC00000	/* end of all RAM (exclusive) */
-#define	CMMC68_NRAMPAGES	0xC00		/* CMMC68_RAM_END >> 12 */
+#define	CMMC68_RAM_END		0xC00000	/* end of standard RAM (exclusive) */
+
+/*
+ * RAM probe (pmap_ram_init()): the kernel reads one byte at every
+ * CMMC68_RAM_PROBE_STEP from PA 0 up to CMMC68_RAM_PROBE_END.  A bus
+ * error means that step is not populated; a successful read means all
+ * of it is RAM.
+ */
+#define	CMMC68_RAM_PROBE_STEP	0x040000	/* 256 KB */
+#define	CMMC68_RAM_PROBE_END	0xF00000	/* start of the I/O space */
 
 /* Monitor ROM/SRAM (identity mapped, owned by the ROM monitor) */
 #define	CMMC68_MON_ROM_PA	0xFE0000
