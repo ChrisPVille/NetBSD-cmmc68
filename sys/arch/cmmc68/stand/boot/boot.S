@@ -20,9 +20,10 @@
  *   5. Write the static part of the map into EVERY MMU context (the MMU
  *      is off, so this is the only time any context can be written
  *      without already being mapped):
- *        kernel text+rodata  -> MRAM kernel slot, supervisor RO
+ *        kernel text+rodata  -> MRAM kernel slot, supervisor RO, executable
  *        .data/.bss/extra    -> SRAM, supervisor RW
- *        I/O 0xF00000-       -> identity, supervisor RW
+ *        I/O 0xF00000-       -> identity, supervisor RW, except the
+ *                               monitor ROM: supervisor RO, executable
  *      and invalidate the dynamic kernel VA around the image (0x700000
  *      up to the image, and from the image's end up to the I/O space):
  *      the kernel only refreshes the part of it that it has used when
@@ -43,9 +44,15 @@
 
 #include "../../include/cmmc68_mem.h"
 
-/* PTE flag combinations */
-#define	PTE_SRO		0x9000		/* EX+M: supervisor read-only */
-#define	PTE_SRW		0xD000		/* EX+RW+M: supervisor read-write */
+/*
+ * PTE flag combinations.  EX gates instruction fetches only (MMU rev2),
+ * so only what is executed gets it: the kernel's text and the monitor
+ * ROM, whose MFP interrupt handlers stay in use under the kernel.
+ */
+#define	PTE_SRX		0x9000		/* EX+M: supervisor read/execute */
+#define	PTE_SRW		0x5000		/* RW+M: supervisor read/write */
+#define	MON_ROM_VPN	(CMMC68_MON_ROM_PA >> 12)
+#define	MON_SRAM_VPN	(CMMC68_MON_SRAM_PA >> 12)
 
 /* DUART channel A registers (odd bytes) */
 #define	DU_MRA		(CMMC68_DUART_PA + 0x01)
@@ -338,7 +345,7 @@ code_start:
     add.l   %d1, %d1
     add.l   #CMMC68_MMU_PTW, %d1
     move.l  %d1, %a0
-    add.w   #PTE_SRO, %d0
+    add.w   #PTE_SRX, %d0
     move.w  %d0, (%a0)
 
     lea     str_mmu(%pc), %a0
@@ -370,9 +377,9 @@ map_ctx:
     move.w  #KVA_LO_PAGES - 1, %d2
 1:  clr.w   (%a0)+
     dbra    %d2, 1b
-    /* kernel text+rodata: VPN 0xC00.. -> MRAM kernel slot, RO */
+    /* kernel text+rodata: VPN 0xC00.. -> MRAM kernel slot, RO+EX */
     move.w  V_KPPN(%a5), %d1
-    add.w   #PTE_SRO, %d1
+    add.w   #PTE_SRX, %d1
     move.w  V_TEXTPG(%a5), %d2
     bsr.s   fill_seq
     /* .data/.bss/extra: following VPNs -> SRAM, RW */
@@ -384,10 +391,16 @@ map_ctx:
 1:  clr.w   (%a0)+
 2:  cmp.l   #PTW(CMMC68_IO_VPN), %a0
     blo.s   1b
-    /* I/O: identity, supervisor RW */
+    /* I/O: identity, supervisor RW; the monitor ROM RO+EX */
     move.l  #PTW(CMMC68_IO_VPN), %a0
     move.w  #CMMC68_IO_VPN + PTE_SRW, %d1
-    move.w  #0x100, %d2
+    move.w  #MON_ROM_VPN - CMMC68_IO_VPN, %d2
+    bsr.s   fill_seq
+    move.w  #MON_ROM_VPN + PTE_SRX, %d1
+    move.w  #MON_SRAM_VPN - MON_ROM_VPN, %d2
+    bsr.s   fill_seq
+    move.w  #MON_SRAM_VPN + PTE_SRW, %d1
+    move.w  #0x1000 - MON_SRAM_VPN, %d2
     /* FALLTHROUGH */
 
 /* fill_seq — write %d2 PTEs (%d2 may be 0) at (%a0)+, PPN incrementing
@@ -457,7 +470,7 @@ puthex:
  * Strings
  * ---------------------------------------------------------------------- */
 str_banner:
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.4\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.5\r\n\0"
 str_kern:
     .ascii  "Kernel 0x\0"
 str_prompt:

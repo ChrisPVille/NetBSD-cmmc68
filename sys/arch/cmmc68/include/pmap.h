@@ -39,6 +39,13 @@ do {									\
 
 #ifdef _KERNEL
 /*
+ * Page faults go through the pmap, which recognises instruction
+ * fetches from pages that are not executable (see pmap.c).
+ */
+#undef	pmap_fault
+int	pmap_fault(struct vm_map *, vaddr_t, vm_prot_t);
+
+/*
  * MC68882 peripheral (cmmc68/fpu_periph.c): user mode reaches the FPU page
  * only in the context of the LWP that owns the 68882.
  */

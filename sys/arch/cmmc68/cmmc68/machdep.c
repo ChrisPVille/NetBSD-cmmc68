@@ -207,6 +207,10 @@ machine_reboot(int howto, char *bootstr)
         tramp[2] = (uint16_t)(CMMC68_MON_ENTRY >> 16);
         tramp[3] = (uint16_t)CMMC68_MON_ENTRY;
 
+        /* The monitor's SRAM is mapped as data: make this page executable */
+        *(volatile uint16_t *)(CMMC68_MMU_PTW +
+            2 * (CMMC68_MON_SRAM_PA >> PGSHIFT)) |= PTE_EX;
+
         /* Jump to trampoline */
         ((void (*)(void))CMMC68_MON_SRAM_PA)();
 
@@ -292,9 +296,6 @@ cpu_startup(void)
 	user_stack_guard_size = CMMC68_USER_STACK_GUARD;
 
         identifycpu();
-
-        /* HACK: MMU rev1 EX bit bug workaround active */
-        printf("  HACK: MMU rev1 — PTE_EX forced on all pages (no NX)\n");
 
         printf("  text=%lu data=%lu bss=%lu\n",
             (unsigned long)(etext - kernel_text),

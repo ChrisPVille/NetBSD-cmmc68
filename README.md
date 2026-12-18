@@ -229,7 +229,16 @@ failed with ENOMEM.)
 
 - 128 contexts × 4096 16-bit PTEs, 4 KB pages.
 - PTE: `EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)`. M means mapped.
-- Rev 1 hardware requires EX on every valid page.
+- EX gates instruction fetches only (MMU rev 2; rev 1, which needed EX
+  on every valid page, is no longer supported). A mapping gets EX only
+  with `VM_PROT_EXECUTE`, so data, heap and stack are not executable.
+  The bootloader gives EX to the kernel's text and to the monitor ROM
+  (its MFP interrupt handlers stay in use), nothing else.
+- The MMU does not say why it refused an access and the shared `trap()`
+  only knows read and write faults, so `pmap_fault()` recognises the
+  fetch: a read fault on a mapped page can only be a fetch from a page
+  without EX. It asks UVM for execute access, which ends in SIGSEGV or
+  in the page being entered again with EX.
 - RW and U are independent, so a supervisor write to a read-only page
   faults.
 - Faults arrive as bus errors.

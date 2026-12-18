@@ -123,11 +123,11 @@ void	md_phys_read(void *, paddr_t, size_t);
 #define	PMAP_NSCRATCH	4
 
 /*
- * MMU rev1: the EX bit gates every access, not only instruction fetch,
- * so it is set on every mapping.  Remove PTE_EX from PTE_BASE and add
- * it for VM_PROT_EXECUTE in pmap_mkpte() once rev2 hardware is in use.
+ * PTE_EX gates instruction fetches only (MMU rev2), so a mapping gets
+ * it only with VM_PROT_EXECUTE.  A fetch from a page without it is a
+ * bus error like any other MMU fault; pmap_fault() tells it apart.
  */
-#define	PTE_BASE	(PTE_M | PTE_EX)
+#define	PTE_BASE	PTE_M
 
 CTASSERT(USPACE + round_page(MSGBUFSIZE) <= CMMC68_KSTATIC_EXTRA);
 CTASSERT(CMMC68_USER_END == VM_MAXUSER_ADDRESS);
@@ -219,6 +219,8 @@ pmap_mkpte(paddr_t pa, vm_prot_t prot, bool user)
 
 	if (prot & VM_PROT_WRITE)
 		pte |= PTE_RW;
+	if (prot & VM_PROT_EXECUTE)
+		pte |= PTE_EX;
 	if (user)
 		pte |= PTE_U;
 	return pte;
@@ -1009,21 +1011,30 @@ void
 pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 {
 	vaddr_t va;
-	uint16_t pte;
+	uint16_t pte, keep = ~0;
 	u_int prev;
 
 	if ((prot & VM_PROT_READ) == 0) {
 		pmap_remove(pm, sva, eva);
 		return;
 	}
-	if (prot & VM_PROT_WRITE)
-		return;		/* never adds permissions */
+	/*
+	 * Only ever takes permissions away: what is added comes with the
+	 * next fault (a write needs the modified-bit emulation, and a
+	 * fetch gets PTE_EX through pmap_fault()).
+	 */
+	if ((prot & VM_PROT_WRITE) == 0)
+		keep &= ~PTE_RW;
+	if ((prot & VM_PROT_EXECUTE) == 0)
+		keep &= ~PTE_EX;
+	if (keep == (uint16_t)~0)
+		return;
 
 	if (pm == pmap_kernel()) {
 		for (va = trunc_page(sva); va < eva; va += PAGE_SIZE) {
 			pte = pmap_kpte_get(va);
-			if ((pte & (PTE_M | PTE_RW)) == (PTE_M | PTE_RW))
-				pmap_kpte_set(va, pte & ~PTE_RW);
+			if ((pte & PTE_M) != 0 && (pte & keep) != pte)
+				pmap_kpte_set(va, pte & keep);
 		}
 		return;
 	}
@@ -1035,10 +1046,34 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 	prev = pmap_ctx_borrow(pm);
 	for (va = trunc_page(sva); va < eva; va += PAGE_SIZE) {
 		pte = PTW[VA_VPN(va)];
-		if ((pte & (PTE_M | PTE_RW)) == (PTE_M | PTE_RW))
-			PTW[VA_VPN(va)] = pte & ~PTE_RW;
+		if ((pte & PTE_M) != 0 && (pte & keep) != pte)
+			PTW[VA_VPN(va)] = pte & keep;
 	}
 	pmap_ctx_return(prev);
+}
+
+/*
+ * Page fault, from trap().  The shared trap code only knows read and
+ * write faults, and the MMU does not say why it refused an access.  But
+ * a read fault on a page that is mapped can only be an instruction
+ * fetch from a page without PTE_EX: tell UVM so.  It then either
+ * refuses (the map entry is not executable: SIGSEGV) or enters the page
+ * again with VM_PROT_EXECUTE (the entry became executable after the
+ * page was mapped).  Without this the fault would be "resolved" by
+ * entering the same mapping, and taken again, forever.
+ */
+int
+pmap_fault(struct vm_map *map, vaddr_t va, vm_prot_t ftype)
+{
+	uint16_t pte;
+
+	if (ftype == VM_PROT_READ &&
+	    (map != kernel_map || va >= VM_MIN_KERNEL_ADDRESS)) {
+		pte = pmap_pte_get(vm_map_pmap(map), va);
+		if ((pte & (PTE_M | PTE_EX)) == PTE_M)
+			ftype = VM_PROT_EXECUTE;
+	}
+	return uvm_fault(map, va, ftype);
 }
 
 bool
