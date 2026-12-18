@@ -40,7 +40,6 @@
 
 /*
  * Low-level startup code for CMMC68 (MC68010 with custom MMU)
- * Adapted from virt68k locore.s
  */
 
 #include "opt_compat_netbsd.h"
@@ -74,19 +73,6 @@
  */
 #include <m68k/m68k/locore_data.s>
 
-/*
- * Macro to relocate a symbol, used before MMU is enabled.
- */
-#define IMMEDIATE		#
-#define _RELOC(var, ar)			\
-	movl	IMMEDIATE var,ar;	\
-	addl	%a5,ar
-
-#define RELOC(var, ar)		_RELOC(_C_LABEL(var), ar)
-#define ASRELOC(var, ar)	_RELOC(_ASM_LABEL(var), ar)
-
-BSS(esym,4)
-
 	.globl	_C_LABEL(edata)
 	.globl	_C_LABEL(etext),_C_LABEL(end)
 
@@ -104,13 +90,10 @@ ASENTRY_NOPROFILE(start)
 	movw	#PSL_HIGHIPL,%sr	| no interrupts
 
 	/*
-	 * On CMMC68 the kernel is running at its linked address with the
-	 * MMU already enabled by the bootloader, so the relocation offset
-	 * is 0.  Text is read-only (MRAM); .data has been copied to SRAM.
-	 */
-	movl	#0, %a5		| relocation offset is 0 (running at linked address)
-
-	/*
+	 * The bootloader has already enabled the MMU, so the kernel is
+	 * running at its linked address and nothing needs relocating.
+	 * Text is read-only (MRAM); .data has been copied to SRAM.
+	 *
 	 * Save the bootloader handoff.  These globals are in .data, which
 	 * the bootloader copied, so they survive the BSS clear below.
 	 */
@@ -119,10 +102,9 @@ ASENTRY_NOPROFILE(start)
 	movl	%d3, _C_LABEL(ramdisk_size)
 	movl	%d5, _C_LABEL(ramdisk_pa)
 
-	ASRELOC(tmpstk, %a0)
-	movl	%a0,%sp			| give ourselves a temporary stack
+	lea	_ASM_LABEL(tmpstk),%sp	| give ourselves a temporary stack
 
-	RELOC(edata,%a0)		| clear out BSS
+	lea	_C_LABEL(edata),%a0	| clear out BSS
 	movl	#_C_LABEL(end) - 4, %d0 | (must be <= 256 kB)
 	subl	#_C_LABEL(edata), %d0
 	lsrl	#2,%d0
@@ -134,42 +116,30 @@ ASENTRY_NOPROFILE(start)
 	 * placement from the bootloader's page table.
 	 */
 	pea	_C_LABEL(end)		| end of kernel VA
-	RELOC(pmap_bootstrap1,%a0)
-	jbsr	%a0@			| pmap_bootstrap1(end)
+	jbsr	_C_LABEL(pmap_bootstrap1) | pmap_bootstrap1(end)
 	addql	#4,%sp
 
-	ASRELOC(tmpstk,%a0)
-	movl	%a0,%sp			| re-load the temporary stack
+	jbsr	_C_LABEL(vec_init)	| initialize the vector table
 
-	RELOC(vec_init,%a0)
-	jbsr	%a0@			| initialize the vector table
-
-	RELOC(cmmc68_monitor_vectors,%a0)
-	jbsr	%a0@			| forward MFP vectors to the ROM monitor
+	jbsr	_C_LABEL(cmmc68_monitor_vectors) | forward MFP vectors to
+					|   the ROM monitor
 
 /*
  * phase 2 of pmap setup: probes for RAM (bus errors, so after vec_init),
  * returns pointer to lwp0 uarea in %a0
  */
-	RELOC(pmap_bootstrap2,%a0)
-	jbsr	%a0@
+	jbsr	_C_LABEL(pmap_bootstrap2)
 
 /* set kernel stack, user SP */
 	lea	%a0@(USPACE-4),%sp	| set kernel stack to end of area
 	movl	#USRSTACK-4,%a2
 	movl	%a2,%usp		| init user SP
 
-	tstl	_C_LABEL(fputype)	| Have an FPU?
-	jeq	1f			| No, skip.
-	clrl	%a0@(PCB_FPCTX)		| ensure null FP context
-	pea	%a0@(PCB_FPCTX)
-	RELOC(m68881_restore,%a1)	| restore it (does not kill %a0)
-	jbsr	%a1@
-	addql	#4,%sp
-1:
-/* final setup for C code (the 68010 has no cache to turn on) */
-	RELOC(machine_init,%a0)
-	jbsr	%a0@			| additional pre-main initialization
+/*
+ * final setup for C code (the 68010 has no cache to turn on, and the
+ * FPU card is found and set up by fpu_periph.c at autoconfiguration)
+ */
+	jbsr	_C_LABEL(machine_init)	| additional pre-main initialization
 /*
  * Create a fake exception frame so that cpu_lwp_fork() can copy it.
  * main() never returns; we exit to user mode from a forked process
@@ -288,28 +258,9 @@ ENTRY_NOPROFILE(intrhand_autovec)
 	INTERRUPT_EXIT
 
 /*
- * Primitives
+ * The process/lwp switch and context save primitives are the common
+ * m68k ones (switch_subr.s).
  */
-
-/*
- * Use common m68k process/lwp switch and context save subroutines.
- * NOTE: MC68010 has no FPU, so don't define FPCOPROC
- */
-
-ENTRY(ecacheon)
-	rts
-
-ENTRY(ecacheoff)
-	rts
-
-/*
- * MC68010 has no FPU - provide stub functions
- */
-ENTRY(m68881_save)
-	rts
-
-ENTRY(m68881_restore)
-	rts
 
 /*
  * Misc. global variables.

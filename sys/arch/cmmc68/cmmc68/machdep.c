@@ -127,6 +127,7 @@ extern volatile uint32_t ramdisk_pa;		/* root image PA (MRAM) */
 
 /* Kernel placement (pmap.c) */
 extern paddr_t kernel_text_pa, kernel_data_pa;
+extern vaddr_t kernel_static_end;
 
 /* Stack guard size for exec (kern/exec_subr.c, sysctl vm.guard_size) */
 extern unsigned int user_stack_guard_size;
@@ -206,15 +207,30 @@ machine_reboot(int howto, char *bootstr)
 }
 
 /*
- * Check kernel memory access
+ * /dev/kmem access check.
+ *
+ * The static kernel image is decided here, because kernel_map only
+ * holds a placeholder for it (pmap_init()): all of it may be read, and
+ * all but text and rodata, which are read-only mappings of MRAM, may
+ * be written.  Dynamic KVA is left to uvm_kernacc(), which also turns
+ * down everything outside kernel_map: user addresses, the pmap's
+ * scratch slots and the I/O space, where a stray read could disturb a
+ * device.
  */
 int
 mm_md_kernacc(void *ptr, vm_prot_t prot, bool *handled)
 {
-        /* Allow access to all kernel memory for now */
-        /* TODO: Add proper bounds checking */
-        *handled = true;
-        return 0;
+	extern char __data_start[];
+	vaddr_t va = (vaddr_t)ptr;
+
+	if (va < CMMC68_KERNBASE || va >= kernel_static_end) {
+		*handled = false;
+		return 0;
+	}
+	*handled = true;
+	if ((prot & VM_PROT_WRITE) != 0 && va < (vaddr_t)__data_start)
+		return EFAULT;
+	return 0;
 }
 
 /*

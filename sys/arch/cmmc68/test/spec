@@ -2,6 +2,8 @@
 .               type=dir
 ./dev           type=dir
 ./dev/console   type=char mode=0600 device=netbsd,0,0
+./dev/mem       type=char mode=0640 device=netbsd,2,0
+./dev/kmem      type=char mode=0640 device=netbsd,2,1
 ./sbin          type=dir
 ./sbin/init     type=file mode=0555
 ./sbin/fptest   type=file mode=0555 optional

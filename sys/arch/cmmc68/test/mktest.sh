@@ -40,9 +40,15 @@ if grep -q 'fp882/fp882\.h' "$SRC"; then
 	build_fp882
 	EXTRA="$FP882/test/selftest.c $OUT/fp882/libfp882.a $DESTDIR/usr/lib/libgcc.a"
 fi
+# kmemtest.c needs the address of something in the kernel's .data.
+DEFS=
+if grep -q KMEMTEST_DATA "$SRC"; then
+	DEFS=-DKMEMTEST_DATA=0x$($T-nm "$KB/netbsd" |
+	    awk '$3 == "cmmc68_boot_flags" { print $1 }')
+fi
 $T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
     -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
-    -Wl,-z,max-page-size=0x1000 -Wl,-e,_start \
+    -Wl,-z,max-page-size=0x1000 -Wl,-e,_start $DEFS \
     -o "$OUT/root/sbin/init" "$SRC" $EXTRA "$KB/lib/kern/libkern.a"
 # perftest.c runs its floating-point tests from /sbin/fptest: the same
 # source with -DPERFTEST_FP, linked with libm and libgcc's soft-float

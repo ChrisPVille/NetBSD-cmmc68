@@ -31,7 +31,6 @@ options 	NPROC=100
 no options	AIO			# POSIX async I/O
 no options	MQUEUE			# POSIX message queues
 no options	COREDUMP		# Core dumps impractical on 8MB
-no options	EXEC_AOUT		# ELF only
 no options	COMPAT_UTILS		# No compat needed
 
 # Standard system options
@@ -43,7 +42,6 @@ options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
 # kernel_map.  With the root image in MRAM it only holds metadata (file
 # data lives in the page cache), so keep it small to leave KVA for u-areas.
 options 	BUFPAGES=32			# 128 KB
-options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
 
 # Console options
 # Clock tick rate.  Each tick costs ~16K cycles (2 ms at 8 MHz) in the
@@ -52,7 +50,6 @@ options		VMSWAP_DEFAULT_PLAINTEXT	# Skip swap encryption (no AES on 68010)
 options 	HZ=50
 
 options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
-options		CONSDEV_DUART	# Use DUART channel A as console
 
 # Memory disk for the root filesystem.  The image stays in MRAM without
 # a mapping; md(4) reads it by physical address (MEMORY_DISK_PHYS) and
@@ -85,9 +82,6 @@ duart0		at mainbus0
 
 # MC68882 FPU card (optional; probed)
 fpu0		at mainbus0
-
-# Memory device
-mem0		at mainbus0
 
 # Pseudo devices
 pseudo-device	md			# Memory disk device

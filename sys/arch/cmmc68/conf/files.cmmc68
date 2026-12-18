@@ -13,9 +13,6 @@ maxusers 2 8 64
 # MMU option (a custom MMU, like hb68k's M68K_MMU_PGMMU)
 defflag	opt_m68k_arch.h	M68K_MMU_CMMC68: M68K_MMU_CUSTOM
 
-# Console device selection
-defflag	opt_consdev.h	CONSDEV_DUART
-
 # Machine-dependent files
 # Note: locore.s is handled specially via MD_OBJS in Makefile.cmmc68
 file	arch/cmmc68/cmmc68/machdep.c
@@ -58,11 +55,6 @@ file	arch/cmmc68/cmmc68/duart.c		duart needs-flag
 device	fpu
 attach	fpu at mainbus
 file	arch/cmmc68/cmmc68/fpu_periph.c		fpu needs-flag
-
-# Memory device
-device	mem
-attach	mem at mainbus
-file	arch/cmmc68/cmmc68/mem.c		mem needs-flag
 
 # Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
 # which is already included above

@@ -21,7 +21,7 @@ Everything below has been checked in the emulator.
   text read-only in MRAM.
 - Reboot through the monitor, including after a panic.
 - Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
-  console/tty, mem, and the FPU card (MC68881 or MC68882) if present.
+  console/tty, and the FPU card (MC68881 or MC68882) if present.
 - Floating point on the FPU card for programs linked with libfp882
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
