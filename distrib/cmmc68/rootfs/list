@@ -84,6 +84,7 @@ PROG	usr/bin/who
 PROG	usr/bin/xargs
 
 # /usr/sbin
+PROG	usr/sbin/dev_mkdb
 PROG	usr/sbin/traceroute
 
 # /libexec

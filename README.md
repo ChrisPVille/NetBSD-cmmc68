@@ -29,6 +29,8 @@ Everything below has been checked in the emulator.
   copy-on-write. Up to 100 processes (`NPROC`); after that, fork fails
   with EAGAIN.
 - Multi-user boot to a login on the DUART console at 38400 baud.
+  A second login runs on DUART channel B (`ttyd1`, enabled in
+  `etc/etc.cmmc68/ttys`), also at 38400 baud.
 - Static crunched roots: the initrd (22 programs) and the rootfs (~70).
   Both are read-only, with tmpfs on `/tmp` and `/var`.
 

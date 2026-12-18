@@ -2,6 +2,8 @@
 #
 # name		getty				type	status		comments
 #
+# DUART channel A is the kernel console; ttyd0 is the same line, so it
+# stays off.  ttyd1 is DUART channel B.
 console		"/libexec/getty Pc"		vt100	on  secure
 ttyd0		"/libexec/getty std.38400"	vt100	off secure
-ttyd1		"/libexec/getty std.38400"	vt100	off secure
+ttyd1		"/libexec/getty std.38400"	vt100	on  secure

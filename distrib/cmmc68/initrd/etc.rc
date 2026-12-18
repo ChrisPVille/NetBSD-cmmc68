@@ -20,6 +20,11 @@ mount_tmpfs -s 512k -m 0755 tmpfs /var
 mkdir /var/run /var/log /var/tmp
 chmod 1777 /var/tmp
 
+# Device name database.  Without it every ttyname(3) and devname(3)
+# call (login, getty, ps, who) falls back to an lstat of each node in
+# /dev, which costs about a second per login at 8 MHz.
+dev_mkdb
+
 # Create login accounting files so login(1) doesn't complain
 : > /var/run/utmpx
 : > /var/log/wtmpx
