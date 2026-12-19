@@ -271,7 +271,9 @@ void
 cpu_startup_common(void)
 {
 	vaddr_t minaddr, maxaddr;
+#ifndef __HAVE_CPU_STARTUP_PRINT_BANNER
 	char pbuf[9];
+#endif
 
 	/*
 	 * For the benefit of modules that need USRSTACK (such
@@ -290,6 +292,9 @@ cpu_startup_common(void)
 	 * Good {morning,afternoon,evening,night}.
 	 * XXX Should augment banner() and then switch to using it.
 	 */
+#ifdef __HAVE_CPU_STARTUP_PRINT_BANNER
+	cpu_startup_print_banner();
+#else
 	printf("%s%s", copyright, version);
 #ifdef __HAVE_CPU_STARTUP_PRINT_MACHINE_MODEL
 	cpu_startup_print_machine_model(printf);
@@ -302,6 +307,7 @@ cpu_startup_common(void)
 #endif
 	format_bytes(pbuf, sizeof(pbuf), ptoa(uvm_availmem(false)));
 	printf("avail memory = %s\n", pbuf);
+#endif /* __HAVE_CPU_STARTUP_PRINT_BANNER */
 
 	/*
 	 * Allocate a submap for physio

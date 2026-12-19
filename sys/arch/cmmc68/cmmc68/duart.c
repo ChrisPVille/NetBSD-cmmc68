@@ -24,6 +24,7 @@
 #include <sys/kauth.h>
 
 #include <m68k/m68k.h>
+#include <machine/autoconf.h>
 #include <machine/cpu.h>
 #include <machine/vectors.h>
 #include <machine/duartreg.h>
@@ -185,6 +186,7 @@ duart_attach(device_t parent, device_t self, void *aux)
 	sc->sc_dev = self;
 	duart_setup(sc);
 	aprint_normal(": MC68681 DUART, 2 channels\n");
+	mainbus_note(" %s (MC68681, 2 ch)", device_xname(self));
 }
 
 /* ------------------------------------------------------------------ */

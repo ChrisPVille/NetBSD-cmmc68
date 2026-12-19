@@ -351,6 +351,10 @@ entropy_init(void)
 	extra[i++] = entropy_timer();
 
 	/* Run the entropy pool cryptography self-test.  */
+#ifdef SELFTEST_PROGRESS
+	/* Slow machine: name the self-tests as they run; see cprng_init(). */
+	printf("Self-tests: entropy pool (Keccak)");
+#endif
 	if (entpool_selftest() == -1)
 		panic("entropy pool crypto self-test failed");
 

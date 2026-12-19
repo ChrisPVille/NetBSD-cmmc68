@@ -173,6 +173,9 @@ void	machine_print_model(void (*)(const char *, ...)
 			    __printflike(1, 2));
 #endif
 void	cpu_startup_common(void);
+#ifdef __HAVE_CPU_STARTUP_PRINT_BANNER
+void	cpu_startup_print_banner(void);	/* replaces all of the banner */
+#endif
 #ifdef __HAVE_CPU_STARTUP_PRINT_MACHINE_MODEL
 void	cpu_startup_print_machine_model(void (*)(const char *, ...)
 					__printflike(1, 2));

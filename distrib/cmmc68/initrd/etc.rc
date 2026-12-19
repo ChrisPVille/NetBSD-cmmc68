@@ -13,24 +13,23 @@ PATH=/bin:/sbin:/usr/bin
 export PATH
 
 # Each step below starts a program, about a second at 8 MHz, so say
-# what is going on.  echo is a shell builtin and costs nothing.
-echo ""
-echo "Starting NetBSD/cmmc68"
+# what is going on: on one line, because a whole boot has to fit a 24
+# line terminal.  echo is a shell builtin and costs nothing.
+echo -n "Starting NetBSD/cmmc68: /tmp /var"
 
 # Writable scratch areas.  Sizes are caps, not reservations.
-echo "  mounting /tmp and /var"
 mount_tmpfs -s 1m -m 1777 tmpfs /tmp
 mount_tmpfs -s 512k -m 0755 tmpfs /var
 
 # /var skeleton (the image's /var is hidden by the tmpfs)
-echo "  creating directories in /var"
+echo -n ", directories"
 mkdir /var/run /var/log /var/tmp
 chmod 1777 /var/tmp
 
 # Device name database.  Without it every ttyname(3) and devname(3)
 # call (login, getty, ps, who) falls back to an lstat of each node in
 # /dev, which costs about a second per login at 8 MHz.
-echo "  building the device database"
+echo -n ", device database"
 dev_mkdb
 
 # Create login accounting files so login(1) doesn't complain
@@ -38,7 +37,6 @@ dev_mkdb
 : > /var/log/wtmpx
 : > /var/log/lastlogx
 
-echo "  starting logins on the serial lines"
-echo ""
+echo ", logins"
 
 exit 0

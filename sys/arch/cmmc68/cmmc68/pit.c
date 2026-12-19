@@ -16,6 +16,7 @@
 
 #include <m68k/m68k.h>
 #include <m68k/frame.h>
+#include <machine/autoconf.h>
 #include <machine/cpu.h>
 #include <machine/vectors.h>
 #include <machine/pitreg.h>
@@ -60,6 +61,7 @@ pit_attach(device_t parent, device_t self, void *aux)
 	pit[PIT_PCDDR] = 0x00;	/* Port C all inputs */
 
 	aprint_normal(": MC68230 PI/T, timer + parallel\n");
+	mainbus_note(" %s (MC68230)", device_xname(self));
 }
 
 /*

@@ -91,8 +91,8 @@ don't fit their slot. Useful options:
 
 With the wrapper, pass them through `MKMRAM_FLAGS="..."`.
 
-To run in the emulator: `sim -boot cmmc68-mram.bin -pty`. The console is
-on the pty.
+To run in the emulator: `sim -boot -log system cmmc68-mram.bin`. The
+console is on the PTY that the emulator reports as `DUART Channel A`.
 
 **Constants live in one place:** `sys/arch/cmmc68/include/cmmc68_mem.h`.
 It holds physical and virtual layout, MRAM slots, console baud and DUART
@@ -340,6 +340,13 @@ read-write mount of md0 fails with EROFS.
 ## Console
 
 DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
+The boot is kept to one 24-line screen. The kernel has no message
+timestamps (`KLOG_NOTIMESTAMP`), prints its banner as three packed lines
+(`cpu_startup_print_banner()`) and lists all devices on one line, which
+`mainbus` and its children build with `mainbus_note()`. `/etc/rc` reports
+its steps on one line as well. The copyright, the kernel's layout and the
+usual line per device go to the message buffer only: see `dmesg`.
+
 Kernel printf is polled. `/dev/console` (major 0 → duart 14,0),
 `/dev/tty00` and `/dev/tty01` are interrupt driven: IRQ 2, vector 0x58,
 RX drained in a softint. `consinit` sets up channel A for polled
@@ -488,7 +495,7 @@ machines. The port uses it:
 - **genassym.** The shared `m68k/m68k/genassym.cf` plus a short
   `cmmc68/genassym.cf` of port additions (`GENASSYM_EXTRAS`).
 - **Startup and reboot.** `cpu_startup()` ends with `cpu_startup_common()`
-  (banner, memory totals, `phys_map`); reboot is `cpu_reboot_common()`,
+  (FPU, model, `phys_map`; the banner is the port's own); reboot is `cpu_reboot_common()`,
   which syncs, runs shutdown hooks and calls the port's `machine_reboot()`
   (the monitor trampoline) or `machine_halt()`.
 - **Defaults.** `UPAGES`, `MAXEXEC` (1) and the UBC window limits

@@ -51,6 +51,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <uvm/uvm_extern.h>
 
+#include <machine/autoconf.h>
 #include <machine/cpu.h>
 #include <machine/frame.h>
 #include <machine/pcb.h>
@@ -385,6 +386,7 @@ fpu_attach(device_t parent, device_t self, void *aux)
 	CIR16(FP882_RESTORE) = FP882_FMT_NULL;
 	if (fpu_wait() != FP882_RESP_IDLE) {
 		aprint_error(": no MC68881/MC68882 response\n");
+		mainbus_note(" %s (no response)", device_xname(self));
 		return;
 	}
 	fpu_hw_reset();
@@ -403,6 +405,7 @@ fpu_attach(device_t parent, device_t self, void *aux)
 	default:
 		aprint_error(": unknown state frame %#x\n",
 		    fpu_idle_frame.FPF_u1.FPF_null);
+		mainbus_note(" %s (unknown type)", device_xname(self));
 		return;
 	}
 
@@ -410,8 +413,10 @@ fpu_attach(device_t parent, device_t self, void *aux)
 	    exechook_establish(fpu_exechook, NULL) == NULL ||
 	    forkhook_establish(fpu_forkhook) == NULL) {
 		aprint_error(": cannot establish hooks\n");
+		mainbus_note(" %s (failed)", device_xname(self));
 		return;
 	}
 	fputype = type;
 	aprint_normal(": %s, user mode access at %#x\n", name, CMMC68_FPU_PA);
+	mainbus_note(" %s (%s)", device_xname(self), name);
 }

@@ -107,8 +107,15 @@ void
 cprng_init(void)
 {
 
+#ifdef SELFTEST_PROGRESS
+	/* Continues the line that entropy_init() started. */
+	printf(", random generator (SHA-256 Hash_DRBG)");
+#endif
 	if (__predict_false(nist_hash_drbg_initialize() != 0))
 		panic("NIST Hash_DRBG failed self-test");
+#ifdef SELFTEST_PROGRESS
+	printf(", passed\n");
+#endif
 
 	/*
 	 * Create CPRNG instances at two IPLs: IPL_SOFTSERIAL for

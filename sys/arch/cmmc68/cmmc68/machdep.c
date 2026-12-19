@@ -141,17 +141,6 @@ extern char edata[];
 extern char end[];
 
 /*
- * Identify CPU
- */
-static void
-identifycpu(void)
-{
-        printf("CPU: MC68010\n");
-        printf("  Clock: 8 MHz\n");
-        printf("  MMU: Custom CMMC68 MMU\n");
-}
-
-/*
  * Halt the system (called from cpu_reboot_common() in m68k_machdep.c,
  * which does the sync, shutdown hooks and dump first).
  */
@@ -267,57 +256,70 @@ cpu_startup(void)
 	extern u_int softint_bytes;
 	softint_bytes = 8192;
 
-        printf("cpu_startup: CMMC68 kernel starting\n");
-        printf("  image=0x%lx text_pa=0x%lx data_pa=0x%lx\n",
-            (unsigned long)cmmc68_image_pa,
-            (unsigned long)kernel_text_pa,
-            (unsigned long)kernel_data_pa);
-        printf("  virtual_avail=0x%lx virtual_end=0x%lx\n",
-            (unsigned long)virtual_avail,
-            (unsigned long)virtual_end);
-	/* What the RAM probe found (pmap_ram_init()) */
-	for (int i = 0; i < VM_PHYSSEG_MAX; i++) {
-		if (phys_seg_list[i].ps_start == phys_seg_list[i].ps_end)
-			break;
-		printf("  RAM: 0x%06lx-0x%06lx\n",
-		    (unsigned long)phys_seg_list[i].ps_start,
-		    (unsigned long)phys_seg_list[i].ps_end - 1);
-	}
-        printf("  physmem=%d avail=%d\n", (int)physmem, uvm_availmem(false));
-        if (ramdisk_size > 0)
-                printf("  root image: pa=0x%lx size=%lu (read-only, unmapped)\n",
-                    (unsigned long)ramdisk_pa,
-                    (unsigned long)ramdisk_size);
-
 	/*
 	 * The MI default stack guard (1 MB) would eat a seventh of the
 	 * 7 MB user VA; one 64 KB guard below the stack is plenty here.
 	 */
 	user_stack_guard_size = CMMC68_USER_STACK_GUARD;
 
-        identifycpu();
-
-        printf("  text=%lu data=%lu bss=%lu\n",
-            (unsigned long)(etext - kernel_text),
-            (unsigned long)(edata - etext),
-            (unsigned long)(end - edata));
-        printf("Initializing kernel subsystems...\n");
-        /* kernel_map counts the whole kmem arena as allocated */
-        printf("  free KVA: kernel_map %luKB, kmem arena %luKB\n",
-            (unsigned long)(vm_map_max(kernel_map) - vm_map_min(kernel_map) -
-            kernel_map->size) / 1024,
-            (unsigned long)vmem_size(kmem_arena, VMEM_FREE) / 1024);
-
-	/* Banner, memory totals, phys_map (arch/m68k/m68k/m68k_machdep.c) */
-	cpu_startup_common();
-
 	/*
-	 * main() now sets up its subsystems without printing anything.
-	 * That takes 12 seconds at 8 MHz, 9.5 of them in the
-	 * known-answer tests of the entropy pool (Keccak) and of the
-	 * random number generator (SHA-256).
+	 * FPU, model, phys_map (arch/m68k/m68k/m68k_machdep.c); the banner
+	 * comes from cpu_startup_print_banner() below.
 	 */
-	printf("Kernel self-tests...\n");
+	cpu_startup_common();
+}
+
+/*
+ * The start-up banner, called from cpu_startup_common().  A whole boot
+ * has to fit a 24 line terminal, so the console gets three packed
+ * lines; the copyright and the details of the layout go to the message
+ * buffer (dmesg) only, as would a boot -v put them on the console.
+ */
+void
+cpu_startup_print_banner(void)
+{
+	const char *sep = "RAM ";
+
+	aprint_verbose("%s", copyright);
+	printf("%.*s\n", (int)strcspn(version, "\n"), version);
+	aprint_verbose("%s", version + strcspn(version, "\n") + 1);
+
+	printf("%s: MC68010 8 MHz, custom MMU, ", cpu_getmodel());
+	/* What the RAM probe found (pmap_ram_init()) */
+	for (int i = 0; i < VM_PHYSSEG_MAX; i++) {
+		if (phys_seg_list[i].ps_start == phys_seg_list[i].ps_end)
+			break;
+		printf("%s%06lx-%06lx", sep,
+		    (unsigned long)phys_seg_list[i].ps_start,
+		    (unsigned long)phys_seg_list[i].ps_end - 1);
+		sep = ", ";
+	}
+	printf(" (%luK, %luK free)\n",
+	    (unsigned long)ctob(physmem) / 1024,
+	    (unsigned long)ptoa(uvm_availmem(false)) / 1024);
+
+	printf("kernel: text %luK data %luK bss %luK",
+	    (unsigned long)(etext - kernel_text) / 1024,
+	    (unsigned long)(edata - etext) / 1024,
+	    (unsigned long)(end - edata) / 1024);
+	if (ramdisk_size > 0)
+		printf("; root image %luK at %06lx (read-only)",
+		    (unsigned long)ramdisk_size / 1024,
+		    (unsigned long)ramdisk_pa);
+	printf("\n");
+
+	aprint_verbose("image=0x%lx text_pa=0x%lx data_pa=0x%lx\n",
+	    (unsigned long)cmmc68_image_pa,
+	    (unsigned long)kernel_text_pa,
+	    (unsigned long)kernel_data_pa);
+	aprint_verbose("virtual_avail=0x%lx virtual_end=0x%lx\n",
+	    (unsigned long)virtual_avail,
+	    (unsigned long)virtual_end);
+	/* kernel_map counts the whole kmem arena as allocated */
+	aprint_verbose("free KVA: kernel_map %luKB, kmem arena %luKB\n",
+	    (unsigned long)(vm_map_max(kernel_map) - vm_map_min(kernel_map) -
+	    kernel_map->size) / 1024,
+	    (unsigned long)vmem_size(kmem_arena, VMEM_FREE) / 1024);
 }
 
 /*

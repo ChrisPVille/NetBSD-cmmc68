@@ -31,6 +31,7 @@
 
 #include <m68k/m68k.h>
 #include <m68k/frame.h>
+#include <machine/autoconf.h>
 #include <machine/param.h>
 #include <machine/vectors.h>
 #include <machine/duartreg.h>
@@ -64,7 +65,7 @@ cpu_initclocks(void)
 	if (!pit_present)
 		panic("cpu_initclocks: PIT timer not found");
 	pit_timer_start();
-	printf("Clock initialized: %d Hz (PIT)\n", hz);
+	aprint_verbose("Clock initialized: %d Hz (PIT)\n", hz);
 
 	/*
 	 * Seed the entropy pool.
@@ -182,7 +183,8 @@ static void
 clock_attach(device_t parent, device_t self, void *aux)
 {
 	clock_attached = 1;
-	aprint_normal(": system clock\n");
+	aprint_normal(": system clock, %d Hz\n", hz);
+	mainbus_note(" %s (%d Hz)", device_xname(self), hz);
 }
 
 CFATTACH_DECL_NEW(clock, 0,

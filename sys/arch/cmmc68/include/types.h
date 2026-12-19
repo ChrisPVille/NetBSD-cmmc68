@@ -7,6 +7,8 @@
 
 #define __HAVE_DEVICE_REGISTER
 #define __HAVE_MM_MD_KERNACC
+/* The port prints its own, compact, start-up banner (cmmc68/machdep.c) */
+#define __HAVE_CPU_STARTUP_PRINT_BANNER
 /*
  * The MC68882 is a peripheral here (cmmc68/fpu_periph.c), and the port
  * provides the fpu_save()/fpu_restore() that the m68k signal code calls.

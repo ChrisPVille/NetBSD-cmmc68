@@ -20,6 +20,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/reboot.h>
 #include <sys/device.h>
 #include <sys/conf.h>
 
@@ -32,15 +33,23 @@
 void
 cpu_configure(void)
 {
-	/* Run device autoconfiguration */
-	printf("Device autoconfiguration...\n");
+	const int howto = boothowto;
 
+	/*
+	 * The console gets one line for all devices, which mainbus and
+	 * its children build with mainbus_note().  AB_SILENT keeps the
+	 * usual line per device off the console but not out of the
+	 * message buffer; boot -v shows those and not the packed line.
+	 */
+	if ((boothowto & AB_VERBOSE) == 0)
+		boothowto |= AB_SILENT;
 	if (config_rootfound("mainbus", NULL) == NULL)
 		panic("autoconfig failed, no root");
+	boothowto = howto;
 
 	/* Enable interrupts */
 	spl0();
-	printf("Interrupts enabled.\n");
+	aprint_verbose("Interrupts enabled.\n");
 }
 
 /*
@@ -49,7 +58,6 @@ cpu_configure(void)
 void
 cpu_rootconf(void)
 {
-	printf("Mounting root filesystem...\n");
 	rootconf();
 }
 
