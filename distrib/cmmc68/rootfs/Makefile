@@ -49,6 +49,14 @@ CRUNCHGEN_FLAGS+=	-V USE_PAM=no -V USE_KERBEROS=no -V USE_SKEY=no \
 	-V USE_YP=no -V MKIPSEC=no
 .include "${DISTRIBDIR}/common/Makefile.crunch"
 .include "${DISTRIBDIR}/common/Makefile.makedev"
+
+# A second set of the device nodes in /etc/dev: /etc/rc copies it into
+# the tmpfs that it mounts on /dev.
+MTREECONF+=	etcdev.spec
+CLEANFILES+=	etcdev.spec
+etcdev.spec: ${MAKEDEVSPEC}
+	${TOOL_SED} -e 's,^\./dev/,./etc/dev/,' ${MAKEDEVSPEC} > ${.TARGET}
+
 .include "${DISTRIBDIR}/common/Makefile.image"
 
 release::

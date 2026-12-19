@@ -21,16 +21,20 @@ echo -n "Starting NetBSD/cmmc68: /tmp /var"
 mount_tmpfs -s 1m -m 1777 tmpfs /tmp
 mount_tmpfs -s 512k -m 0755 tmpfs /var
 
+# /dev on a tmpfs, so that device nodes can change owner and mode:
+# login(1) gives the terminal to the user, and anything that takes a
+# pty has to re-own it.  The nodes take about 12 KB.  They are copied
+# from /etc/dev, a second set the image build makes from the same list,
+# because the image's own /dev cannot be reached once it is covered.
+# This shell and init keep the console they already have open.
+echo -n ", /dev"
+mount_tmpfs -s 64k -m 0755 tmpfs /dev
+cp -Rp /etc/dev/. /dev
+
 # /var skeleton (the image's /var is hidden by the tmpfs)
 echo -n ", directories"
 mkdir /var/run /var/log /var/tmp
 chmod 1777 /var/tmp
-
-# Device name database.  Without it every ttyname(3) and devname(3)
-# call (login, getty, ps, who) falls back to an lstat of each node in
-# /dev, which costs about a second per login at 8 MHz.
-echo -n ", device database"
-dev_mkdb
 
 # Create login accounting files so login(1) doesn't complain
 : > /var/run/utmpx
@@ -38,5 +42,13 @@ dev_mkdb
 : > /var/log/lastlogx
 
 echo ", logins"
+
+# No dev_mkdb(8) here.  The device name database is only a cache for
+# devname(3) and ttyname(3): without it they lstat every node in /dev,
+# which costs ps(1) 0.4 s a process and login(1) 0.3 s at 8 MHz.
+# Building it takes 2.5 to 6.6 s, different every time, because
+# cdbw_output(3) tries random hash seeds until one fits and for a table
+# this small about one in 45 does.  Run dev_mkdb by hand to get it; it
+# lasts until reboot.
 
 exit 0

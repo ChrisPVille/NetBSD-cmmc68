@@ -32,7 +32,7 @@ Everything below has been checked in the emulator.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
 - Static crunched roots: the initrd (22 programs) and the rootfs (~70).
-  Both are read-only, with tmpfs on `/tmp` and `/var`.
+  Both are read-only, with tmpfs on `/tmp`, `/var` and `/dev`.
 
 **Not yet**
 - No storage or network hardware: the only disk is the read-only md
@@ -334,7 +334,10 @@ ld.elf_so spends ~3.4 s of CPU time relocating libc on every exec. A
 single crunchbin still shares its text between all processes through
 the page cache.
 
-Anything that needs to write goes to tmpfs (`/tmp`, `/var`). A
+Anything that needs to write goes to tmpfs (`/tmp`, `/var`). `/dev` is
+a tmpfs too (about 12 KB), so that login and pty users can change a
+node's owner and mode. `/etc/rc` fills it from `/etc/dev`, a second set of
+nodes that the image build makes from the same device list. A
 read-write mount of md0 fails with EROFS.
 
 ## Console

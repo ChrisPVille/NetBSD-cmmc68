@@ -6,6 +6,7 @@
 ./bin
 ./dev
 ./etc
+./etc/dev
 ./lib
 ./libexec
 ./mnt

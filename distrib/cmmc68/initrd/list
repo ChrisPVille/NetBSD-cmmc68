@@ -7,6 +7,7 @@ SRCDIRS bin sbin libexec usr.bin usr.sbin
 # Shell and basic utilities for /etc/rc
 PROG	bin/cat
 PROG	bin/chmod
+PROG	bin/cp
 PROG	bin/echo
 PROG	bin/ls
 PROG	bin/mkdir
