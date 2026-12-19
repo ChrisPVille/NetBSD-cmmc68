@@ -38,19 +38,29 @@
 #define PIT_CNTL	0x33	/* Counter Low (read-only) */
 #define PIT_TSR		0x35	/* Timer Status */
 
-/* TCR bits */
+/* TCR bits (MC68230 data sheet, 4.9) */
 #define TCR_ENABLE	0x01	/* Timer enable */
-#define TCR_CLK_32	0x00	/* CLK/32 prescaler (bits 2:1 = 00) */
-#define TCR_CLK_1	0x02	/* CLK/1 direct (bits 2:1 = 01) */
-#define TCR_ZD_INT	0x20	/* Zero detect interrupt enable (bit 5) */
+#define TCR_CLK_32	0x00	/* bits 2-1 = 00: CLK pin / 32, PC2 is a port pin */
+/*
+ * Bits 7-5, TOUT/TIACK control.  Only 1x1 makes TOUT an enabled
+ * interrupt request; 00x leaves PC3/TOUT and PC7/TIACK as port C pins,
+ * so the timer runs and never interrupts.  101 also makes PC7 the
+ * acknowledge input, for the vectored interrupt the card decodes.
+ * Bit 4 = 0: the counter reloads from the preload at zero detect.
+ */
+#define TCR_TOUT_VECTORED 0xA0
 
 /* TSR bits */
 #define TSR_ZDS		0x01	/* Zero Detect Status */
 
-/* Timer vector and clock; the preload is PIT_PRELOAD(hz) */
+/*
+ * Timer vector and clock.  The counter takes one count to reload after
+ * it reaches zero, so the period is preload + 1 counts: 4999 for 50 Hz,
+ * 2499 for 100 Hz.
+ */
 #define PIT_TIMER_VEC	0x50
 #define PIT_CLK_HZ	8000000
 #define PIT_PRESCALER	32
-#define PIT_PRELOAD(hz)	(PIT_CLK_HZ / PIT_PRESCALER / (hz))  /* 100 Hz: 2500 */
+#define PIT_PRELOAD(hz)	(PIT_CLK_HZ / PIT_PRESCALER / (hz) - 1)
 
 #endif /* _CMMC68_PITREG_H_ */

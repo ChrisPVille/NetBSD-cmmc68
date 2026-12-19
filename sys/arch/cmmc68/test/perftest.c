@@ -10,11 +10,12 @@
  * change the fork and exec numbers.
  *
  * Every result is in CPU cycles.  Time comes from clock_gettime(), whose
- * only timecounter is the clock interrupt: the PI/T runs from the CPU
- * clock, so one tick is PIT_CLK_HZ/hz cycles whatever the real crystal
- * is, and elapsed ms * (PIT_CLK_HZ / 1000) is a cycle count.  Each test
- * starts on a tick edge and its iteration count is scaled until it runs
- * at least MIN_MS, so the one-tick quantisation stays below 1%.  An
+ * timecounter is the PI/T: it runs from the CPU clock, so one tick is
+ * PIT_CLK_HZ/hz cycles whatever the real crystal is, and elapsed
+ * ms * (PIT_CLK_HZ / 1000) is a cycle count.  Each test
+ * starts as the millisecond changes and its iteration count is scaled
+ * until it runs at least MIN_MS, so the rounding and the one clock
+ * interrupt more or less in the window stay below 1%.  An
  * untimed warm-up run first takes one-time costs (pool and context
  * allocation, page cache fills) out of the numbers.  Results include the
  * clock interrupt's share, as a program sees it; clock_tick reports
@@ -112,7 +113,7 @@ now_ms(void)
 	return (unsigned long)t.sec_lo * 1000 + (unsigned long)t.nsec / 1000000;
 }
 
-/* Wait for the next clock tick so a run starts on a tick edge. */
+/* Wait for the millisecond to change so a run starts on its edge. */
 static unsigned long
 tick_edge(void)
 {

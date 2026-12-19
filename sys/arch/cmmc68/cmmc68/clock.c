@@ -54,9 +54,8 @@ cpu_initclocks(void)
 	 * Seed the entropy pool.
 	 *
 	 * CMMC68 has no hardware RNG, no persistent storage for saved
-	 * entropy, and the clockinterrupt timecounter produces perfectly
-	 * predictable deltas (constant ticks), so rnd_delta_estimate()
-	 * never credits any entropy samples.  Without seeding, the first
+	 * entropy, and nothing has happened yet whose timing the PI/T
+	 * timecounter could sample.  Without seeding, the first
 	 * getrandom() call blocks indefinitely waiting for entropy.
 	 *
 	 * Provide a boot-time seed from available system state.  This is

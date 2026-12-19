@@ -4,7 +4,9 @@
  * MC68230 PI/T (Parallel Interface / Timer) driver for CMMC68.
  *
  * Timer: 24-bit countdown at 8 MHz / 32 = 250 kHz, generates
- * hz interrupts (vector 0x50) for the system clock.
+ * hz interrupts (vector 0x50) for the system clock.  The same counter
+ * is the timecounter, so the time of day has 4 us resolution; sleeps
+ * and timeouts are still counted in ticks.
  *
  * Parallel port: Port A output, Port B input (printer stub).
  */
@@ -13,6 +15,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/device.h>
+#include <sys/timetc.h>
 
 #include <m68k/m68k.h>
 #include <m68k/frame.h>
@@ -31,6 +34,19 @@ CFATTACH_DECL_NEW(pit, 0,
     pit_match, pit_attach, NULL, NULL);
 
 int pit_present;		/* set by pit_attach, checked by cpu_initclocks */
+
+static u_int pit_get_timecount(struct timecounter *);
+
+static uint32_t pit_period;	/* counts per tick, preload + 1 */
+static uint32_t pit_base;	/* counts in the ticks taken so far */
+
+static struct timecounter pit_timecounter = {
+	.tc_get_timecount = pit_get_timecount,
+	.tc_counter_mask = ~0u,
+	.tc_frequency = PIT_CLK_HZ / PIT_PRESCALER,
+	.tc_name = "pit",
+	.tc_quality = 100,
+};
 
 static int
 pit_match(device_t parent, cfdata_t cf, void *aux)
@@ -72,15 +88,74 @@ pit_timer_start(void)
 	volatile uint8_t *pit = PIT_REGS;
 	const uint32_t preload = PIT_PRELOAD(hz);
 
-	KASSERT(preload > 0 && preload <= 0xFFFFFF);
+	/* pit_get_timecount() reads the low two counter bytes only */
+	KASSERT(preload > 0 && preload <= 0xFFFF);
+	pit_period = preload + 1;
+
+	/*
+	 * Halt the timer first: the counter is loaded from the preload
+	 * when it goes from halted to running, and a timer that something
+	 * else left running would otherwise finish its old period.  Then
+	 * drop a zero detect left over from before.
+	 */
+	pit[PIT_TCR] = 0;
+	pit[PIT_TSR] = TSR_ZDS;
 
 	/* Load the 24-bit preload value */
 	pit[PIT_CPRH] = (preload >> 16) & 0xFF;
 	pit[PIT_CPRM] = (preload >> 8) & 0xFF;
 	pit[PIT_CPRL] = preload & 0xFF;
 
-	/* Enable timer: CLK/32, zero detect interrupt, timer enable */
-	pit[PIT_TCR] = TCR_ENABLE | TCR_CLK_32 | TCR_ZD_INT;
+	/* Run: CLK/32, reload at zero, vectored interrupt on TOUT */
+	pit[PIT_TCR] = TCR_TOUT_VECTORED | TCR_CLK_32 | TCR_ENABLE;
+
+	tc_init(&pit_timecounter);
+}
+
+/*
+ * The timecounter: counts since the timer was started, from the ticks
+ * taken so far and how far the counter is into the current one.
+ */
+static u_int
+pit_get_timecount(struct timecounter *tc)
+{
+	volatile uint8_t *pit = PIT_REGS;
+	uint32_t count, left;
+	uint8_t mid, low;
+	int s;
+
+	s = splhigh();
+
+	/*
+	 * The counter is not latched for reading and one count is only
+	 * 32 CPU clocks, so the low byte can borrow from the middle one
+	 * between the two reads.  Take the pair again when it did.
+	 */
+	do {
+		mid = pit[PIT_CNTM];
+		low = pit[PIT_CNTL];
+	} while (mid != pit[PIT_CNTM]);
+	left = (mid << 8) | low;
+	count = pit_base + pit_period - 1 - left;
+
+	/*
+	 * Zero detect is set when the counter reaches zero, one count
+	 * before it reloads, and stays set until the tick interrupt has
+	 * run and added the tick to pit_base.  So while it is set, a
+	 * counter in the first half of its run has reloaded and pit_base
+	 * is one tick behind; one near the end has not.  A counter still
+	 * at zero with zero detect clear is the other way round: the
+	 * interrupt was faster than the reload and pit_base is a tick
+	 * ahead.
+	 */
+	if ((pit[PIT_TSR] & TSR_ZDS) != 0) {
+		if (left > pit_period / 2)
+			count += pit_period;
+	} else if (left == 0)
+		count -= pit_period;
+
+	splx(s);
+	return count;
 }
 
 /*
@@ -94,6 +169,7 @@ pit_timer_intr(struct clockframe *cf)
 
 	/* Clear zero detect status (write 1 to clear) */
 	pit[PIT_TSR] = TSR_ZDS;
+	pit_base += pit_period;
 
 	/* hardclock handles timekeeping, softints, callouts */
 	hardclock(cf);

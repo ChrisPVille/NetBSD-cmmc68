@@ -363,9 +363,20 @@ tty/interrupt setup in the autoconf softc.
 ## Clock and Performance
 
 The PI/T interrupts at `hz`, 50 by default (`options HZ` in the
-config; `PIT_PRELOAD(hz)` in `pitreg.h`). There is no hardware
-timecounter: NetBSD's clockinterrupt timecounter counts ticks, so time
-resolution is one tick (20 ms).
+config; `PIT_PRELOAD(hz)` in `pitreg.h`, one less than the count per
+tick because the counter takes a count to reload). The timer control
+register is 0xA1: bits 7-5 = 101 make TOUT the interrupt request and
+PC7 the acknowledge input for a vectored interrupt. Without them the
+timer runs but never interrupts.
+
+The same counter is the timecounter (`pit`, 250 kHz), so the time of
+day, `clock_gettime()` and process run times have 4 us resolution:
+`pit_get_timecount()` adds the counter's position in the current tick
+to the ticks counted so far, and uses the zero detect bit to tell
+whether a tick is still waiting to be counted. Sleeps and timeouts
+(`nanosleep`, `select`, `poll`, callouts) are still counted in ticks,
+20 ms. Reading the counter adds about 500 cycles to each time read and
+1,600 to each tick (1% of the CPU).
 
 At 8 MHz the clock tick is the main fixed cost. The MI timecounter,
 callout and scheduler code takes ~16K cycles (2 ms) per tick. The
