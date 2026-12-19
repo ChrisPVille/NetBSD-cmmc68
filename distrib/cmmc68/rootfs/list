@@ -85,6 +85,7 @@ PROG	usr/bin/xargs
 
 # /usr/sbin
 PROG	usr/sbin/dev_mkdb
+PROG	usr/bin/nice
 PROG	usr/sbin/traceroute
 
 # /libexec

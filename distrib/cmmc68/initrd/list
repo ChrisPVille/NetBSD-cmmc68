@@ -18,7 +18,6 @@ PROG	bin/kill
 PROG	bin/stty
 
 # System management
-PROG	sbin/dev_mkdb
 PROG	sbin/dmesg
 PROG	sbin/init
 PROG	sbin/mknod

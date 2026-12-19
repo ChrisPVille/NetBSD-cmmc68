@@ -305,9 +305,13 @@ process limit.
       badaddr and attaches them through `config_search`.
    3. Mounts md0 from the root image's physical address.
    4. Starts `/sbin/init`.
-5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB) and `/var`
-   (512 KB) because the root is read-only, then init starts getty on the
-   console.
+5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB), `/var`
+   (512 KB) and `/dev` (64 KB, filled from `/etc/dev`) because the root
+   is read-only, then init starts getty on both serial ports. On the
+   default root `/etc/rc` also leaves `dev_mkdb` running at the lowest
+   priority: the device name database is only a cache (it makes `ps`
+   about twice as fast), and building it takes 2.5 to 6.6 s of CPU, so
+   nothing waits for it.
 
 The default root and single-user mode come from header flags written by
 `mkmram.py`. A key pressed at the prompt overrides them.
@@ -317,7 +321,7 @@ The default root and single-user mode come from header flags written by
 Both images are big-endian FFS with 4 KB blocks, mounted **read-only**
 from MRAM:
 
-- `distrib/cmmc68/initrd/`: a static crunchbin of 22 boot essentials
+- `distrib/cmmc68/initrd/`: a static crunchbin of 21 boot essentials
   (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
   rescue root.
 - `distrib/cmmc68/rootfs/`: a static crunchbin of ~70 programs (the

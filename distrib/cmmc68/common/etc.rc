@@ -43,12 +43,14 @@ chmod 1777 /var/tmp
 
 echo ", logins"
 
-# No dev_mkdb(8) here.  The device name database is only a cache for
+# Device name database, built in the background at the lowest priority
+# so that it only uses time nothing else wants.  It is only a cache for
 # devname(3) and ttyname(3): without it they lstat every node in /dev,
 # which costs ps(1) 0.4 s a process and login(1) 0.3 s at 8 MHz.
-# Building it takes 2.5 to 6.6 s, different every time, because
+# Building it takes 2.5 to 6.6 s of CPU, different every time, because
 # cdbw_output(3) tries random hash seeds until one fits and for a table
-# this small about one in 45 does.  Run dev_mkdb by hand to get it; it
-# lasts until reboot.
+# this small about one in 45 does.  So nothing waits for it.
+# The rescue image has no nice(1) and goes without the database.
+[ -x /usr/bin/nice ] && nice -n 20 dev_mkdb &
 
 exit 0
