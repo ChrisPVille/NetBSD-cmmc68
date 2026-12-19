@@ -59,16 +59,7 @@
 
 struct clockframe;
 
-void	intr_init(void);
 void	intr_dispatch(struct clockframe *);
-void	intr_enable_level(int);
-void	intr_disable_level(int);
-int	intr_save(void);
-void	intr_restore(int);
-void	intr_block_all(void);
-void	intr_unblock(void);
-void	intr_count(int);
-void	intr_print_stats(void);
 
 #endif /* _KERNEL */
 

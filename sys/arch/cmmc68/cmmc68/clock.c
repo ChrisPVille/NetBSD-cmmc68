@@ -18,7 +18,7 @@
  * Clock/timer driver for CMMC68.
  *
  * The system clock is driven by the MC68230 PIT timer at hz (options HZ).
- * cpu_initclocks() installs the DUART interrupt vector and starts the PIT.
+ * cpu_initclocks() starts it and seeds the entropy pool; delay() is here too.
  */
 
 #include <sys/param.h>
@@ -31,22 +31,12 @@
 
 #include <m68k/m68k.h>
 #include <m68k/frame.h>
-#include <machine/autoconf.h>
 #include <machine/param.h>
-#include <machine/vectors.h>
 #include <machine/duartreg.h>
 
 /* Forward declarations */
-int clock_intr(void *);
-uint32_t getclocktick(void);
-void clock_handler(struct clockframe *frame);
 extern void pit_timer_start(void);
 extern int pit_present;
-
-/*
- * Clock state
- */
-static volatile uint32_t clock_count;
 
 /*
  * Initialize clock
@@ -54,13 +44,6 @@ static volatile uint32_t clock_count;
 void
 cpu_initclocks(void)
 {
-	extern char intrhand_autovec[];
-
-	clock_count = 0;
-
-	/* Install DUART interrupt vector */
-	vec_set_entry(DUART_VEC, intrhand_autovec);
-
 	/* Start the PIT system clock timer */
 	if (!pit_present)
 		panic("cpu_initclocks: PIT timer not found");
@@ -90,7 +73,7 @@ cpu_initclocks(void)
 		seed[0] = (uint32_t)&seed;		/* stack address */
 		seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;
 		seed[2] = physmem;
-		seed[3] = clock_count;
+		seed[3] = hz;
 		seed[4] = (uint32_t)DUART_REGS[DU_SRA];  /* DUART state */
 		seed[5] = (uint32_t)curcpu();
 		seed[6] = (uint32_t)&boot_rndsource;	/* BSS address */
@@ -101,31 +84,6 @@ cpu_initclocks(void)
 		rnd_add_data(&boot_rndsource, seed, sizeof(seed), 256);
 	}
 
-}
-
-/*
- * Clock interrupt handler
- */
-int
-clock_intr(void *arg)
-{
-	struct clockframe *cf = (struct clockframe *)arg;
-
-	clock_count++;
-
-	/* Call hardclock */
-	hardclock(cf);
-
-	return 1;
-}
-
-/*
- * Clock handler (called from assembly)
- */
-void
-clock_handler(struct clockframe *frame)
-{
-	clock_intr(frame);
 }
 
 /*
@@ -158,34 +116,3 @@ _delay(u_int n)
 		return;
 	__asm volatile("1: subql #1,%0; jne 1b" : "+d" (passes));
 }
-
-/*
- * Get current time tick
- */
-uint32_t
-getclocktick(void)
-{
-	return clock_count;
-}
-
-/*
- * Clock autoconfig
- */
-static int clock_attached;
-
-static int
-clock_match(device_t parent, cfdata_t cf, void *aux)
-{
-	return !clock_attached;
-}
-
-static void
-clock_attach(device_t parent, device_t self, void *aux)
-{
-	clock_attached = 1;
-	aprint_normal(": system clock, %d Hz\n", hz);
-	mainbus_note(" %s (%d Hz)", device_xname(self), hz);
-}
-
-CFATTACH_DECL_NEW(clock, 0,
-    clock_match, clock_attach, NULL, NULL);

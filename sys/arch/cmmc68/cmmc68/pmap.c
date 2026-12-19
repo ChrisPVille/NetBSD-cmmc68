@@ -95,8 +95,6 @@ void		mmu_bcast_pte(const uint8_t *, u_int, u_int, u_int);
 /* Forward declarations of non-MI entry points */
 void	pmap_bootstrap1(vaddr_t);
 void	pmap_unwire(pmap_t, vaddr_t);
-void	pmap_zero_page_area(paddr_t, off_t, size_t);
-bool	pmap_pageidlezero(paddr_t);
 void	pmap_copy_from_phys(void *, paddr_t, size_t);
 void	md_phys_read(void *, paddr_t, size_t);
 
@@ -1258,22 +1256,6 @@ pmap_zero_page(paddr_t pa)
 
 	memset((void *)va, 0, PAGE_SIZE);
 	pmap_scratch_put(va);
-}
-
-void
-pmap_zero_page_area(paddr_t pa, off_t off, size_t size)
-{
-	vaddr_t va = pmap_scratch_get(pa, (paddr_t)-1);
-
-	memset((char *)va + off, 0, size);
-	pmap_scratch_put(va);
-}
-
-bool
-pmap_pageidlezero(paddr_t pa)
-{
-	pmap_zero_page(pa);
-	return true;
 }
 
 void

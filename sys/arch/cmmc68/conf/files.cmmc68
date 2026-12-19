@@ -36,12 +36,10 @@ device	mainbus { }
 attach	mainbus at root
 file	arch/cmmc68/cmmc68/mainbus.c		mainbus needs-flag
 
-# Clock
-device	clock
-attach	clock at mainbus
-file	arch/cmmc68/cmmc68/clock.c		clock needs-flag
+# cpu_initclocks(), delay()
+file	arch/cmmc68/cmmc68/clock.c
 
-# MC68230 PI/T (timer + parallel port)
+# MC68230 PI/T (parallel port and the system clock's timer)
 device	pit
 attach	pit at mainbus
 file	arch/cmmc68/cmmc68/pit.c		pit needs-flag
@@ -58,9 +56,6 @@ file	arch/cmmc68/cmmc68/fpu_periph.c		fpu needs-flag
 
 # Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
 # which is already included above
-
-# Consolidated kernel stubs (includes all stub implementations)
-file	arch/cmmc68/cmmc68/stubs.c
 
 # Memory disk root
 file	dev/md_root.c				memory_disk_hooks

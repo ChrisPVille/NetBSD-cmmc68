@@ -1,9 +1,0 @@
-#
-# Minimal gettytab for CMMC68
-#
-default:\
-	:np:sp#38400:
-Pc:\
-	:sp#38400:
-std.38400:\
-	:sp#38400:

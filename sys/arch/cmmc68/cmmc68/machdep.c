@@ -44,38 +44,10 @@
  */
 
 /*
- * DUART polled console functions.
- * Minimal channel A setup — runs before duart_attach().
- * Later reinit by the attach routine is safe (full reset sequence).
+ * DUART polled console.  The bootloader has set channel A to
+ * CMMC68_CONS_BAUD 8N1 with the transmitter and the receiver on, and
+ * printed on it; duart_attach() sets both channels up again later.
  */
-static void
-duart_cons_init(void)
-{
-	volatile uint8_t *du = DUART_REGS;
-	volatile uint8_t *ch = du;	/* Channel A at offset 0 */
-
-	/* Reset channel A */
-	ch[DU_CRA] = CR_RST_MR;
-	ch[DU_CRA] = CR_RST_RX;
-	ch[DU_CRA] = CR_RST_TX;
-	ch[DU_CRA] = CR_RST_ERR;
-
-	/* Configure CMMC68_CONS_BAUD 8N1 */
-	ch[DU_CRA] = CR_RST_MR;		/* Point to MR1 */
-	ch[DU_MRA] = MR1_CS8 | MR1_PNONE;	/* 8-bit, no parity */
-	ch[DU_MRA] = MR2_STOP1;		/* 1 stop bit */
-
-	/* Baud rate (ACR set / CSR code from cmmc68_mem.h) */
-	du[DU_ACR] = DUART_BAUD_ACR;
-	du[DU_CSRA] = DUART_BAUD_CSR;
-
-	/* Disable all interrupts (polled mode) */
-	du[DU_IMR] = 0;
-
-	/* Enable TX and RX */
-	ch[DU_CRA] = CR_ENA_TX | CR_ENA_RX;
-}
-
 static void
 duart_cnputc(dev_t dev, int c)
 {
@@ -337,23 +309,19 @@ machine_set_model(void)
 void
 consinit(void)
 {
-	duart_cons_init();
 	duart_consdev.cn_dev = makedev(14, 0);	/* duart cdevsw, channel A */
 	cn_set_tab(&duart_consdev);
 }
 
 /*
- * Configure dump device
+ * There is no dump device: nothing to configure, and a crash dump
+ * (RB_DUMP from cpu_reboot_common()) is refused.
  */
 void
 cpu_dumpconf(void)
 {
-        /* TODO: Configure dump device */
 }
 
-/*
- * Crash dumps (RB_DUMP from cpu_reboot_common()): no dump device.
- */
 void
 dumpsys(void)
 {

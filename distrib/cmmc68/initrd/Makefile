@@ -30,13 +30,13 @@ IMAGEENDIAN=	be
 MAKEDEVTARGETS=	ramdisk
 
 IMAGEDEPENDS+=	${CRUNCHBIN} \
-		dot.profile \
+		${.CURDIR}/../common/dot.profile \
 		${NETBSDSRCDIR}/etc/group \
-		${.CURDIR}/master.passwd \
-		${.CURDIR}/etc.rc \
-		${.CURDIR}/gettytab \
+		${.CURDIR}/../common/master.passwd \
+		${.CURDIR}/../common/etc.rc \
+		${.CURDIR}/../common/gettytab \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
-		${.CURDIR}/motd
+		${.CURDIR}/../common/motd
 
 # Use stubs to eliminate some large stuff from libc
 HACKSRC=	${DISTRIBDIR}/utils/libhack

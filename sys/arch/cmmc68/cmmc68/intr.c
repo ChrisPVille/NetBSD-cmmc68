@@ -35,18 +35,6 @@
 #include <machine/duartreg.h>
 
 /*
- * Initialize interrupt system
- * Called from machdep.c during boot
- */
-void
-intr_init(void)
-{
-	/* Enable interrupts in CPU */
-	/* Interrupts are enabled by clearing the interrupt mask in SR */
-	__asm__ volatile("andw #0xF8FF,%%sr" ::: "cc");  /* Clear IPL bits */
-}
-
-/*
  * Dispatch interrupt
  * Called from intrhand_autovec in locore.s with clockframe pointer.
  *
@@ -82,84 +70,4 @@ intr_dispatch(struct clockframe *cf)
 	     CLKF_PC(cf) > (u_long)&_atomic_cas_ras_start)) {
 		cf->cf_pc = (u_long)&_atomic_cas_ras_start;
 	}
-}
-
-/*
- * Enable interrupt at given level in interrupt controller
- */
-void
-intr_enable_level(int level)
-{
-	/* TODO: Write to interrupt controller enable register */
-}
-
-/*
- * Disable interrupt at given level in interrupt controller
- */
-void
-intr_disable_level(int level)
-{
-	/* TODO: Write to interrupt controller disable register */
-}
-
-/*
- * Save current interrupt state
- */
-int
-intr_save(void)
-{
-	int ipl;
-
-	/* Read current IPL from SR */
-	__asm__ volatile("movew %%sr,%0" : "=d"(ipl));
-	ipl = (ipl >> 8) & 7;
-
-	return ipl;
-}
-
-/*
- * Restore interrupt state
- */
-void
-intr_restore(int ipl)
-{
-	/* Set IPL in SR */
-	__asm__ volatile("movew %0,%%sr" :: "d"(ipl << 8));
-}
-
-/*
- * Block all interrupts
- */
-void
-intr_block_all(void)
-{
-	/* Set IPL to 7 (highest) */
-	__asm__ volatile("oriw #0x0700,%%sr" ::: "cc");
-}
-
-/*
- * Unblock all interrupts
- */
-void
-intr_unblock(void)
-{
-	/* Set IPL to 0 (lowest) */
-	__asm__ volatile("andw #0xF8FF,%%sr" ::: "cc");
-}
-
-/*
- * Count interrupt at given level (for statistics)
- */
-void
-intr_count(int level)
-{
-	/* TODO: Increment interrupt counter for this level */
-}
-
-/*
- * Print interrupt statistics
- */
-void
-intr_print_stats(void)
-{
 }

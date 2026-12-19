@@ -30,13 +30,13 @@ IMAGEENDIAN=	be
 MAKEDEVTARGETS=	ramdisk
 
 IMAGEDEPENDS+=	${CRUNCHBIN} \
-		dot.profile \
+		${.CURDIR}/../common/dot.profile \
 		${NETBSDSRCDIR}/etc/group \
-		${.CURDIR}/master.passwd \
-		${.CURDIR}/etc.rc \
-		${.CURDIR}/gettytab \
+		${.CURDIR}/../common/master.passwd \
+		${.CURDIR}/../common/etc.rc \
+		${.CURDIR}/../common/gettytab \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
-		${.CURDIR}/motd
+		${.CURDIR}/../common/motd
 
 # libhack: small replacements for large libc pieces (and for jemalloc,
 # which does not work on this machine).

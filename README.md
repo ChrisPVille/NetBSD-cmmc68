@@ -458,7 +458,7 @@ sys/arch/cmmc68/
     intr.c            Vectored interrupt dispatch
     duart.c           MC68681: console + tty driver
     pit.c             MC68230 PI/T: system clock at hz
-    clock.c           Clock glue
+    clock.c           cpu_initclocks(), delay(), boot-time entropy seed
     mainbus.c         Probes PI/T, DUART and FPU, attaches via config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
@@ -473,7 +473,9 @@ sys/arch/cmmc68/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
 distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
-    Makefile, list, etc.rc, gettytab, master.passwd, ...
+    Makefile, list, mtree.cmmc68
+distrib/cmmc68/common/
+    etc.rc, gettytab, master.passwd, ... (the same in both images)
 etc/etc.cmmc68/ttys   Console getty (std.38400)
 ```
 
@@ -564,7 +566,9 @@ small and unlikely to conflict.
 | `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
-| `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c`, `chacha/chacha_impl.c` | A `NO_CRYPTO_SELFTEST` guard skips the boot-time known-answer tests, which are slow on a 68010. The config sets it in `CPPFLAGS`. | Optional; it saves boot time. Off by default. |
+| `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
+| `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c` | Under `SELFTEST_PROGRESS` (set in the config's `CPPFLAGS`), three `printf`s name the two self-tests as they run. | Optional; they are silent for 9.5 s at 8 MHz otherwise. |
+| `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
 
 ### Reverted
 
@@ -580,8 +584,13 @@ upstream:
   `kern_timeout.c`, `subr_vmem.c`, `vfs_lookup.c`, `vfs_mount.c`,
   `vfs_syscalls.c`, `ufs_lookup.c`, `uvm_fault.c`, and the noise in
   `uvm_km.c`.
-- `kern_synch.c` (an m68k header included in MI code) and
-  `init_main.c` (changed init messages): debugging leftovers.
+- `kern_synch.c` (an m68k header included in MI code) and the old
+  `init_main.c` init messages: debugging leftovers.
+- `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c` and
+  `chacha/chacha_impl.c` had a `NO_CRYPTO_SELFTEST` guard around their
+  boot-time known-answer tests. AES is no longer in the kernel (only
+  swap encryption used it; `no options VMSWAP_ENCRYPTION`), and the
+  ChaCha and BLAKE2s tests cost about 1 s of boot at 8 MHz.
 - `uvm_physseg.c` added every loaded segment to `physmem`, which would
   double count on any port that sets it. `pmap_bootstrap2()` now sets
   `physmem` itself, to the same value.

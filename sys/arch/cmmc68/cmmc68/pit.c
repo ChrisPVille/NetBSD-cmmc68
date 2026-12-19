@@ -31,12 +31,11 @@ CFATTACH_DECL_NEW(pit, 0,
     pit_match, pit_attach, NULL, NULL);
 
 int pit_present;		/* set by pit_attach, checked by cpu_initclocks */
-static int pit_attached;
 
 static int
 pit_match(device_t parent, cfdata_t cf, void *aux)
 {
-	return !pit_attached;
+	return !pit_present;
 }
 
 static void
@@ -45,7 +44,6 @@ pit_attach(device_t parent, device_t self, void *aux)
 	volatile uint8_t *pit = PIT_REGS;
 	extern char intrhand_autovec[];
 
-	pit_attached = 1;
 	pit_present = 1;
 
 	/* Set Timer Interrupt Vector Register */
@@ -60,8 +58,8 @@ pit_attach(device_t parent, device_t self, void *aux)
 	pit[PIT_PBDDR] = 0x00;	/* Port B all inputs */
 	pit[PIT_PCDDR] = 0x00;	/* Port C all inputs */
 
-	aprint_normal(": MC68230 PI/T, timer + parallel\n");
-	mainbus_note(" %s (MC68230)", device_xname(self));
+	aprint_normal(": MC68230 PI/T, parallel port and %d Hz clock\n", hz);
+	mainbus_note(" %s (MC68230, %d Hz)", device_xname(self), hz);
 }
 
 /*
@@ -93,15 +91,10 @@ void
 pit_timer_intr(struct clockframe *cf)
 {
 	volatile uint8_t *pit = PIT_REGS;
-	static int pit_tick;
 
 	/* Clear zero detect status (write 1 to clear) */
 	pit[PIT_TSR] = TSR_ZDS;
 
-	pit_tick++;
-
 	/* hardclock handles timekeeping, softints, callouts */
-
-	/* Call hardclock */
 	hardclock(cf);
 }

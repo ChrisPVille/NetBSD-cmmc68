@@ -37,14 +37,14 @@ ARGVLN	sh -sh
 LIBS	libhack.o -ledit -lutil -lterminfo -lcrypt -lkvm -lm -lprop
 
 # various files that we need in /etc for the install
-COPY	${CURDIR}/master.passwd			etc/master.passwd
+COPY	${CURDIR}/../common/master.passwd			etc/master.passwd
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
-COPY	${CURDIR}/etc.rc			etc/rc		555
-COPY	${CURDIR}/gettytab			etc/gettytab
+COPY	${CURDIR}/../common/etc.rc			etc/rc		555
+COPY	${CURDIR}/../common/gettytab			etc/gettytab
 COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
-COPY	${CURDIR}/motd				etc/motd
+COPY	${CURDIR}/../common/motd				etc/motd
 
 # shell profile and hushlogin (suppress copyright from login)
-COPY	${CURDIR}/dot.profile			.profile
-COPY	${CURDIR}/dot.profile			root/.profile
-COPY	${CURDIR}/hushlogin			root/.hushlogin
+COPY	${CURDIR}/../common/dot.profile			.profile
+COPY	${CURDIR}/../common/dot.profile			root/.profile
+COPY	${CURDIR}/../common/hushlogin			root/.hushlogin

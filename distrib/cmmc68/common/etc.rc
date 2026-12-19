@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Minimal rc for CMMC68
+# Minimal rc for CMMC68, shared by the initrd and the rootfs image
 #
 # init(8) runs this as: sh /etc/rc autoboot
 # Exit 0 to transition to multi-user mode (init spawns gettys from /etc/ttys).
@@ -9,7 +9,7 @@
 # MEMORY_DISK_RDONLY), so it stays mounted read-only.  Everything that
 # must be writable lives on tmpfs (anonymous memory, lost at reboot).
 
-PATH=/bin:/sbin:/usr/bin
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
 # Each step below starts a program, about a second at 8 MHz, so say
