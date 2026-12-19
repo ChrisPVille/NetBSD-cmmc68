@@ -1531,6 +1531,10 @@ inittimecounter(void)
 		tc_tick = (hz + 500) / 1000;
 	else
 		tc_tick = 1;
+#ifdef TC_TICK
+	/* A slow machine with a cheap, fine timecounter: see CMMC68. */
+	tc_tick = TC_TICK;
+#endif
 	p = (tc_tick * 1000000) / hz;
 	aprint_verbose("timecounter: Timecounters tick every %d.%03u msec\n",
 	    p / 1000, p % 1000);

@@ -54,10 +54,17 @@ options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
 options 	BUFPAGES=32			# 128 KB
 
 # Console options
-# Clock tick rate.  Each tick costs ~16K cycles (2 ms at 8 MHz) in the
-# MI timecounter, callout and scheduler code; at 100 Hz that was ~20% of
-# an idle CPU, at 50 Hz it is ~13%.  Timers and sleeps round to 20 ms.
+# Clock tick rate.  Each tick costs ~12K cycles (1.5 ms at 8 MHz) in the
+# MI timecounter, callout and scheduler code, 7.5% of the CPU at 50 Hz.
+# Timers and sleeps round to 20 ms.
 options 	HZ=50
+
+# Clock ticks between timecounter updates (tc_windup()), 100 ms.  The
+# update costs ~6K cycles and with the PI/T as the timecounter the
+# precise time does not depend on it: clock_gettime() and gettimeofday()
+# read the counter.  Only the cached time (file timestamps, time_second)
+# is up to 100 ms old instead of 20.
+options 	TC_TICK=5
 
 options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
 

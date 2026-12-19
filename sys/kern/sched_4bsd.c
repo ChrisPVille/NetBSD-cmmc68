@@ -142,10 +142,14 @@ sched_tick(struct cpu_info *ci)
 			/*
 			 * The process has already been through a roundrobin
 			 * without switching and may be hogging the CPU.
-			 * Indicate that the process should yield.
+			 * Indicate that the process should yield.  With one
+			 * CPU and nothing else to run, the yield would only
+			 * switch to the same process again.
 			 */
-			pri = MAXPRI_KTHREAD;
-			spc->spc_flags |= SPCF_SHOULDYIELD;
+			if (ncpu > 1 || sched_curcpu_runnable_p()) {
+				pri = MAXPRI_KTHREAD;
+				spc->spc_flags |= SPCF_SHOULDYIELD;
+			}
 		} else if (!cpu_is_1stclass(ci)) {
 			/*
 			 * For SMT or asymmetric systems push a little

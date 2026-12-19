@@ -156,10 +156,11 @@ stubs and `__muldi3`), cmmc-68 emulator.
 These follow from the baseline numbers. They show where improvements
 would pay off:
 
-- **The clock tick costs ~19K cycles,** 12% of the CPU at 50 Hz, and
-  inflates every other number by that share. That matches the idle
-  profile in the README ("Clock and Performance"), so a tick costs
-  about the same whether or not a process is running.
+- **The clock tick cost ~19K cycles,** 12% of the CPU at 50 Hz, and
+  inflated every other number by that share. It is ~12K since the
+  "Tick cost" row of the history: the timecounter update runs every
+  fifth tick, and the atomic operations and the 64-bit divide have
+  68010 versions. The protocol timers are the largest part left (~3K).
 - **Background work after boot.** For ~11 s after init starts, kernel
   background work takes ~10% of the CPU, 8.2M cycles in all. What it is
   has not been found yet. Separately, PC samples of early boot, before
@@ -385,8 +386,9 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-17 | `560400b96df6` | Suite only: measure after the boot background; soft-float and libm tests | 18,819 | 2,803 | 604,745 | 71,875 | 4,624,000 | 195,040,000 |
 | 2026-12-18 | uncommitted | MC68881/MC68882: libfp882 and lazy FPU ownership. Kernel numbers within the suite's resolution of the row above (same with and without the card); double add 1,482 → 457, `sin` 93,841 → 438 with libfp882 | 19,158 | 2,816 | 620,350 | 71,428 | 4,672,000 | 195,520,000 |
 | 2026-12-19 | `cc0d3032a547` | Rev 2 MMU (no-execute), RAM probe, calibrated `delay()`, one-screen boot, maintenance pass. Kernel paths unchanged. Boot does more: a second getty (ttyd1), `/dev` copied into a tmpfs (20 nodes, about 4.5 s), the ChaCha and BLAKE2s self-tests again (about 1 s), and `dev_mkdb` left running at the lowest priority (2.5 to 6.6 s of CPU, different every boot; it is counted in the boot figure here because the harness logs in at once). Power-on to login prompt 41.6 s. `ps ax` is 35,712,000 until the device database exists. `cat` to `/dev/null` 36,184 → 46,231 per KB since `/dev` became a tmpfs | 18,371 | 2,804 | 625,964 | 72,500 | 4,720,000 | 268,320,000 |
-| 2026-12-19 | PI/T fix | Timer control 0x21 → 0xA1 (the old value never interrupts on a real MC68230) and preload one lower, so a tick is exactly 160,000 cycles instead of 160,032. Measured on the emulator with the corrected PI/T and MFP models, so not strictly comparable with the rows above | 17,732 | 2,792 | 621,333 | 71,875 | 4,696,000 | 267,520,000 |
-| 2026-12-19 | PI/T timecounter | The PI/T counter is the timecounter (250 kHz) instead of the tick count, so time has 4 us resolution. Each tick and each context switch now reads the counter. Same emulator as the row above | 19,323 | 2,830 | 629,614 | 72,767 | 4,704,000 | 269,920,000 |
+| 2026-12-19 | `53b54ac57b0f` | Timer control 0x21 → 0xA1 (the old value never interrupts on a real MC68230) and preload one lower, so a tick is exactly 160,000 cycles instead of 160,032. Measured on the emulator with the corrected PI/T and MFP models, so not strictly comparable with the rows above | 17,732 | 2,792 | 621,333 | 71,875 | 4,696,000 | 267,520,000 |
+| 2026-12-19 | `53b54ac57b0f` | The PI/T counter is the timecounter (250 kHz) instead of the tick count, so time has 4 us resolution. Each tick and each context switch now reads the counter. Same emulator as the row above | 19,323 | 2,830 | 629,614 | 72,767 | 4,704,000 | 269,920,000 |
+| 2026-12-19 | Tick cost | `tc_windup()` every fifth tick (`TC_TICK=5`), 68010 `atomic_*` operations and `__udivdi3`, no yield when nothing else is runnable. `user_cpu_avail` 87.93% → 92.50% | 12,009 | 2,678 | 598,819 | 69,031 | 4,480,000 | 256,640,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

@@ -22,6 +22,8 @@ file	arch/cmmc68/cmmc68/pmap.c
 file	arch/cmmc68/cmmc68/ctx_subr.s
 file	arch/cmmc68/cmmc68/mutex_stubs.s
 file	arch/cmmc68/cmmc68/muldi3_68010.s
+file	arch/cmmc68/cmmc68/udivdi3_68010.s
+file	arch/cmmc68/cmmc68/atomic_68010.s
 # Common m68k files not in files.m68k (ipl2psl_table)
 file	arch/m68k/m68k/m68k_intr.c
 

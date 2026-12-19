@@ -375,14 +375,22 @@ day, `clock_gettime()` and process run times have 4 us resolution:
 to the ticks counted so far, and uses the zero detect bit to tell
 whether a tick is still waiting to be counted. Sleeps and timeouts
 (`nanosleep`, `select`, `poll`, callouts) are still counted in ticks,
-20 ms. Reading the counter adds about 500 cycles to each time read and
-1,600 to each tick (1% of the CPU).
+20 ms. Reading the counter adds about 500 cycles to each time read.
 
-At 8 MHz the clock tick is the main fixed cost. The MI timecounter,
-callout and scheduler code takes ~16K cycles (2 ms) per tick. The
-measurements below come from the emulator's cycle profiler: idle is
-`sleep 10` at the shell, and "work" is the CPU time of a fixed command
-mix with the idle overhead subtracted.
+The timecounter update (`tc_windup()`, ~6K cycles) runs every fifth
+tick (`options TC_TICK=5`). The precise time does not depend on it;
+only the cached time that file timestamps and `time_second` use is up
+to 100 ms old instead of 20.
+
+At 8 MHz the clock tick is the main fixed cost: ~12K cycles (1.5 ms)
+in the MI timecounter, callout and scheduler code, 7.5% of the CPU at
+50 Hz. About 3K of that are the protocol timers (`pffasttimo`,
+`pfslowtimo`: seven soft interrupts a second, each two context
+switches), which run even with no network protocol in the kernel.
+
+The table is the history up to 50 Hz, from the emulator's cycle
+profiler: idle is `sleep 10` at the shell, and "work" is the CPU time
+of a fixed command mix with the idle overhead subtracted.
 
 | Kernel | Idle CPU | Work |
 |--------|----------|------|
@@ -393,16 +401,22 @@ mix with the idle overhead subtracted.
 
 `sys/arch/cmmc68/test/PERFORMANCE.md` describes a cycle-based
 performance suite (`perftest.c`, `perf.py`) with a baseline and history
-table. Run it after any change that might affect speed. It measures the
-clock tick at ~19K cycles (12% of the CPU) while a process runs, in
-line with the idle figure above.
+table. Run it after any change that might affect speed. Its history
+table has the tick cost of every later kernel.
 
-Two port files provide the fast paths. Neither changes shared code:
+Four port files provide the fast paths. None changes shared code:
 - `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need
   `casl`, which the 68010 lacks, so the port masks interrupts instead
   (it is uniprocessor).
 - `cmmc68/muldi3_68010.s`: a 68010 `__muldi3`, linked ahead of libkern's
   generic C version.
+- `cmmc68/udivdi3_68010.s`: a 68010 `__udivdi3` for divisors that fit in
+  32 bits (3.4K cycles instead of 21K; `tc_windup()` divides once a
+  second). Anything else goes to libkern's C code.
+- `cmmc68/atomic_68010.s`: the `atomic_*` operations as one
+  read-modify-write instruction, or a few with interrupts masked, in
+  place of libkern's loop around `atomic_cas_32()` (about 50 cycles
+  for an increment instead of 200).
 
 ## Floating Point
 
@@ -481,6 +495,8 @@ sys/arch/cmmc68/
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
+    udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)
+    atomic_68010.s    68010 atomic_* operations (uniprocessor)
   conf/
     CMMC68            Kernel config
     kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
@@ -587,6 +603,8 @@ small and unlikely to conflict.
 | `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
 | `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c` | Under `SELFTEST_PROGRESS` (set in the config's `CPPFLAGS`), three `printf`s name the two self-tests as they run. | Optional; they are silent for 9.5 s at 8 MHz otherwise. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
+| `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
+| `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |
 
 ### Reverted
 
