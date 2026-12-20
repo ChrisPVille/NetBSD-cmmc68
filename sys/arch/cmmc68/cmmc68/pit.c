@@ -75,7 +75,7 @@ pit_attach(device_t parent, device_t self, void *aux)
 	pit[PIT_PCDDR] = 0x00;	/* Port C all inputs */
 
 	aprint_normal(": MC68230 PI/T, parallel port and %d Hz clock\n", hz);
-	mainbus_note(" %s (MC68230, %d Hz)", device_xname(self), hz);
+	mainbus_note(self);
 }
 
 /*

@@ -355,8 +355,11 @@ read-write mount of md0 fails with EROFS.
 DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
 The boot is kept to one 24-line screen. The kernel has no message
 timestamps (`KLOG_NOTIMESTAMP`), prints its banner as three packed lines (four with the MMU rev 1 `HACK:` line)
-(`cpu_startup_print_banner()`) and lists all devices on one line, which
-`mainbus` and its children build with `mainbus_note()`. `/etc/rc` reports
+(`cpu_startup_print_banner()`) and lists the devices that work as
+`name@address` in fixed columns, four to a line (`mainbus_note()`, which
+each driver calls at the end of a successful attach; the addresses are
+in the `mainbus_devs` table in `mainbus.c`). A device that is absent or
+failed is not listed. `/etc/rc` reports
 its steps on one line as well. The copyright, the kernel's layout and the
 usual line per device go to the message buffer only: see `dmesg`.
 The bootloader names each of its steps as it starts (checksum, root

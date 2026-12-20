@@ -39,8 +39,8 @@ cpu_configure(void)
 	cmmc68_seed_entropy();
 
 	/*
-	 * The console gets one line for all devices, which mainbus and
-	 * its children build with mainbus_note().  AB_SILENT keeps the
+	 * The console gets one packed list of the devices found, which
+	 * mainbus prints as the drivers report in (mainbus_note()).  AB_SILENT keeps the
 	 * usual line per device off the console but not out of the
 	 * message buffer; boot -v shows those and not the packed line.
 	 */

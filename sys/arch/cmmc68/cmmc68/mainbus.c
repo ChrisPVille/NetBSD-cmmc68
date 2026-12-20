@@ -11,7 +11,6 @@
 #include <sys/systm.h>
 #include <sys/device.h>
 #include <sys/reboot.h>
-#include <sys/stdarg.h>
 
 #include <machine/autoconf.h>
 #include <machine/cpu.h>
@@ -29,22 +28,61 @@ CFATTACH_DECL_NEW(mainbus, 0,
 static int mainbus_found;
 
 /*
- * Add to the one console line that lists all devices; see
- * cpu_configure().  Nothing goes to the message buffer, which has the
- * usual line per device.
+ * Where each device is, and the register that is probed to see whether
+ * it is there at all.
  */
-void
-mainbus_note(const char *fmt, ...)
-{
-	char buf[64];
-	va_list ap;
+static const struct {
+	const char *name;
+	paddr_t pa;
+	u_int probe;
+} mainbus_devs[] = {
+	{ "pit",	CMMC68_PIT_PA,		PIT_TIVR },
+	{ "duart",	CMMC68_DUART_PA,	DU_SRA },
+	{ "fpu",	CMMC68_FPU_PA,		0 },
+};
 
-	if ((boothowto & (AB_SILENT|AB_VERBOSE)) != AB_SILENT)
+/*
+ * The console gets the devices that work as "name@address" in fixed
+ * columns, four to a line: each driver calls mainbus_note() at the end
+ * of a successful attach.  See cpu_configure().  Nothing of this goes
+ * to the message buffer, which has the usual line per device.
+ */
+#define	MAINBUS_NCOL	4
+#define	MAINBUS_COLW	17
+
+static int mainbus_ncell;	/* cells printed so far */
+static int mainbus_pad;		/* blanks owed before the next cell */
+
+static bool
+mainbus_packed(void)
+{
+	return (boothowto & (AB_SILENT|AB_VERBOSE)) == AB_SILENT;
+}
+
+void
+mainbus_note(device_t dev)
+{
+	const char *name = device_cfdata(dev)->cf_name;
+	char buf[MAINBUS_COLW];
+	u_int i;
+
+	if (!mainbus_packed())
 		return;
-	va_start(ap, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, ap);
-	va_end(ap);
-	printf_nolog("%s", buf);
+	for (i = 0; i < __arraycount(mainbus_devs); i++)
+		if (strcmp(name, mainbus_devs[i].name) == 0)
+			break;
+	if (i == __arraycount(mainbus_devs))
+		return;
+	if (mainbus_ncell > 0 && mainbus_ncell % MAINBUS_NCOL == 0) {
+		/* next line, under the first cell ("mainbus0: ") */
+		printf_nolog("\n%*s", 10, "");
+		mainbus_pad = 0;
+	}
+	snprintf(buf, sizeof(buf), "%s@%06lx", device_xname(dev),
+	    (unsigned long)mainbus_devs[i].pa);
+	printf_nolog("%*s%s", mainbus_pad, "", buf);
+	mainbus_pad = MAINBUS_COLW - strlen(buf);
+	mainbus_ncell++;
 }
 
 static int
@@ -59,35 +97,24 @@ mainbus_attach(device_t parent, device_t self, void *aux)
 	mainbus_found = 1;
 	aprint_normal("\n");
 
-	mainbus_note("%s:", device_xname(self));
+	if (mainbus_packed())
+		printf_nolog("%s: ", device_xname(self));
 	config_search(self, NULL, CFARGS(.search = mainbus_search));
-	mainbus_note("\n");
-}
-
-/*
- * Probe address of each optional device; NULL for devices that are
- * always present.
- */
-static void *
-mainbus_probe_addr(const char *name)
-{
-	if (strcmp(name, "pit") == 0)
-		return (void *)(PIT_BASE + PIT_TIVR);
-	if (strcmp(name, "duart") == 0)
-		return (void *)(DUART_BASE + DU_SRA);
-	if (strcmp(name, "fpu") == 0)
-		return (void *)CMMC68_FPU_PA;
-	return NULL;
+	if (mainbus_packed())
+		printf_nolog("\n");
 }
 
 static int
 mainbus_search(device_t parent, cfdata_t cf, const int *ldesc, void *aux)
 {
-	void *pa = mainbus_probe_addr(cf->cf_name);
+	u_int i;
 
-	if (pa != NULL && badbaddr(pa)) {
+	for (i = 0; i < __arraycount(mainbus_devs); i++)
+		if (strcmp(cf->cf_name, mainbus_devs[i].name) == 0)
+			break;
+	if (i < __arraycount(mainbus_devs) &&
+	    badbaddr((void *)(mainbus_devs[i].pa + mainbus_devs[i].probe))) {
 		aprint_normal("%s: not present\n", cf->cf_name);
-		mainbus_note(" %s (absent)", cf->cf_name);
 		return 0;
 	}
 	if (config_probe(parent, cf, NULL))

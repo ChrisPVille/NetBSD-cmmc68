@@ -186,7 +186,7 @@ duart_attach(device_t parent, device_t self, void *aux)
 	sc->sc_dev = self;
 	duart_setup(sc);
 	aprint_normal(": MC68681 DUART, 2 channels\n");
-	mainbus_note(" %s (MC68681, 2 ch)", device_xname(self));
+	mainbus_note(self);
 }
 
 /* ------------------------------------------------------------------ */

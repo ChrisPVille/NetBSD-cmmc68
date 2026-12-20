@@ -4,8 +4,8 @@
 #define _CMMC68_AUTOCONF_H_
 
 #ifdef _KERNEL
-/* cmmc68/mainbus.c: add to the console's one line of devices */
-void	mainbus_note(const char *, ...) __printflike(1, 2);
+/* cmmc68/mainbus.c: a device attached and works; list it on the console */
+void	mainbus_note(device_t);
 void	cmmc68_seed_entropy(void);
 #endif
 
