@@ -50,7 +50,12 @@
  * ROM, whose MFP interrupt handlers stay in use under the kernel.
  */
 #define	PTE_SRX		0x9000		/* EX+M: supervisor read/execute */
+#ifdef CMMC68_MMU_REV1
+/* HACK: the rev1 MMU's EX gates every access, so everything gets it */
+#define	PTE_SRW		0xD000		/* EX+RW+M: supervisor read/write */
+#else
 #define	PTE_SRW		0x5000		/* RW+M: supervisor read/write */
+#endif
 #define	MON_ROM_VPN	(CMMC68_MON_ROM_PA >> 12)
 #define	MON_SRAM_VPN	(CMMC68_MON_SRAM_PA >> 12)
 
@@ -470,7 +475,11 @@ puthex:
  * Strings
  * ---------------------------------------------------------------------- */
 str_banner:
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.5\r\n\0"
+#ifdef CMMC68_MMU_REV1
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.6 (MMU rev 1)\r\n\0"
+#else
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.6\r\n\0"
+#endif
 str_kern:
     .ascii  "Kernel 0x\0"
 str_prompt:

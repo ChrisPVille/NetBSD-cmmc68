@@ -124,8 +124,15 @@ void	md_phys_read(void *, paddr_t, size_t);
  * PTE_EX gates instruction fetches only (MMU rev2), so a mapping gets
  * it only with VM_PROT_EXECUTE.  A fetch from a page without it is a
  * bus error like any other MMU fault; pmap_fault() tells it apart.
+ *
+ * HACK: on the rev1 MMU it gates every access, so every mapping gets it
+ * and it is never taken away again (see CMMC68_MMU_REV1).
  */
+#ifdef CMMC68_MMU_REV1
+#define	PTE_BASE	(PTE_M | PTE_EX)
+#else
 #define	PTE_BASE	PTE_M
+#endif
 
 CTASSERT(USPACE + round_page(MSGBUFSIZE) <= CMMC68_KSTATIC_EXTRA);
 CTASSERT(CMMC68_USER_END == VM_MAXUSER_ADDRESS);
@@ -1023,8 +1030,10 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 	 */
 	if ((prot & VM_PROT_WRITE) == 0)
 		keep &= ~PTE_RW;
+#ifndef CMMC68_MMU_REV1
 	if ((prot & VM_PROT_EXECUTE) == 0)
 		keep &= ~PTE_EX;
+#endif
 	if (keep == (uint16_t)~0)
 		return;
 

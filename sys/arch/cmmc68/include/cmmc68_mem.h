@@ -18,6 +18,15 @@
 #define _CMMC68_MEM_H_
 
 /* ------------------------------------------------------------------ */
+/*
+ * HACK: MMU rev 1.  Its EX bit gates every access, not only instruction
+ * fetches, so the bootloader and the pmap set EX on every mapping and
+ * nothing is no-execute.  Remove this define (and rebuild the
+ * bootloader with the kernel) once the rev 2 MMU is in use.
+ */
+#define	CMMC68_MMU_REV1
+
+/* ------------------------------------------------------------------ */
 /* Hardware page size (MMU) */
 #define	CMMC68_PGSHIFT		12
 #define	CMMC68_NBPG		0x1000

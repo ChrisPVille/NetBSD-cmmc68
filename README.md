@@ -229,8 +229,14 @@ failed with ENOMEM.)
 
 - 128 contexts × 4096 16-bit PTEs, 4 KB pages.
 - PTE: `EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)`. M means mapped.
-- EX gates instruction fetches only (MMU rev 2; rev 1, which needed EX
-  on every valid page, is no longer supported). A mapping gets EX only
+- **HACK, MMU rev 1 (current):** on the rev 1 MMU, EX gates every
+  access, so `CMMC68_MMU_REV1` in `include/cmmc68_mem.h` makes the
+  bootloader and the pmap set EX on every mapping and never take it
+  away. Nothing is no-execute, and `test/nxtest.c` fails. The bootloader
+  banner and a `HACK:` line in the kernel's boot messages say so. For
+  the rev 2 MMU, remove the define and rebuild the bootloader and the
+  kernel together; the rest of this list then applies.
+- On rev 2, EX gates instruction fetches only. A mapping gets EX only
   with `VM_PROT_EXECUTE`, so data, heap and stack are not executable.
   The bootloader gives EX to the kernel's text and to the monitor ROM
   (its MFP interrupt handlers stay in use), nothing else.

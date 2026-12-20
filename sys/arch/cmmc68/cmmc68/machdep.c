@@ -269,6 +269,9 @@ cpu_startup_print_banner(void)
 	printf(" (%luK, %luK free)\n",
 	    (unsigned long)ctob(physmem) / 1024,
 	    (unsigned long)ptoa(uvm_availmem(false)) / 1024);
+#ifdef CMMC68_MMU_REV1
+	printf("HACK: MMU rev 1: EX set on every page, no-execute is off\n");
+#endif
 
 	printf("kernel: text %luK data %luK bss %luK",
 	    (unsigned long)(etext - kernel_text) / 1024,
