@@ -27,12 +27,12 @@ mount_tmpfs -s 512k -m 0755 tmpfs /var
 # from /etc/dev, a second set the image build makes from the same list,
 # because the image's own /dev cannot be reached once it is covered.
 # This shell and init keep the console they already have open.
-echo -n ", /dev"
+echo -n " /dev"
 mount_tmpfs -s 64k -m 0755 tmpfs /dev
 cp -Rp /etc/dev/. /dev
 
 # /var skeleton (the image's /var is hidden by the tmpfs)
-echo -n ", directories"
+echo -n " directories"
 mkdir /var/run /var/log /var/tmp
 chmod 1777 /var/tmp
 
@@ -41,7 +41,7 @@ chmod 1777 /var/tmp
 : > /var/log/wtmpx
 : > /var/log/lastlogx
 
-echo ", logins"
+echo " logins"
 
 # Device name database, built in the background at the lowest priority
 # so that it only uses time nothing else wants.  It is only a cache for

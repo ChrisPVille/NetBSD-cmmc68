@@ -18,7 +18,8 @@
  * Clock/timer driver for CMMC68.
  *
  * The system clock is driven by the MC68230 PIT timer at hz (options HZ).
- * cpu_initclocks() starts it and seeds the entropy pool; delay() is here too.
+ * cpu_initclocks() starts it; the entropy pool's boot seed and delay()
+ * are here too.
  */
 
 #include <sys/param.h>
@@ -31,6 +32,7 @@
 
 #include <m68k/m68k.h>
 #include <m68k/frame.h>
+#include <machine/autoconf.h>
 #include <machine/param.h>
 #include <machine/duartreg.h>
 
@@ -49,40 +51,43 @@ cpu_initclocks(void)
 		panic("cpu_initclocks: PIT timer not found");
 	pit_timer_start();
 	aprint_verbose("Clock initialized: %d Hz (PIT)\n", hz);
+}
 
-	/*
-	 * Seed the entropy pool.
-	 *
-	 * CMMC68 has no hardware RNG, no persistent storage for saved
-	 * entropy, and nothing has happened yet whose timing the PI/T
-	 * timecounter could sample.  Without seeding, the first
-	 * getrandom() call blocks indefinitely waiting for entropy.
-	 *
-	 * Provide a boot-time seed from available system state.  This is
-	 * NOT cryptographically strong entropy, but it's the best we can
-	 * do on an embedded system with no HWRNG.  Still while cold, so
-	 * entropy_enter_early() credits bits directly to E->bitsneeded.
-	 */
-	{
-		static struct krndsource boot_rndsource;
-		uint32_t seed[8]; /* 32 bytes = 256 bits */
-		extern paddr_t kernel_data_pa;
-		extern volatile uint32_t cmmc68_image_pa;
+/*
+ * Seed the entropy pool, from cpu_configure(): before anything asks
+ * for random numbers, which would otherwise put "WARNING: system needs
+ * entropy" on the console a moment before "entropy: ready".
+ *
+ * CMMC68 has no hardware RNG, no persistent storage for saved
+ * entropy, and nothing has happened yet whose timing the PI/T
+ * timecounter could sample.  Without seeding, the first
+ * getrandom() call blocks indefinitely waiting for entropy.
+ *
+ * Provide a boot-time seed from available system state.  This is
+ * NOT cryptographically strong entropy, but it's the best we can
+ * do on an embedded system with no HWRNG.  Still while cold, so
+ * entropy_enter_early() credits bits directly to E->bitsneeded.
+ */
+void
+cmmc68_seed_entropy(void)
+{
+	static struct krndsource boot_rndsource;
+	uint32_t seed[8]; /* 32 bytes = 256 bits */
+	extern paddr_t kernel_data_pa;
+	extern volatile uint32_t cmmc68_image_pa;
 
-		seed[0] = (uint32_t)&seed;		/* stack address */
-		seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;
-		seed[2] = physmem;
-		seed[3] = hz;
-		seed[4] = (uint32_t)DUART_REGS[DU_SRA];  /* DUART state */
-		seed[5] = (uint32_t)curcpu();
-		seed[6] = (uint32_t)&boot_rndsource;	/* BSS address */
-		seed[7] = 0xCCCC6810;			/* platform tag */
+	seed[0] = (uint32_t)&seed;		/* stack address */
+	seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;
+	seed[2] = physmem;
+	seed[3] = hz;
+	seed[4] = (uint32_t)DUART_REGS[DU_SRA];  /* DUART state */
+	seed[5] = (uint32_t)curcpu();
+	seed[6] = (uint32_t)&boot_rndsource;	/* BSS address */
+	seed[7] = 0xCCCC6810;			/* platform tag */
 
-		rnd_attach_source(&boot_rndsource, "cmmc68boot",
-		    RND_TYPE_UNKNOWN, RND_FLAG_COLLECT_VALUE);
-		rnd_add_data(&boot_rndsource, seed, sizeof(seed), 256);
-	}
-
+	rnd_attach_source(&boot_rndsource, "cmmc68boot",
+	    RND_TYPE_UNKNOWN, RND_FLAG_COLLECT_VALUE);
+	rnd_add_data(&boot_rndsource, seed, sizeof(seed), 256);
 }
 
 /*

@@ -190,14 +190,10 @@ code_start:
     cmp.l   %d0, %d1
     bhi     err_magic                       /* data_off <= kern_size */
 
-    lea     str_kern(%pc), %a0
-    bsr     puts
-    move.l  BH_KERN_SIZE(%a6), %d0
-    bsr     puthex
-    lea     str_crlf(%pc), %a0
-    bsr     puts
-
     /* ---- Kernel checksum (32-bit sum of longwords), if recorded ---- */
+    lea     str_sum(%pc), %a0
+    bsr     puts
+    lea     str_nosum(%pc), %a0
     move.l  BH_KERN_SUM(%a6), %d6
     beq.s   .Lsum_done
     lea     MRAM_KERN_OFF(%a6), %a0
@@ -214,7 +210,9 @@ code_start:
     bne.s   .Lsum
     cmp.l   %d6, %d1
     bne     err_sum
+    lea     str_ok(%pc), %a0
 .Lsum_done:
+    bsr     puts
 
     /* ---- Root selection prompt (~1 s) ---- */
     move.l  BH_FLAGS(%a6), %d7
@@ -286,6 +284,8 @@ code_start:
     move.l  %d5, V_ROOTPA(%a5)
 
     /* ---- Copy kernel .data image MRAM -> SRAM ---- */
+    lea     str_load(%pc), %a0
+    bsr     puts
     lea     MRAM_KERN_OFF(%a6), %a0
     add.l   BH_DATA_OFF(%a6), %a0           /* src: .data in kernel image */
     move.l  #CMMC68_KDATA_PA, %a1           /* dst */
@@ -449,39 +449,22 @@ puts:
     rts
 
 /* ----------------------------------------------------------------------
- * puthex — print %d0 as 8 hex digits.  Clobbers nothing.
- * ---------------------------------------------------------------------- */
-puthex:
-    movem.l %d0-%d2, -(%sp)
-    move.l  %d0, %d1
-    moveq   #7, %d2
-.Lh_next:
-    rol.l   #4, %d1
-    move.b  %d1, %d0
-    and.b   #0x0F, %d0
-    add.b   #0x30, %d0
-    cmp.b   #0x39, %d0
-    bls.s   .Lh_wait
-    addq.b  #7, %d0
-.Lh_wait:
-    btst    #2, DU_SRA
-    beq.s   .Lh_wait
-    move.b  %d0, DU_THRA
-    dbra    %d2, .Lh_next
-    movem.l (%sp)+, %d0-%d2
-    rts
-
-/* ----------------------------------------------------------------------
  * Strings
  * ---------------------------------------------------------------------- */
 str_banner:
 #ifdef CMMC68_MMU_REV1
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.6 (MMU rev 1)\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.7 (MMU rev 1)\r\n\0"
 #else
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.6\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.7\r\n\0"
 #endif
-str_kern:
-    .ascii  "Kernel 0x\0"
+str_sum:
+    .ascii  "Kernel: checksum \0"
+str_ok:
+    .ascii  "ok\r\n\0"
+str_nosum:
+    .ascii  "not recorded\r\n\0"
+str_load:
+    .ascii  "Kernel: copying data, page tables\0"
 str_prompt:
     .ascii  "Root [i]nitrd [r]ootfs [s]ingle: \0"
 str_initrd:
@@ -491,11 +474,9 @@ str_rootfs:
 str_noroot:
     .ascii  "none\r\n\0"
 str_mmu:
-    .ascii  "MMU \0"
+    .ascii  ", MMU \0"
 str_boot:
-    .ascii  "BOOT\r\n\0"
-str_crlf:
-    .ascii  "\r\n\0"
+    .ascii  "on, starting\r\n\0"
 str_emagic:
     .ascii  "\r\nBad MRAM image header; re-download the image\r\n\0"
 str_esum:

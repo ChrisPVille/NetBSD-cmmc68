@@ -24,6 +24,7 @@
 #include <sys/device.h>
 #include <sys/conf.h>
 
+#include <machine/autoconf.h>
 #include <machine/cpu.h>
 #include <m68k/m68k.h>
 
@@ -34,6 +35,8 @@ void
 cpu_configure(void)
 {
 	const int howto = boothowto;
+
+	cmmc68_seed_entropy();
 
 	/*
 	 * The console gets one line for all devices, which mainbus and

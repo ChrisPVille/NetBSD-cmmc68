@@ -108,7 +108,8 @@ pseudo-device	pty		# Pseudo ttys
 options		PIPE_SOCKETPAIR
 
 # Root configuration
-config		netbsd root on ? type ?
+# No dump device: there is no disk, and no "dumps on md0b" at boot.
+config		netbsd root on ? type ? dumps on none
 
 # Make options
 makeoptions	TEXTADDR="0x00C00000"
