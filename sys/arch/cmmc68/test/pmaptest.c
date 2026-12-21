@@ -3,7 +3,7 @@
  * No libc, no %a5: raw syscalls only.  See README.md.
  *
  * Round 1 forks 110 children (more than NPROC, so fork must fail cleanly
- * with EAGAIN), rounds 2 and 3 fork 40 and 8.  Each child breaks COW on
+ * with EAGAIN), rounds 2 and 3 fork 16 and 8.  Each child breaks COW on
  * .data and bss pages, blocks on a pipe until all siblings exist (forcing
  * context steals when there are more processes than contexts), then
  * checks that its memory and the parent's are intact.
@@ -182,7 +182,7 @@ cmain(void)
 	res = 0;
 	if (!round_(110, 1)) res |= 1;
 	int f1 = lastforked;
-	if (!round_(40, 2)) res |= 2;
+	if (!round_(16, 2)) res |= 2;
 	if (!round_(8, 3)) res |= 4;
 	if (!check_parent_pattern()) res |= 8;
 	puts_(res == 0 ? "TEST: ALL PASSED\n" : "TEST: FAILURES\n");

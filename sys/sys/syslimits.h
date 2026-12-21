@@ -42,7 +42,12 @@
 
 #if defined(_POSIX_C_SOURCE) || defined(_XOPEN_SOURCE) || \
     defined(_NETBSD_SOURCE)
+#if defined(__mc68010__)
+/* exec_map is this much kernel VA, which is in short supply on 68010 */
+#define	ARG_MAX		 (64 * 1024)	/* max bytes for an exec function */
+#else
 #define	ARG_MAX		 (256 * 1024)	/* max bytes for an exec function */
+#endif
 #ifndef CHILD_MAX
 #define	CHILD_MAX		  160	/* max simultaneous processes */
 #endif

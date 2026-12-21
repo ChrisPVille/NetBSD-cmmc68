@@ -23,10 +23,10 @@
  * CMMC68 virtual address space (MC68010, 24-bit, custom MMU with 128
  * hardware contexts).  All boundaries come from <machine/cmmc68_mem.h>.
  *
- * VA 0x000000-0x6FFFFF  User space (7 MB, per MMU context)
- * VA 0x700000-0xEFFFFF  Kernel: the static image at KERNBASE (0xC00000;
- *                       text/rodata in MRAM, data/bss in SRAM) and
- *                       dynamic KVA below and above it
+ * VA 0x000000-0xAFFFFF  User space (11 MB, per MMU context)
+ * VA 0xB00000-0xEFFFFF  Kernel (4 MB): the static image at KERNBASE
+ *                       (text/rodata in MRAM, data/bss in SRAM), then
+ *                       dynamic KVA
  * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped,
  *                       supervisor-only)
  */
@@ -71,7 +71,7 @@
  * plausible program end.
  */
 #define	USRSTACK		CMMC68_USER_END	/* Top of user stack */
-#define	MAXSSIZ			(1*1024*1024)	/* 1 MB — noaccess base at 0x600000 */
+#define	MAXSSIZ			(1*1024*1024)	/* 1 MB — noaccess base at 0xA00000 */
 #define	DFLSSIZ			(512*1024)	/* 512 KB initial accessible stack */
 #define	MAXDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
 #define	DFLDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
@@ -81,7 +81,7 @@
  *
  * The default VM_DEFAULT_ADDRESS_BOTTOMUP computes:
  *   round_page(data_addr + maxdmap)
- * On a 24-bit address space (7 MB user VA), maxdmap = MAXDSIZ pushes
+ * On a 24-bit address space (11 MB user VA), maxdmap = MAXDSIZ pushes
  * the hint past VM_MAXUSER_ADDRESS, causing mmap(0,...) to fail with
  * ENOMEM.  Use a fixed gap above the data segment instead.  The hint is
  * not only advisory: exec maps the ELF interpreter (ld.elf_so) at

@@ -56,10 +56,10 @@
 
 /*
  * CMMC68 memory map: see <machine/cmmc68_mem.h>.
- *   VA 0x000000-0x6FFFFF  user (per MMU context)
- *   VA 0x700000-0xEFFFFF  kernel: dynamic KVA, plus the static image at
- *                         KERNBASE (0xC00000): text/rodata in MRAM (RO),
- *                         data/bss in SRAM
+ *   VA 0x000000-0xAFFFFF  user (per MMU context)
+ *   VA 0xB00000-0xEFFFFF  kernel: the static image at KERNBASE
+ *                         (text/rodata in MRAM (RO), data/bss in SRAM),
+ *                         then dynamic KVA
  *   VA 0xF00000-0xFFFFFF  I/O, identity mapped
  *
  * The bootloader enters at KERNBASE with the MMU on (context 0) and:

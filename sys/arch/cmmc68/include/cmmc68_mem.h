@@ -116,22 +116,23 @@
 /*
  * Virtual address space.
  *
- *   0x000000 - 0x6FFFFF  user (per-context)
- *   0x700000 - 0xEFFFFF  kernel.  The static image (text/rodata in MRAM,
- *                        data/bss in SRAM) is linked at CMMC68_KERNBASE;
- *                        dynamic KVA is everything else in the range,
- *                        below and above the image.
+ *   0x000000 - 0xAFFFFF  user (per-context), 11 MB
+ *   0xB00000 - 0xEFFFFF  kernel, 4 MB.  The static image (text/rodata in
+ *                        MRAM, data/bss in SRAM) is linked at
+ *                        CMMC68_KERNBASE; dynamic KVA is the rest of
+ *                        the range, above the image.  The budget is in
+ *                        <machine/param.h>.
  *   0xF00000 - 0xFFFFFF  I/O, identity mapped
  *
  * The root image in MRAM has no permanent mapping: md(4) reads it a
  * page at a time through the pmap's scratch slots (MEMORY_DISK_PHYS).
  */
-#define	CMMC68_KVA_START	0x700000
-#define	CMMC68_KVA_VPN		0x700
-#define	CMMC68_KERNBASE		0xC00000
-#define	CMMC68_KERN_VPN		0xC00
+#define	CMMC68_KVA_START	0xB00000	/* == CMMC68_KERNBASE */
+#define	CMMC68_KVA_VPN		0xB00
+#define	CMMC68_KERNBASE		0xB00000
+#define	CMMC68_KERN_VPN		0xB00
 #define	CMMC68_KVA_END		0xF00000
-#define	CMMC68_USER_END		0x700000	/* == CMMC68_KVA_START */
+#define	CMMC68_USER_END		0xB00000	/* == CMMC68_KVA_START */
 
 /*
  * Kernel physical placement: text+rodata stay in the MRAM kernel slot

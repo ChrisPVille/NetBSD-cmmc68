@@ -24,8 +24,8 @@
  *        .data/.bss/extra    -> SRAM, supervisor RW
  *        I/O 0xF00000-       -> identity, supervisor RW, except the
  *                               monitor ROM: supervisor RO, executable
- *      and invalidate the dynamic kernel VA around the image (0x700000
- *      up to the image, and from the image's end up to the I/O space):
+ *      and invalidate the dynamic kernel VA (from the image's end up to
+ *      the I/O space):
  *      the kernel only refreshes the part of it that it has used when
  *      it allocates a context.  Context 0 is cleared first and also gets
  *      a temporary self-map of this page.  The kernel clears the user
@@ -83,7 +83,6 @@
 #define	V_KPPN		16
 
 #define	PTW(vpn)	(CMMC68_MMU_PTW + (vpn) * 2)
-#define	KVA_LO_PAGES	((CMMC68_KERNBASE - CMMC68_KVA_START) >> 12)
 
   .global _start
 
@@ -377,12 +376,8 @@ code_start:
  * In: %a5 = vars.  Clobbers %d0-%d2, %a0.
  * ---------------------------------------------------------------------- */
 map_ctx:
-    /* dynamic KVA below the image: invalid */
-    move.l  #PTW(CMMC68_KVA_VPN), %a0
-    move.w  #KVA_LO_PAGES - 1, %d2
-1:  clr.w   (%a0)+
-    dbra    %d2, 1b
-    /* kernel text+rodata: VPN 0xC00.. -> MRAM kernel slot, RO+EX */
+    move.l  #PTW(CMMC68_KERN_VPN), %a0
+    /* kernel text+rodata: VPN 0xB00.. -> MRAM kernel slot, RO+EX */
     move.w  V_KPPN(%a5), %d1
     add.w   #PTE_SRX, %d1
     move.w  V_TEXTPG(%a5), %d2
@@ -453,9 +448,9 @@ puts:
  * ---------------------------------------------------------------------- */
 str_banner:
 #ifdef CMMC68_MMU_REV1
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.7 (MMU rev 1)\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.8 (MMU rev 1)\r\n\0"
 #else
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.7\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.8\r\n\0"
 #endif
 str_sum:
     .ascii  "Kernel: checksum \0"

@@ -18,37 +18,45 @@
 
 /*
  * Page shift and kernel base must be defined before including m68k/param.h.
- * UPAGES, MAXEXEC (1) and the UBC window limits come from <m68k/param.h>'s
- * 68010 section.
+ * UPAGES and MAXEXEC (1) come from <m68k/param.h>'s 68010 section; its
+ * UBC window count is replaced below.
  */
 #define	PGSHIFT		12		/* LOG2(NBPG) */
-#define	KERNBASE	0x00C00000	/* start of kernel virtual */
+#define	KERNBASE	0x00B00000	/* start of kernel virtual */
 
 /*
  * Minimum and maximum sizes of the kernel malloc arena in PAGE_SIZE-sized
  * logical pages (defined before <m68k/param.h>, which otherwise sets its
  * 68010 defaults).
- * CMMC68 kernel VA: 0x700000-0xEFFFFF (8MB).  The static kernel image at
- * 0xC00000 takes ~1.1MB, leaving ~6.9MB of dynamic KVA (the root image
- * in MRAM is read by physical address and takes none), split roughly as:
- *   kmem arena (pools, kmem)  1792 KB  ~380 KB used at boot
- *   exec_map (NCARGS)          256 KB
- *   pager_map                   64 KB  (PAGER_MAP_SIZE in the config)
- *   UBC windows                256 KB  (32 x 8 KB, <m68k/param.h>)
- *   buffer cache pools         ~64 KB  (MAXBSIZE chunks, BUFPAGES)
- *   kernel_map (u-areas etc.)  the rest, ~4.4 MB
- * Each process costs ~9 KB of kmem (proc, lwp, vmspace, map entries,
- * filedesc, sigacts, ...) plus an 8 KB u-area.  Once KVA runs out,
- * allocations sleep forever (a hang, not an error), so the budget must
- * stay well above what physical memory can support: RAM, not KVA, is
- * what limits the number of processes now.  vmem qcache is disabled for
- * arenas < 2MB (see uvm_km.c) to avoid 64KB pool page allocations, so
- * keep the arena just below that.
+ * CMMC68 kernel VA: 0xB00000-0xEFFFFF (4 MB).  The static kernel image
+ * takes ~1 MB of it, leaving ~3 MB of dynamic KVA (the root image
+ * in MRAM is read by physical address and takes none), split as:
+ *   kmem arena (pools, kmem)  1728 KB    ~570 KB used at an idle login
+ *   exec_map (NCARGS)           64 KB    (ARG_MAX, <sys/syslimits.h>)
+ *   pager_map                   64 KB    (PAGER_MAP_SIZE in the config;
+ *                                        one 16-page read, the largest
+ *                                        a page fault asks for)
+ *   UBC windows                 64 KB    (8 x 8 KB, below)
+ *   kernel_map                the rest:  u-areas (8 KB per LWP, ~24
+ *                                        kernel threads), buffer cache
+ *                                        pages, pipe buffers
+ * Measured: a process costs ~16 KB of kmem (proc, lwp, vmspace, map
+ * entries, filedesc, sigacts, ...) plus an 8 KB u-area, and walking the
+ * whole root file system grows the vnode caches by ~140 KB of kmem.
+ * Once KVA runs out, allocations sleep (a hang, not an error), so NPROC
+ * in the config keeps the process count inside this budget.  sysctl
+ * machdep.kva_free and machdep.kmem_free show what is left.  vmem
+ * qcache is disabled for arenas < 2MB (see uvm_km.c) to avoid 64KB
+ * pool page allocations.
  */
 #define	NKMEMPAGES_MIN_DEFAULT	((32 * 1024) >> PAGE_SHIFT)   /* 32KB min */
-#define	NKMEMPAGES_MAX_DEFAULT	((1792 * 1024) >> PAGE_SHIFT) /* 1.75MB max */
+#define	NKMEMPAGES_MAX_DEFAULT	((1728 * 1024) >> PAGE_SHIFT)
 
 #include <m68k/param.h>
+
+/* 8 file cache windows of 8 KB; <m68k/param.h> has 32 for the 68010 */
+#undef	UBC_NWINS
+#define	UBC_NWINS	8
 
 /*
  * Page size definitions for UVM (compile-time constant)

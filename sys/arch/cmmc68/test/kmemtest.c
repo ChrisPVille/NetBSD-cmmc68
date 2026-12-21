@@ -72,8 +72,8 @@ cmain(void)
 	}
 
 	/* Kernel text: read only */
-	check("kmem text", kmem, 0, 0xC00000, 16, 16);
-	check("kmem text", kmem, 1, 0xC00000, 16, -EFAULT);
+	check("kmem text", kmem, 0, 0xB00000, 16, 16);
+	check("kmem text", kmem, 1, 0xB00000, 16, -EFAULT);
 	/* Kernel data: read and write (the same value back) */
 	check("kmem data", kmem, 0, KMEMTEST_DATA, 4, 4);
 	check("kmem data", kmem, 1, KMEMTEST_DATA, 4, 4);

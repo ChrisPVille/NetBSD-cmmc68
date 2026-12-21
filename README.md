@@ -29,8 +29,8 @@ Everything below has been checked in the emulator.
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
-  copy-on-write. Up to 100 processes (`NPROC`); after that, fork fails
-  with EAGAIN.
+  copy-on-write. Up to 40 processes (`NPROC`, set by the 4 MB of kernel
+  address space and by RAM); after that, fork fails with EAGAIN.
 - Multi-user boot to a login on the DUART console at 38400 baud.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
@@ -151,11 +151,9 @@ capacity, so MRAM is spent on read-mostly data.
 
 ```
 0x000000 ┌──────────────────────────────────┐
-         │ User space (per process)         │ 7 MB  (VM_MAXUSER_ADDRESS)
-0x700000 ├──────────────────────────────────┤ ← USRSTACK, VM_MIN_KERNEL_ADDRESS
-         │ Kernel dynamic VA (low)          │ 5 MB
-0xC00000 ├──────────────────────────────────┤ ← KERNBASE
-         │ Kernel image + dynamic VA (high) │ 3 MB
+         │ User space (per process)         │ 11 MB (VM_MAXUSER_ADDRESS)
+0xB00000 ├──────────────────────────────────┤ ← USRSTACK, KERNBASE
+         │ Kernel image, then dynamic VA    │ 4 MB
 0xF00000 ├──────────────────────────────────┤
          │ I/O, identity mapped, sup. RW    │ 1 MB
 0xFFFFFF └──────────────────────────────────┘
@@ -170,38 +168,53 @@ is made and no kernel VA is spent on it.
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
-| 0x700000-0xBFFFFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
-| 0xC00000-0xCE8FFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xCE9000-0xD03FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xD04000-0xD07FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xD08000-0xEF7FFF | dynamic | as above |
+| 0xB00000-0xBDEFFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xBDF000-0xBF8FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xBF9000-0xBFCFFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xBFD000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
 | 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
 (Addresses are for the current kernel; `mkmram.py` prints them.)
 
-The kernel map spans 0x700000-0xEF7FFF. `pmap_init` reserves the static
-image in it, so UVM allocates around the kernel. About 6.9 MB is
-dynamic; at boot the kernel prints the free kernel_map and kmem arena
-space. New contexts copy only the kernel PTEs in use (tracked by
-high-water marks), not the whole 8 MB.
+The kernel has 4 MB of address space. The image takes about 1 MB, which
+leaves about 3 MB of dynamic VA, and every page the kernel allocates
+needs an address there. New contexts copy only the kernel PTEs in use
+(tracked by a high-water mark).
 
-RAM, not KVA, is now what limits the process count. A process costs
-about 9 KB of kmem (proc, lwp, vmspace, map entries, file table,
-sigacts) plus an 8 KB u-area; ~125 minimal processes exhaust the 4 MB of
-SRAM, after which UVM kills processes ("out of swap"). The budget is in
-`include/param.h`. The main knobs:
+| Part of the dynamic VA | Size |
+|------|------|
+| kmem arena (pools, kmem) | 1728 KB; about 600 KB used at an idle login |
+| exec_map | 64 KB (`ARG_MAX`, with `MAXEXEC` = 1) |
+| pager_map | 64 KB (`PAGER_MAP_SIZE`): one 16-page read, the largest a page fault asks for |
+| UBC windows | 64 KB (8 x 8 KB) |
+| The rest of kernel_map | u-areas (8 KB per LWP, about 24 kernel threads), buffer cache pages (`BUFPAGES` = 32), pipe buffers |
 
-| Knob | Value |
-|------|-------|
-| `NKMEMPAGES_MAX_DEFAULT` | 1792 KB (below the 2 MB vmem qcache threshold) |
-| `MAXPHYS` / `MAXBSIZE` | 16 KB (FFS blocks > 16 KB can't be mounted) |
-| `MAXEXEC` | 1 (256 KB exec_map) |
-| `PAGER_MAP_SIZE` | 64 KB |
-| `BUFPAGES` | 32 |
-| UBC windows | 8 |
+Kernel VA and RAM both limit the process count. Measured, a
+process costs about 16 KB of kmem (proc, lwp, vmspace, map entries, file
+table, sigacts) plus an 8 KB u-area, and walking the whole root file
+system grows the vnode caches by about 140 KB. When kernel VA runs out,
+allocations sleep, which looks like a hang. `NPROC=40` (in the config)
+makes fork return EAGAIN well before that. With 36 processes, pipes and
+a walk of the whole file system, 428 KB of kernel_map and 556 KB of the
+kmem arena were still free in the emulator; that room is meant for the
+buffer and vnode caches of a disk file system. At that point the
+processes and caches held about 4.7 MB of RAM, which is all the real
+machine has, so RAM runs out at about the same count. What is free can
+be read at any time:
 
-`NPROC=100` (in the config) keeps fork returning EAGAIN before RAM runs
-out.
+```
+# sysctl machdep
+machdep.kva_free = 684
+machdep.kmem_free = 1124
+```
+
+(KB; this is an idle login.) The budget is in `include/param.h`. Other
+knobs: `MAXPHYS` / `MAXBSIZE` are 16 KB (FFS blocks > 16 KB can't be
+mounted).
+
+`ARG_MAX` is 64 KB instead of 256 KB (`sys/syslimits.h`, for the 68010
+only), so the arguments and environment of an exec are limited to that;
+`sysctl kern.argmax` and `sysconf(_SC_ARG_MAX)` report it.
 
 ### User VA
 
@@ -212,9 +225,9 @@ Programs link at 0x1000; page 0 is an unmapped NULL guard.
 0x001000  text, data, bss; brk() grows up
           +1 MB gap (CMMC68_MMAP_GAP), then the first mmap
           ...  mmap arena
-0x600000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
+0xA00000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
           accessible (DFLSSIZ); 64 KB guard below it
-0x700000  USRSTACK
+0xB00000  USRSTACK
 ```
 
 `VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`, so
@@ -278,7 +291,7 @@ contexts directly, with no software page tables:
 
 The pmap was stress-tested in the emulator with 16 and with 128
 contexts (`test/pmaptest.c`). The test forks until the process table is
-full (97 concurrent children), checked
+full (37 concurrent children with `NPROC=40`; 97 when it was 100), checked
 copy-on-write of .data and bss in every child, and went past the
 process limit.
 
@@ -554,7 +567,7 @@ sys/arch/cmmc68/
     atomic_68010.s    68010 atomic_* operations (uniprocessor)
   conf/
     CMMC68            Kernel config
-    kern.ldscript     Kernel link (text at 0xC00000, data page aligned,
+    kern.ldscript     Kernel link (text at 0xB00000, data page aligned,
                       .eh_frame discarded)
   fp882/              libfp882: user-mode MC68881/2 library (bare metal and
                       NetBSD), self-test and bare-metal example
@@ -589,9 +602,9 @@ machines. The port uses it:
   (FPU, model, `phys_map`; the banner is the port's own); reboot is `cpu_reboot_common()`,
   which syncs, runs shutdown hooks and calls the port's `machine_reboot()`
   (the monitor trampoline) or `machine_halt()`.
-- **Defaults.** `UPAGES`, `MAXEXEC` (1) and the UBC window limits
-  (32 x 8 KB) come from the 68010 section of `<m68k/param.h>`. The port
-  still sets its own kmem arena size before including it.
+- **Defaults.** `UPAGES` and `MAXEXEC` (1) come from the 68010 section
+  of `<m68k/param.h>`. The port sets its own kmem arena size before
+  including it and its own UBC window count (8 instead of 32) after.
 - **MMU option.** `M68K_MMU_CMMC68` implies `M68K_MMU_CUSTOM`.
 - **No `__HAVE_M68K_BROKEN_RMC`.** Every shared test of it now also tests
   `__mc68010__`, so the port no longer defines it (the kernel code is
@@ -653,6 +666,7 @@ small and unlikely to conflict.
 | File | Change | Needed? |
 |------|--------|---------|
 | `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
+| `sys/sys/syslimits.h` | `ARG_MAX` is 64 KB instead of 256 KB when compiling for the 68010 (`__mc68010__`). exec_map is `ARG_MAX` of kernel VA per concurrent exec. | **Yes** with a 4 MB kernel VA: it frees 192 KB of it. No effect on other CPUs. |
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
 | `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
@@ -688,7 +702,7 @@ upstream:
 - `uvm_bio.c` unmapped the UBC window, and `uvm_pdaemon.c` made an idle
   pagedaemon sleep for a second. Both worked around problems from when
   the bootloader mapped all of kernel VA and KVA ran out; the bootloader
-  now leaves dynamic KVA invalid, and there are 8 MB of it.
+  now leaves dynamic KVA invalid.
 - `subr_autoconf.c` skipped the two mountroot config threads. They are
   joined and freed once root is mounted, so the saving was temporary.
 - `m68k/include/fcode.h` and `m68k/include/Makefile`: an

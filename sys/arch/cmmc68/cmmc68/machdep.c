@@ -17,6 +17,7 @@
 #include <sys/device.h>
 #include <sys/conf.h>
 #include <sys/vmem.h>
+#include <sys/sysctl.h>
 
 #include <uvm/uvm_extern.h>
 #include <uvm/uvm_map.h>
@@ -101,6 +102,20 @@ extern volatile uint32_t ramdisk_pa;		/* root image PA (MRAM) */
 extern paddr_t kernel_text_pa, kernel_data_pa;
 extern vaddr_t kernel_static_end;
 
+/* kernel_map counts the whole kmem arena as allocated */
+static int
+cmmc68_kva_free(void)
+{
+	return (vm_map_max(kernel_map) - vm_map_min(kernel_map) -
+	    kernel_map->size) / 1024;
+}
+
+static int
+cmmc68_kmem_free(void)
+{
+	return vmem_size(kmem_arena, VMEM_FREE) / 1024;
+}
+
 /* Stack guard size for exec (kern/exec_subr.c, sysctl vm.guard_size) */
 extern unsigned int user_stack_guard_size;
 
@@ -183,7 +198,7 @@ machine_reboot(int howto, char *bootstr)
  * /dev/kmem access check.
  *
  * The static kernel image is decided here, because kernel_map only
- * holds a placeholder for it (pmap_init()): all of it may be read, and
+ * holds a placeholder for it (uvm_km_bootstrap()): all of it may be read, and
  * all but text and rodata, which are read-only mappings of MRAM, may
  * be written.  Dynamic KVA is left to uvm_kernacc(), which also turns
  * down everything outside kernel_map: user addresses, the pmap's
@@ -290,11 +305,43 @@ cpu_startup_print_banner(void)
 	aprint_verbose("virtual_avail=0x%lx virtual_end=0x%lx\n",
 	    (unsigned long)virtual_avail,
 	    (unsigned long)virtual_end);
-	/* kernel_map counts the whole kmem arena as allocated */
-	aprint_verbose("free KVA: kernel_map %luKB, kmem arena %luKB\n",
-	    (unsigned long)(vm_map_max(kernel_map) - vm_map_min(kernel_map) -
-	    kernel_map->size) / 1024,
-	    (unsigned long)vmem_size(kmem_arena, VMEM_FREE) / 1024);
+	aprint_verbose("free KVA: kernel_map %dKB, kmem arena %dKB\n",
+	    cmmc68_kva_free(), cmmc68_kmem_free());
+}
+
+/*
+ * Free kernel VA in KB, as sysctl machdep.kva_free and machdep.kmem_free.
+ * Kernel VA is small (see the budget in <machine/param.h>) and
+ * allocations sleep when it runs out, so it is worth being able to look.
+ */
+static int
+sysctl_machdep_kvafree(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	int kb = rnode->sysctl_data != NULL ?
+	    cmmc68_kmem_free() : cmmc68_kva_free();
+
+	node.sysctl_data = &kb;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+SYSCTL_SETUP(sysctl_machdep_setup, "sysctl machdep subtree setup")
+{
+	static int kmem;	/* tells the two nodes apart */
+
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT,
+	    CTLTYPE_NODE, "machdep", NULL, NULL, 0, NULL, 0,
+	    CTL_MACHDEP, CTL_EOL);
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT,
+	    CTLTYPE_INT, "kva_free",
+	    SYSCTL_DESCR("Free kernel_map address space, KB"),
+	    sysctl_machdep_kvafree, 0, NULL, 0,
+	    CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT,
+	    CTLTYPE_INT, "kmem_free",
+	    SYSCTL_DESCR("Free kmem arena address space, KB"),
+	    sysctl_machdep_kvafree, 0, &kmem, 0,
+	    CTL_MACHDEP, CTL_CREATE, CTL_EOL);
 }
 
 /*

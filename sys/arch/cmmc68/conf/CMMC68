@@ -23,14 +23,12 @@ makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 maxusers	2
 
 # Process limit.  The pmap does not cap it (user page tables live in the
-# 128 MMU contexts, stolen LRU when exhausted), and with the 8 MB kernel
-# VA neither does KVA: each process costs ~9 KB of kmem (1.7 MB free at
-# boot) plus an 8 KB u-area (5 MB of kernel_map free).  Physical memory
-# runs out first, at ~125 minimal processes (UVM then kills processes
-# "out of swap").  100 keeps fork failing with EAGAIN before kmem could
-# run out even for processes twice the minimal size; measured in the
-# emulator (see include/param.h for the KVA budget).
-options 	NPROC=100
+# 128 MMU contexts, stolen LRU when exhausted); kernel VA does.  The
+# kernel has 4 MB of it, and a process costs ~16 KB of kmem plus an
+# 8 KB u-area.  40 keeps fork failing with EAGAIN before kernel VA
+# runs out; measured in the emulator (see include/param.h for the
+# budget, and sysctl machdep.kva_free / machdep.kmem_free).
+options 	NPROC=40
 
 # Disable unused subsystems
 no options	AIO			# POSIX async I/O
@@ -115,4 +113,4 @@ options		PIPE_SOCKETPAIR
 config		netbsd root on ? type ? dumps on none
 
 # Make options
-makeoptions	TEXTADDR="0x00C00000"
+makeoptions	TEXTADDR="0x00B00000"
