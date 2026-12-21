@@ -1,6 +1,1 @@
 build/
-example/*.o
-example/*.elf
-example/*.bin
-example/*.srec
-example/*.map

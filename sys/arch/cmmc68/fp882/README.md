@@ -90,14 +90,15 @@ int main(void)
 }
 ```
 
-`example/` is a complete program of this kind: it uses the hardware
-repository's `examples/common` files and Makefile rules, prints two
-results on DUART channel A and runs the self-test.
+`examples/fpu_test` in the hardware repository is a complete program of
+this kind, built against that repository's copy of the library
+(`examples/libfp882`): it prints two results on DUART channel A and
+runs the self-test.
 
 ```sh
-cd example
-make CMMC68=/path/to/cmmc-68           # fp882_example.bin and .srec
-/path/to/cmmc-68/emu/cmmc-68/build/sim -boot -log none fp882_example.bin
+cd /path/to/cmmc-68/examples/fpu_test
+make                                   # fpu_test.bin and .srec
+../../emu/cmmc-68/build/sim -boot -log none fpu_test.bin
 ```
 
 Load it on the hardware as any other example (`lo` and the `.srec`
@@ -196,12 +197,11 @@ of four, and stores once.
 | `dyadic.S`, `monadic.S` | Templates, built once per function |
 | `neg.S`, `cmpdf.c`, `cmpsf.c` | Negation and comparisons |
 | `ctl.S`, `dot.S` | Control registers, dot product |
-| `test/selftest.c` | Self-test, shared by the example and the NetBSD kernel test |
-| `example/` | Bare-metal example program |
+| `test/selftest.c` | Self-test, shared by the bare-metal example and the NetBSD kernel test |
 
 ## Testing
 
-- `example/` runs the self-test on bare metal (in the simulator or on
+- `examples/fpu_test` in the hardware repository runs the self-test on bare metal (in the simulator or on
   the hardware) and ends with `fp882 selftest: all passed`.
 - `sys/arch/cmmc68/test/fputest.c` runs the same self-test as a NetBSD
   process, then checks the kernel: isolation between processes and
@@ -224,3 +224,15 @@ check:
   the cycle counts;
 - for NetBSD, a state save and restore through the interface registers
   with an instruction in progress.
+
+## Two copies
+
+The library is kept in two places with identical sources: here, and in
+the CMMC-68 hardware repository at `examples/libfp882`, next to the
+bare-metal programs (its example there is `examples/fpu_test`). Change
+both together. To compare them:
+
+```sh
+diff -r -x build -x .gitignore -x README.md \
+    . /path/to/cmmc-68/examples/libfp882
+```
