@@ -56,6 +56,11 @@ device	fpu
 attach	fpu at mainbus
 file	arch/cmmc68/cmmc68/fpu_periph.c		fpu needs-flag
 
+# NES sound card (mmap of its register page)
+device	snd
+attach	snd at mainbus
+file	arch/cmmc68/cmmc68/snd.c		snd
+
 # Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
 # which is already included above
 

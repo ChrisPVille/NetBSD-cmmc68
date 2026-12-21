@@ -21,3 +21,4 @@ device-major	filedesc	char 11
 device-major	rnd		char 12			rnd
 device-major	ksyms		char 13			ksyms
 device-major	duart		char 14			duart
+device-major	snd		char 15			snd

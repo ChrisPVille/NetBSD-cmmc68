@@ -39,6 +39,7 @@ static const struct {
 	{ "pit",	CMMC68_PIT_PA,		PIT_TIVR },
 	{ "duart",	CMMC68_DUART_PA,	DU_SRA },
 	{ "fpu",	CMMC68_FPU_PA,		0 },
+	{ "snd",	CMMC68_SND_PA,		0x803 },	/* STATUS */
 };
 
 /*

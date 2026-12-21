@@ -25,6 +25,11 @@ CRUNCHGEN_FLAGS=	-V LDSTATIC=-static \
 	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000
 CRUNCHENV+=	OBJCOPY_REMOVE_FLAGS="-R .eh_frame_hdr -R .note -R .ident -R .comment -R .copyright -R .note.netbsd.mcmodel"
 LISTS=		${.CURDIR}/list
+# Local additions to the image (programs built outside the tree, data
+# files): list.local, same format as list, not in the repository.
+.if exists(${.CURDIR}/list.local)
+LISTS+=		${.CURDIR}/list.local
+.endif
 MTREECONF=	${.CURDIR}/mtree.cmmc68
 IMAGEENDIAN=	be
 MAKEDEVTARGETS=	ramdisk

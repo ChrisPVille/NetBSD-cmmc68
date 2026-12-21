@@ -77,6 +77,7 @@
 #define	CMMC68_NCONTEXTS	128
 #define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */
 #define	CMMC68_FPU_VPN		0xFD6
+#define	CMMC68_SND_PA		0xFD7000	/* NES sound card, one page */
 #define	CMMC68_DUART_PA		0xFD9000
 #define	CMMC68_PIT_PA		0xFDC000
 

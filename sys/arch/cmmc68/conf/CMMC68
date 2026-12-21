@@ -98,6 +98,9 @@ duart0		at mainbus0
 # MC68882 FPU card (optional; probed)
 fpu0		at mainbus0
 
+# NES sound card (optional; probed)
+snd0		at mainbus0
+
 # Pseudo devices
 pseudo-device	md			# Memory disk device
 # pseudo-device	loop		# Loopback network - requires INET

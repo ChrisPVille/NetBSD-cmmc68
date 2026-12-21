@@ -21,7 +21,10 @@ Everything below has been checked in the emulator.
   text read-only in MRAM.
 - Reboot through the monitor, including after a panic.
 - Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
-  console/tty, and the FPU card (MC68881 or MC68882) if present.
+  console/tty, and the FPU card (MC68881 or MC68882) and the NES sound
+  card if present.
+- The sound card's register page can be mapped by a program
+  (`/dev/snd0`); see "Sound Card" below.
 - Floating point on the FPU card for programs linked with libfp882
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
@@ -107,7 +110,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), DUART 0xFD9000, PIT 0xFDC000 |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000, PIT 0xFDC000 |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -483,6 +486,41 @@ floating-point operation.
 Not done: `ptrace` and core dumps see the FPU state as of the last
 save, not the live registers.
 
+## Sound Card
+
+The NES sound card (an FPGA bridging the bus to a 2A03, FDS and VRC6,
+with 512 KB of SRAM for the 6502) is one page at 0xFD7000. It is a
+chiptune player that one program drives directly, so the kernel does
+not model it: `snd0` (`cmmc68/snd.c`) attaches if the card answers, and
+`/dev/snd0` (major 15, mode 600) can be mapped with `mmap(2)`, one page
+at offset 0, read/write, `MAP_SHARED`. The program then has the 2 KB
+SRAM window and the registers at the offsets they have on the bus.
+
+- There is no read, write or ioctl, and no exclusive open: two programs
+  that map it at once share the card with no arbitration.
+- The 6502 is left as it is on open and close, so a tune keeps playing
+  after its loader has exited.
+- Without the card, `snd0` does not attach and `open` fails with ENXIO.
+
+The card's loader and test program is `examples/sound_test` in the
+hardware repository. `make -f Makefile.netbsd` there builds it as a
+static NetBSD program that maps `/dev/snd0` and loads NSFs from files
+(`sound_test song.nsf`, or menu item 7). To put it and some songs into
+the default root, list them in `distrib/cmmc68/rootfs/list.local`: the
+rootfs Makefile adds that file to its lists if it exists. It has the
+format of `list`, is not in the repository, and its paths are as the
+build container sees them, for example:
+
+```
+COPY	/usr/obj/extra/sound_test	usr/bin/sound_test	555
+COPY	/usr/obj/extra/song.nsf		root/song.nsf
+```
+
+The root image has about 2.7 MB free. Checked in the emulator with a
+register and SRAM model of the card only: the driver, the mapping, the
+program's register and SRAM tests, and an NSF loaded from a file and
+compared with the model's SRAM. Nothing here has run on the real card.
+
 ## Key Port Files
 
 ```
@@ -506,8 +544,10 @@ sys/arch/cmmc68/
     duart.c           MC68681: console + tty driver
     pit.c             MC68230 PI/T: system clock at hz
     clock.c           cpu_initclocks(), delay(), boot-time entropy seed
-    mainbus.c         Probes PI/T, DUART and FPU, attaches via config_search
+    mainbus.c         Probes PI/T, DUART, FPU and sound card, attaches via
+                      config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
+    snd.c             NES sound card: mmap of its register page (/dev/snd0)
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)
@@ -522,7 +562,7 @@ sys/arch/cmmc68/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
 distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
-    Makefile, list, mtree.cmmc68
+    Makefile, list, mtree.cmmc68 (rootfs: optional list.local)
 distrib/cmmc68/common/
     etc.rc, gettytab, master.passwd, ... (the same in both images)
 etc/etc.cmmc68/ttys   Console getty (std.38400)
