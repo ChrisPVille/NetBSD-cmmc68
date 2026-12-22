@@ -13,6 +13,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
 | `kmemtest.c` | `/dev/mem` and `/dev/kmem` access checks: the kernel image and RAM can be read, kernel text cannot be written, and device space, the monitor ROM and unmapped addresses are refused. `mktest.sh` passes it the address of a kernel `.data` word. Exit 77 = pass |
 | `nxtest.c` | No-execute test: children call a two-byte function placed in `.data`, on the stack and in mmap'd memory with and without `PROT_EXEC`, including permission added and removed with `mprotect`. Exit 66 = pass. Needs the rev 2 MMU: with `CMMC68_MMU_REV1` defined everything is executable and it exits 1 |
+| `copytest.c` | `copyin`/`copyout` test (the port's own, `cmmc68/copy_cmmc68.s`), through a pipe and `/dev/kmem`: data at every alignment of source and destination; faults that must be resolved (pages never touched, copy-on-write after fork); faults that must fail with EFAULT and change nothing (read-only page, program text, unmapped page); and the range check (kernel addresses, a buffer that runs past the end of user space or wraps). Exit 44 = pass. With the range check taken out of the kernel it fails at the kernel addresses |
 | `tctest.c` | PI/T timecounter test: the monotonic clock read 20,000 times across several hundred ticks never steps back, moves in steps far shorter than a tick, and times a loop of known length correctly. Exit 55 = pass |
 | `perftest.c` | Kernel microbenchmarks in CPU cycles (boot background, clock tick, syscall, fork, exec, faults, pipes, reads), then soft-float and libm costs from `/sbin/fptest` and the same operations on the MC68882 from `/sbin/fptest882`. Exit 99 = finished. See `PERFORMANCE.md` |
 | `fputest.c` | MC68882 test: libfp882's self-test, then per-LWP FPU state in the kernel (two processes alternating, a change of owner in the middle of an instruction, signal handlers, fork, exec, threads) and the cost of a change of owner. Exit 88 = pass; exit 89 = no FPU card (a child's first access ended in SIGBUS) |
@@ -36,6 +37,8 @@ Example:
 ./emu_run.py /tmp/tc/cmmc68-mram.bin 120 'init died=>'
 ./mktest.sh fputest.c /path/to/compile/CMMC68 /tmp/ft
 EXIT_ON='init died' ./emu_run.py /tmp/ft/cmmc68-mram.bin 200
+./mktest.sh copytest.c /path/to/compile/CMMC68 /tmp/cp
+EXIT_ON='init died' ./emu_run.py /tmp/cp/cmmc68-mram.bin 200
 ```
 
 `emu_run.py image seconds ['regex=>reply' ...]`. Environment variables:
@@ -83,21 +86,21 @@ test logs in again and counts it.
 The emulator has 3 MB more RAM than the standard machine, so the test
 first pins 3 MB in a tmpfs (`BALLAST_KB`). The whole run takes about six
 minutes. Results with the 4 MB kernel VA, `NPROC=40`, networking in
-the kernel and the 3.4 MB crunchbin (2026-12-22):
+the kernel and the 3.6 MB crunchbin (2026-12-22):
 
 | | Result |
 |---|---|
 | Idle, two logins | 516 KB kernel_map and 1060 KB kmem free; 1.3 MB of RAM free; probe 7 s |
-| users | 2 users (20 processes): 312 KB of RAM free, probe 63 s. With 3 (26 processes) the probe takes 132 s and the phase stops at its 120 s limit |
-| processes | fork fails at 34 sleeping processes. RAM is gone before that: 36 KB free at 24, and at 32 the statistics could not be read |
-| memory | 28 holders ran; at 30 a command could not be run |
-| Kernel VA, lowest | 268 KB kernel_map, 488 KB kmem |
+| users | 2 users (23 processes): 404 KB of RAM free, probe 68 s. With 3 (26 processes) the probe takes 140 s and the phase stops at its 120 s limit |
+| processes | fork fails at 38 sleeping processes. RAM is gone before that: 20 KB free at 24, and at 32 the statistics could not be read |
+| memory | 20 holders ran; at 22 a command could not be run |
+| Kernel VA, lowest | 276 KB kernel_map, 508 KB kmem |
 | After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.3 MB at the start (the rest is page cache) |
 
 So with the standard 4.5 MB of RAM, memory runs out a little before
 the process table does, and kernel VA is never the limit. Running out
 of memory ends in commands that fail, or in the kernel killing
-processes, which can include a login shell (twice in this run; getty
+processes, which can include a login shell (once in this run; getty
 brings the login back, and the test then kills the jobs that shell
 left behind); it did not hang or panic.
 

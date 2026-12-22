@@ -57,8 +57,6 @@ Everything below has been checked in the emulator.
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The userland itself is still soft-float: only programs linked with
   libfp882 use the FPU card, and such a program needs it.
-- Planned: a faster `movem.l` copyin/copyout, described under "Planned
-  work" in `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
 - The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
   the old memory map, where the kernel was loaded into RAM at boot.
@@ -73,9 +71,10 @@ Build the cross-toolchain first (one-time):
 ```
 
 `distribution` installs the headers and libraries the crunched roots
-link against. It ends with a `checkflist` failure, because the port has
-no set lists (`distrib/sets/lists/*/md.cmmc68`), but by then everything
-has been built and installed. `-u` skips the tree-wide `cleandir`.
+link against. Its last step, `checkflist`, compares what was installed
+with the set lists; the port's are `distrib/sets/lists/base/md.cmmc68`
+and `comp/md.cmmc68` (a header added to `sys/arch/cmmc68/include/Makefile`
+needs a line in the second). `-u` skips the tree-wide `cleandir`.
 
 Then use the wrapper script in the cmmc-68 top project directory (wip/not included):
 
@@ -217,7 +216,7 @@ allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
 memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 268 KB free and the kmem arena never less than 488 KB; that
+less than 276 KB free and the kmem arena never less than 508 KB; that
 room is meant for the buffer and vnode caches of a disk file system.
 RAM runs out at about the same process count as the table. What is
 free can be read at any time:
@@ -722,6 +721,7 @@ sys/arch/cmmc68/
                       are the shared m68k ones)
     pmap.c            Context-based pmap (see above)
     ctx_subr.s        Cross-context PTE access helpers
+    copy_cmmc68.s     copyin/copyout with plain moves and a range check
     machdep.c         cpu_startup, consinit, machine_reboot (via monitor)
     genassym.cf       Additions to the shared m68k genassym.cf
     intr.c            Vectored interrupt dispatch
@@ -838,6 +838,7 @@ small and unlikely to conflict.
 | `build.sh` | `MACHINE=cmmc68 MACHINE_ARCH=m68000` |
 | `share/mk/bsd.own.mk` | Adds cmmc68 to `MACHINES.m68000`. (Trunk itself now builds every m68000 machine without PIC or PIE, with the small 2005 jemalloc, and with a trimmed feature set, as the port did.) |
 | `tools/headerlist` | cmmc68 `disklabel.h`, `elf_machdep.h` |
+| `distrib/sets/lists/base/md.cmmc68`, `distrib/sets/lists/comp/md.cmmc68` | New files: the port's set lists (its headers, `fdformat`, the sysinst catalogs), so that `build.sh distribution` passes `checkflist` |
 
 ### Kernel: functional changes
 
@@ -848,6 +849,7 @@ small and unlikely to conflict.
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
 | `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
+| `sys/arch/m68k/m68k/copy.s` | `copyin` and `copyout` are left out under `__HAVE_M68K_MD_COPYINOUT` (two preprocessor lines), which the port defines in its `<machine/asm.h>` to supply its own (`cmmc68/copy_cmmc68.s`). The shared ones use `moves` through a data register; on this MMU a plain supervisor move gets the same checks except the user bit, which a range check replaces. | Optional (speed): `pread_4k` 83.1K → 67.0K cycles in the emulator, `cat` and `cp` 9% and 6% faster; more on a real 68010, which runs the new loop in loop mode. |
 | `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c`, `sys/crypto/blake2/blake2s.c` | Under `SELFTEST_ON_REQUEST` (set in the config's `CPPFLAGS`), the three boot-time self-tests run only when the port has set `selftest_requested`, and are named on the console as they run. The bootloader's `[t]est` key sets it. | Optional (speed): the tests take 10.4 s of every boot at 8 MHz. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
 | `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |

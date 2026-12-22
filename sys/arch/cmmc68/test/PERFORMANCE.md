@@ -179,16 +179,11 @@ would pay off:
   program, so fork cost grows with the size of the address space.
 - **System calls are ~2.8K cycles each,** so loops of small syscalls
   are expensive.
-- **copyin/copyout run at ~11.5 cycles per byte.** The shared `copy.s`
-  moves one long per `move.l`/`moves.l`/`dbf`, so about 47K of
-  `pread_4k`'s 85K is the copy to user space. A `movem.l` copy runs at
-  ~4.8 cycles per byte. The MMU lets supervisor accesses reach user
-  pages and applies write protection to them, so plain moves would
-  still honour copy-on-write. They would need an explicit check that
-  the range is below `VM_MAXUSER_ADDRESS`, a port-local fix so that
-  faults on user addresses are resolved against the user map (the
-  shared `trap()` sends supervisor data faults to `kernel_map`), and a
-  way to replace the shared `copy.s`.
+- **copyin/copyout ran at ~11.5 cycles per byte** with the shared
+  `copy.s`, which moves one long per `move.l`/`moves.l`/`dbf`: about
+  47K of `pread_4k`'s 85K was the copy to user space. Since 2026-12-22
+  the port has its own, at 7.5 cycles per byte in the emulator; see
+  "copyin/copyout" below.
 - **The shell itself is slow:** one trivial loop iteration costs 212K
   cycles in user mode.
 - **Floating point is software unless a program links libfp882:** a
@@ -506,30 +501,56 @@ worth their costs. Beyond about 20 s the boot is bound by what a page
 fault and a program start cost on this CPU, and only mapping MRAM
 directly changes that.
 
-## Planned work
+## copyin/copyout (2026-12-22)
 
-Decided, not yet done. Add a History row when each lands.
+The port's `copyin` and `copyout` (`cmmc68/copy_cmmc68.s`) replace
+the shared ones, which reach user memory with `moves` through a data
+register. On this MMU the kernel and the current process are in one
+map, and a supervisor access is checked like the user's own except
+for the U bit: unmapped pages and writes to read-only pages fault
+either way, so copy-on-write and the modified bit work with plain
+moves. What had to be added:
 
-**copyin/copyout with `movem.l`.** Expected: ~11.5 → ~4.8 cycles per
-byte, so `pread_4k` ~85.7K → ~58K cycles, with similar gains for pipe,
-`read`/`write` and exec argument copies. Plan:
+- A range check, in place of U: the user's buffer must end at or
+  below `VM_MAXUSER_ADDRESS`, or the call fails with EFAULT. Without
+  it a program could have the kernel read or write kernel memory.
+- In `buserr10`, a supervisor fault on a user address while
+  `pcb_onfault` is set is reported to `trap()` as a user data fault,
+  so that it is resolved in the process's map (the shared `trap()`
+  takes supervisor data faults to `kernel_map`).
+- Two preprocessor lines in the shared `copy.s` to leave its
+  `copyin`/`copyout` out. `copyinstr`, `copyoutstr` and the
+  ufetch/ustore functions are still the shared ones.
 
-- Port-local `copyin`/`copyout` (and `kcopy`-style variants as
-  needed) that use plain `movem.l`, relying on the MMU letting
-  supervisor accesses reach user pages and enforcing write protection
-  for them (check COW on hardware).
-- An explicit range check: the whole buffer must lie below
-  `VM_MAXUSER_ADDRESS`, failing with EFAULT, since the MMU no longer
-  rejects kernel addresses passed in from user space.
-- In `buserr10`, rewrite the function code in the frame `trap()` sees
-  to user data when the fault address is a user address and
-  `pcb_onfault` is set, so faults resolve against the user map (the
-  shared `trap()` sends supervisor data faults to `kernel_map`). This
-  follows the existing DF rewrite.
-- A small guard in the shared `sys/arch/m68k/m68k/copy.s` so the port
-  can supply its own routines. This is the only shared change.
-- DMA is not worth it here: user buffers would need wiring and
-  physical addresses.
+The loop is `move.l (a0)+,(a1)+` / `dbf`, not the `movem.l` that was
+planned. The MC68010 data sheet gives that pair 22 clocks an
+iteration in loop mode (table 7-8), 5.5 cycles per byte, against 4.8
+for `movem.l` with twelve registers, which would also need the
+registers saved and a second fault handler. The emulator does not
+model loop mode: going by `pread_4k`, it charges the 30 clocks of the
+two instructions run normally (7.5 per byte, as in the table under
+"Bus, DMA and FPU estimates"). So the figures here understate the
+real machine.
+
+| Metric | Shared `copy.s` | Port's own | |
+|---|---:|---:|---:|
+| `pread_4k` | 83,066 | 67,005 | -19% |
+| `catkb` | 44,662 | 40,720 | -9% |
+| `cpkb` | 17,591 | 16,520 | -6% |
+| `pipe_roundtrip` (1 byte) | 97,923 | 98,164 | |
+| `getpid` | 2,722 | 2,738 | |
+| `exec` | 4,944,000 | 4,960,000 | |
+
+`catkb`, `cpkb` and `exec` were measured on the same root image with
+a kernel built both ways; the other "shared" figures are the previous
+History row's. (`exec` was 4,784,000 before `fsck_ffs` and `mtree`
+made the program binary 147 KB larger.) Small copies gain nothing: a
+system call's arguments and a one-byte pipe write are a few
+longwords. `test/copytest.c` checks the copies,
+the faults and the range check; with the range check removed it fails.
+Not checked on hardware: that the MMU really faults a supervisor write
+to a read-only page. If it did not, copy-on-write would break under
+`copyout`, and `copytest` would show it ("cow parent changed").
 
 ## History
 
@@ -548,7 +569,8 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-21 | `e4fdbfa2c2b1` | Kernel VA 8 MB → 4 MB (user 7 MB → 11 MB), `ARG_MAX` 64 KB, 8 UBC windows instead of 32, `NPROC` 40. fork costs 4.6% more: a new context has 2,816 user PTEs to clear instead of 1,792. The UBC windows cost under 1%: `catkb` 44,745 with 8 windows, 44,330 with 32 (same kernel otherwise); `cpkb` 25,983 and 26,052. `pread_4k` 82,050, `pipe_roundtrip` 96,866 | 12,222 | 2,698 | 626,385 | 69,046 | 4,512,000 | 259,200,000 |
 | 2026-12-21 | `c8faa7f963b9` | IPv4, loopback, SLIP and PPP in the kernel; the rootfs crunchbin grows from 2.4 MB to 3.4 MB (12 more programs). The tick costs 23% more: the protocol timers now call TCP and IP. exec costs 6% more with the larger binary (`ls` 16,896,000, `ps` 15,456,000). Boot is 15% busier: two more device nodes, `ifconfig lo0` in the background, the larger binary. Free RAM at an idle login is about 300 KB lower (kernel about 90 KB; the rest was not broken down, and includes page cache of the larger binary). `cpkb` is not comparable: the binary no longer fits the 1 MB `/tmp`, so the copy stops early (18,129). `catkb` 44,463, `pread_4k` 82,937, `pipe_roundtrip` 97,422 | 15,017 | 2,744 | 632,714 | 69,781 | 4,768,000 | 297,120,000 |
 | 2026-12-22 | `c1ebdc535d36` | Crypto self-tests only on the bootloader's `[t]est` key (10.4 s of boot). `rcinit` replaces the shell steps of `/etc/rc` (7.8 s of boot). Login prompt 40.6 s → 22.4 s after reset. Kernel paths unchanged: `ls` 16,864,000, `ps` 15,392,000, `catkb` 44,732, `cpkb` 18,078, `pread_4k` 83,066, `pipe_roundtrip` 97,923 | 14,599 | 2,722 | 635,368 | 69,671 | 4,784,000 | 270,240,000 |
-| 2026-12-22 | (this commit) | Bootloader checks the initrd checksum on every boot (0.76 s). Test boot: `rcinit` reports it, `/etc/rc` runs `/etc/rc.test` (`fsck_ffs`, `mtree`). Login prompt 23.7 s after reset, 134 s on a test boot. Only the boot was measured | | | | | | |
+| 2026-12-22 | `aa6b743bc62a` | Bootloader checks the initrd checksum on every boot (0.76 s). Test boot: `rcinit` reports it, `/etc/rc` runs `/etc/rc.test` (`fsck_ffs`, `mtree`). Login prompt 23.7 s after reset, 134 s on a test boot. Only the boot was measured | | | | | | |
+| 2026-12-22 | (this commit) | Port's own `copyin`/`copyout` with plain moves in place of `moves`: `pread_4k` 83,066 → 67,005, `catkb` 44,662 → 40,720, `cpkb` 17,591 → 16,520. `exec` and `boot_to_shell_busy` are higher than two rows up because the program binary grew by `fsck_ffs` and `mtree` (exec 4,944,000 with the old copy routines and the same binary). `ls` 17,248,000, `ps` 15,712,000, `pipe_roundtrip` 98,164 | 14,482 | 2,738 | 638,482 | 70,109 | 4,960,000 | 273,280,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

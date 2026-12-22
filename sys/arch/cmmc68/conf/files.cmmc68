@@ -20,6 +20,7 @@ file	arch/cmmc68/cmmc68/autoconf.c
 file	arch/cmmc68/cmmc68/intr.c
 file	arch/cmmc68/cmmc68/pmap.c
 file	arch/cmmc68/cmmc68/ctx_subr.s
+file	arch/cmmc68/cmmc68/copy_cmmc68.s
 file	arch/cmmc68/cmmc68/mutex_stubs.s
 file	arch/cmmc68/cmmc68/muldi3_68010.s
 file	arch/cmmc68/cmmc68/udivdi3_68010.s

@@ -1,0 +1,293 @@
+/*
+ * Freestanding copyin()/copyout() test, run as /sbin/init.
+ * No libc, no %a5: raw syscalls only.  See README.md.
+ *
+ * The port's copyin() and copyout() (cmmc68/copy_cmmc68.s) touch user
+ * memory with plain supervisor moves, so the checks that "moves" used
+ * to get from the MMU are theirs to make.  This tests the copies and
+ * those checks, through read and write on a pipe (write = copyin,
+ * read = copyout) and pread on /dev/kmem (copyout):
+ *
+ *   1. data: every alignment of source and destination, lengths from
+ *      1 byte to more than a page, with the bytes around the
+ *      destination untouched;
+ *   2. faults that must be resolved: pages never touched (zero fill),
+ *      as source and as destination, and copy-on-write after fork;
+ *   3. faults that must fail with EFAULT and change nothing: a
+ *      read-only page, the program's text, an unmapped page (also as
+ *      the second page of a buffer);
+ *   4. the range check: kernel addresses, a buffer that runs past the
+ *      end of user space, one that wraps, and one that ends exactly
+ *      at the end of user space (allowed).
+ *
+ * Result is reported through the kernel's "init died" panic:
+ *   exit 44   all checks passed
+ *   exit 1    at least one check failed (each is printed)
+ */
+typedef unsigned long size_t;
+#define SYSCALL(name, num) \
+	__asm__(".text\n.globl " #name "\n" #name ":\n" \
+	    "\tmovel #" #num ",%d0\n\ttrap #0\n\tbccs 1f\n\tnegl %d0\n1:\trts\n")
+SYSCALL(sys_exit, 1);
+SYSCALL(sys_read, 3);
+SYSCALL(sys_write, 4);
+SYSCALL(sys_open, 5);
+SYSCALL(sys_munmap, 73);
+SYSCALL(sys_mprotect, 74);
+SYSCALL(sys_pread, 173);
+SYSCALL(sys_mmap, 197);
+SYSCALL(sys_wait4, 449);
+SYSCALL(sys_pipe2, 453);
+/* fork: d1 != 0 in the child */
+__asm__(".text\n.globl sys_fork\nsys_fork:\n"
+    "\tmovel #2,%d0\n\ttrap #0\n\tbccs 1f\n\tnegl %d0\n\trts\n"
+    "1:\ttstl %d1\n\tbeqs 2f\n\tmoveq #0,%d0\n2:\trts\n");
+int sys_exit(int) __attribute__((noreturn));
+int sys_read(int, void *, size_t);
+int sys_write(int, const void *, size_t);
+int sys_open(const char *, int, int);
+int sys_munmap(void *, size_t);
+int sys_mprotect(void *, size_t, int);
+/* fd, buf, nbyte, pad, 64-bit offset as two longs (big endian) */
+int sys_pread(int, void *, size_t, int, long, unsigned long);
+long sys_mmap(void *, size_t, int, int, int, long, long, long);
+int sys_wait4(int, int *, int, void *);
+int sys_pipe2(int *, int);
+int sys_fork(void);
+
+#define	EFAULT		14
+#define	PAGE		4096
+#define	USER_END	0xB00000UL	/* CMMC68_USER_END */
+#define	KTEXT		0xB00000UL	/* kernel text, through /dev/kmem */
+#define	KDATA		0xC10000UL	/* somewhere in the kernel's data */
+
+static int con = -1, bad, p[2], kmem;
+
+static void puts_(const char *s)
+{ const char *e = s; while (*e) e++; sys_write(con, s, e - s); }
+static void puthex(unsigned long v)
+{ static const char h[] = "0123456789abcdef"; char b[9]; int i;
+  for (i = 0; i < 8; i++) b[i] = h[(v >> (28 - 4 * i)) & 15]; b[8] = 0;
+  puts_(b); }
+
+static void
+fail(const char *what, unsigned long a, unsigned long b)
+{
+
+	puts_("TEST: FAILED: "); puts_(what); puts_(" 0x"); puthex(a);
+	puts_(" 0x"); puthex(b); puts_("\r\n");
+	bad++;
+}
+
+static void
+want(const char *what, long got, long wanted)
+{
+
+	if (got != wanted)
+		fail(what, got, wanted);
+}
+
+static char *
+anon(size_t len)
+{
+	long a = sys_mmap(0, len, 3, 0x1000 | 0x0002, -1, 0, 0, 0);
+
+	if (a < 0 && a > -4096) {
+		puts_("TEST: mmap failed\r\n");
+		sys_exit(2);
+	}
+	return (char *)a;
+}
+
+static unsigned char
+pat(unsigned i)
+{
+
+	return (unsigned char)(i * 7 + (i >> 8) + 1);
+}
+
+/* 1. Data through the pipe, at every alignment. */
+static void
+data(void)
+{
+	static const int lens[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17,
+	    63, 64, 65, 255, 256, 257, 1023, 4095, 4096, 4097, 4099 };
+	static char src[PAGE + 16], dst[PAGE + 32];
+	unsigned l, so, d, i;
+	int n;
+
+	for (l = 0; l < sizeof(lens) / sizeof(lens[0]); l++) {
+		n = lens[l];
+		for (so = 0; so < 4; so++) {
+			for (d = 0; d < 4; d++) {
+				for (i = 0; i < (unsigned)n; i++)
+					src[so + i] = pat(i + so + d);
+				for (i = 0; i < sizeof(dst); i++)
+					dst[i] = 0x5a;
+				if (sys_write(p[1], src + so, n) != n ||
+				    sys_read(p[0], dst + 8 + d, n) != n) {
+					fail("pipe", n, so * 4 + d);
+					return;
+				}
+				for (i = 0; i < 8 + d; i++)
+					if (dst[i] != 0x5a)
+						break;
+				if (i != 8 + d)
+					fail("before", n, so * 4 + d);
+				for (i = 0; i < (unsigned)n; i++)
+					if ((unsigned char)dst[8 + d + i] !=
+					    pat(i + so + d))
+						break;
+				if (i != (unsigned)n)
+					fail("data", n, so * 4 + d);
+				for (i = 8 + d + n; i < sizeof(dst); i++)
+					if (dst[i] != 0x5a)
+						break;
+				if (i != sizeof(dst))
+					fail("after", n, so * 4 + d);
+			}
+		}
+	}
+	puts_("TEST: data done\r\n");
+}
+
+static int
+same(const char *a, const char *b, size_t n)
+{
+
+	while (n--)
+		if (*a++ != *b++)
+			return 0;
+	return 1;
+}
+
+/* 2. Faults that the copy has to get resolved. */
+static void
+resolved(void)
+{
+	char *ref = anon(3 * PAGE), *fresh, *cow;
+	int pid, st, i;
+
+	/* reference: three pages of kernel text into touched memory */
+	for (i = 0; i < 3 * PAGE; i++)
+		ref[i] = 1;
+	want("kmem ref", sys_pread(kmem, ref, 3 * PAGE, 0, 0, KTEXT), 3 * PAGE);
+
+	/* copyout to pages never touched, starting mid-page and odd */
+	fresh = anon(5 * PAGE);
+	want("zfod out", sys_pread(kmem, fresh + PAGE - 1001, 3 * PAGE, 0, 0,
+	    KTEXT), 3 * PAGE);
+	if (!same(fresh + PAGE - 1001, ref, 3 * PAGE))
+		fail("zfod out data", 0, 0);
+
+	/* copyin from pages never touched: zeros */
+	fresh = anon(2 * PAGE);
+	want("zfod in", sys_write(p[1], fresh + PAGE - 100, 200), 200);
+	want("zfod in read", sys_read(p[0], ref, 200), 200);
+	for (i = 0; i < 200; i++)
+		if (ref[i] != 0)
+			break;
+	if (i != 200)
+		fail("zfod in data", i, ref[i]);
+	want("kmem ref", sys_pread(kmem, ref, 3 * PAGE, 0, 0, KTEXT), 3 * PAGE);
+
+	/* copy-on-write: the child's copyout must not reach the parent */
+	cow = anon(3 * PAGE);
+	for (i = 0; i < 3 * PAGE; i++)
+		cow[i] = 0x33;
+	pid = sys_fork();
+	if (pid == 0) {
+		if (sys_pread(kmem, cow, 3 * PAGE, 0, 0, KTEXT) != 3 * PAGE ||
+		    !same(cow, ref, 3 * PAGE))
+			sys_exit(1);
+		sys_exit(0);
+	}
+	if (pid < 0 || sys_wait4(pid, &st, 0, 0) != pid || st != 0)
+		fail("cow child", pid, st);
+	for (i = 0; i < 3 * PAGE; i++)
+		if (cow[i] != 0x33)
+			break;
+	if (i != 3 * PAGE)
+		fail("cow parent changed", i, cow[i]);
+	/* and the parent's own write to the pages it now shares */
+	want("cow parent", sys_pread(kmem, cow, 3 * PAGE, 0, 0, KTEXT),
+	    3 * PAGE);
+	if (!same(cow, ref, 3 * PAGE))
+		fail("cow parent data", 0, 0);
+	puts_("TEST: resolved faults done\r\n");
+}
+
+/* 3. Faults that have to fail, and 4. the range check. */
+static void
+refused(void)
+{
+	char *ro = anon(PAGE), *hole = anon(2 * PAGE);
+	extern char _start[];
+	unsigned long text0 = *(unsigned long *)_start;
+	int i;
+
+	for (i = 0; i < PAGE; i++)
+		ro[i] = 0x44;
+	want("mprotect", sys_mprotect(ro, PAGE, 1), 0);
+	want("ro out", sys_pread(kmem, ro, 64, 0, 0, KTEXT), -EFAULT);
+	want("ro in", sys_write(p[1], ro, 64), 64);
+	want("ro in read", sys_read(p[0], hole, 64), 64);
+	for (i = 0; i < PAGE; i++)
+		if (ro[i] != 0x44)
+			break;
+	if (i != PAGE)
+		fail("ro changed", i, ro[i]);
+
+	want("text out", sys_pread(kmem, _start, 64, 0, 0, KTEXT), -EFAULT);
+	if (*(unsigned long *)_start != text0)
+		fail("text changed", *(unsigned long *)_start, text0);
+
+	want("munmap", sys_munmap(hole + PAGE, PAGE), 0);
+	want("hole out", sys_pread(kmem, hole + PAGE, 64, 0, 0, KTEXT),
+	    -EFAULT);
+	want("hole in", sys_write(p[1], hole + PAGE, 64), -EFAULT);
+	want("half out", sys_pread(kmem, hole + PAGE - 32, 64, 0, 0, KTEXT),
+	    -EFAULT);
+	want("half in", sys_write(p[1], hole + PAGE - 32, 64), -EFAULT);
+
+	/* kernel addresses: text, data, device space */
+	want("ktext in", sys_write(p[1], (void *)KTEXT, 64), -EFAULT);
+	want("kdata in", sys_write(p[1], (void *)KDATA, 64), -EFAULT);
+	want("kdata out", sys_pread(kmem, (void *)KDATA, 64, 0, 0, KTEXT),
+	    -EFAULT);
+	want("io in", sys_write(p[1], (void *)0xFD9000UL, 4), -EFAULT);
+	/* the top of the stack is mapped: to the end is fine, past it not */
+	want("end in", sys_write(p[1], (void *)(USER_END - 16), 16), 16);
+	want("end read", sys_read(p[0], hole, 16), 16);
+	want("past in", sys_write(p[1], (void *)(USER_END - 16), 32), -EFAULT);
+	want("past out", sys_pread(kmem, (void *)(USER_END - 16), 32, 0, 0,
+	    KTEXT), -EFAULT);
+	want("wrap in", sys_write(p[1], (void *)0xFFFFFFF0UL, 32), -EFAULT);
+	want("high in", sys_write(p[1], (void *)0xFF001000UL, 32), -EFAULT);
+	/* nothing may be left in the pipe by the refused writes */
+	want("probe", sys_write(p[1], "x", 1), 1);
+	want("probe read", sys_read(p[0], hole, 64), 1);
+	puts_("TEST: refused faults done\r\n");
+}
+
+int
+cmain(void)
+{
+
+	con = sys_open("/dev/console", 2, 0);
+	kmem = sys_open("/dev/kmem", 0, 0);
+	if (kmem < 0 || sys_pipe2(p, 0) < 0) {
+		puts_("TEST: setup failed\r\n");
+		sys_exit(2);
+	}
+	data();
+	resolved();
+	refused();
+	puts_(bad ? "TEST: FAILED\r\n" : "TEST: passed\r\n");
+	sys_exit(bad ? 1 : 44);
+}
+__asm__(".text\n.globl _start\n_start:\n\tjsr cmain\n1:\tbras 1b\n");
+/* NetBSD ELF note: required by the kernel's native ELF probe */
+__asm__(".section .note.netbsd.ident,\"a\",@note\n\t.p2align 2\n"
+    "\t.long 7\n\t.long 4\n\t.long 1\n\t.ascii \"NetBSD\\0\\0\"\n"
+    "\t.long 1199000500\n\t.text\n");

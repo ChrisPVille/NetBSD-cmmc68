@@ -184,6 +184,13 @@ ASENTRY_NOPROFILE(start)
  * would be handled as reads and loop forever.  Clearing it here keeps
  * that test right without changing shared code; the exception frame
  * itself is left alone.
+ *
+ * The function code in that SSW is rewritten too, in one case: a
+ * supervisor fault on a user address while pcb_onfault is set.  That
+ * is copyin() or copyout() (copy_cmmc68.s) touching user memory with
+ * plain moves.  The shared trap() resolves supervisor data faults in
+ * kernel_map, so it is told "user data", which is what the access
+ * stands for.
  */
 ENTRY_NOPROFILE(buserr10)
 GLOBAL(addrerr10)
@@ -224,9 +231,20 @@ GLOBAL(addrerr10)
 	rte				| rerun the faulted bus cycle
 Lnotio:
 	tstl	_C_LABEL(nofault)	| kernel probing for a bus error?
-	jeq	Lismmuflt		| no: MMU fault
+	jeq	1f			| no: MMU fault
 	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
 	jne	_ASM_LABEL(buserr_common) | yes: real bus error
+1:	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
+	jeq	Lismmuflt		| no
+	cmpl	#CMMC68_USER_END,%d1	| on a user address?
+	jcc	Lismmuflt		| no
+	GET_CURPCB(%a0)
+	tstl	%a0@(PCB_ONFAULT)	| in a copy to or from user space?
+	jeq	Lismmuflt		| no
+	moveq	#~7,%d0			| SSW function code: user data
+	andl	%d0,%sp@
+	moveq	#FC_USERD,%d0
+	orl	%d0,%sp@
 Lismmuflt:
 	movl	#T_MMUFLT,%sp@-		| MMU fault
 	jra	_ASM_LABEL(faultstkadj)	| and deal with it
