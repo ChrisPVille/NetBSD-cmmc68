@@ -22,12 +22,17 @@
  *
  * Each step is named on the console as it starts, on the line that rc
  * began, because a whole boot has to fit a 24 line terminal.
+ *
+ * Exit status: 0, 1 if a mount failed, or 2 on a test boot ("t" at
+ * the bootloader's prompt, sysctl machdep.selftest), for which rc then
+ * runs /etc/rc.test.  Asking here saves rc a program.
  */
 
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #include <fs/tmpfs/tmpfs_args.h>
 
@@ -142,8 +147,8 @@ main(void)
 	static const char *files[] = {
 		"/var/run/utmpx", "/var/log/wtmpx", "/var/log/lastlogx",
 	};
-	size_t i;
-	int fd;
+	size_t i, len;
+	int fd, test;
 
 	(void)umask(0);
 
@@ -167,5 +172,11 @@ main(void)
 	}
 
 	background();
-	return failed;
+	if (failed)
+		return 1;
+	len = sizeof(test);
+	if (sysctlbyname("machdep.selftest", &test, &len, NULL, 0) == 0 &&
+	    test != 0)
+		return 2;
+	return 0;
 }

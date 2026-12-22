@@ -118,7 +118,7 @@ def main():
     ap.add_argument("--single", action="store_true",
                     help="boot single user by default")
     ap.add_argument("--no-checksum", action="store_true",
-                    help="do not record a kernel checksum")
+                    help="do not record checksums")
     ap.add_argument("--out", default=".", help="output directory")
     a = ap.parse_args()
 
@@ -132,7 +132,8 @@ def main():
             "CMMC68_BOOT_ROOT_INITRD", "CMMC68_BOOT_SINGLE",
             "CMMC68_MRAM_MAGIC", "BH_KERN_SIZE", "BH_RAMDISK_SIZE",
             "BH_BAUD", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
-            "BH_INITRD_SIZE", "BH_ROOTFS_SIZE", "BH_FLAGS", "BH_KERN_SUM"]
+            "BH_INITRD_SIZE", "BH_ROOTFS_SIZE", "BH_FLAGS", "BH_KERN_SUM",
+            "BH_INITRD_SUM"]
     missing = [n for n in need if n not in d]
     if missing:
         die("%s: missing %s" % (a.header, ", ".join(missing)))
@@ -189,10 +190,16 @@ def main():
 
     # Pad to 16 bytes (the bootloader sums 16-byte blocks)
     kbin += bytes((-ksize) & 15)
-    ksum = 0
-    if not a.no_checksum:
-        for (w,) in struct.iter_unpack(">I", kbin):
-            ksum = (ksum + w) & 0xFFFFFFFF
+
+    def sum32(blob):
+        if a.no_checksum:
+            return 0
+        s = 0
+        for (w,) in struct.iter_unpack(">I", blob):
+            s += w
+        return s & 0xFFFFFFFF
+
+    ksum = sum32(kbin)
 
     # ---- Root images ----
     def load_fs(path, slot_size, label):
@@ -201,7 +208,9 @@ def main():
         fs = rd(path)
         if len(fs) > slot_size:
             die("%s is %d bytes, slot is %d" % (label, len(fs), slot_size))
-        return fs
+        # Pad to 16 bytes, like the kernel, for the bootloader's sum
+        # (of the initrd)
+        return fs + bytes((-len(fs)) & 15)
 
     initrd = load_fs(a.initrd, d["MRAM_INITRD_SIZE"], "initrd")
     rootfs = load_fs(a.rootfs, d["MRAM_ROOTFS_SIZE"], "rootfs")
@@ -226,6 +235,8 @@ def main():
     be32(hdr, d["BH_ROOTFS_SIZE"], len(rootfs))
     be32(hdr, d["BH_FLAGS"], flags)
     be32(hdr, d["BH_KERN_SUM"], ksum)
+    isum = sum32(initrd)
+    be32(hdr, d["BH_INITRD_SUM"], isum)
 
     # ---- Write ----
     os.makedirs(a.out, exist_ok=True)
@@ -269,6 +280,7 @@ def main():
     print("  kernel: text+rodata %d, .data image %d, memsz %d, "
           "SRAM %d, checksum 0x%08x"
           % (data_off, ksize - data_off, memsz, sram_need, ksum))
+    print("  initrd: checksum 0x%08x" % isum)
     print("  default root: %s%s, console %d baud"
           % (a.default_root, ", single user" if a.single else "",
              d["CMMC68_CONS_BAUD"]))

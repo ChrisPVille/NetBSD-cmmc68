@@ -16,9 +16,13 @@ from there. Nothing is downloaded at boot.
 Everything below has been checked in the emulator.
 
 **Works**
-- Boot from MRAM: the bootloader checks the kernel checksum and offers
-  a root choice (initrd/rootfs/single). The kernel runs in place, with
-  text read-only in MRAM.
+- Boot from MRAM: the bootloader checks the checksums of the kernel
+  and the initrd and offers a root choice (initrd/rootfs/single). The
+  kernel runs in place, with text read-only in MRAM.
+- Test boot (`t` at the bootloader's prompt): the kernel runs its
+  crypto self-tests and the rootfs checks itself with `fsck_ffs` and
+  an `mtree` list of every program's checksum. `sh /etc/rc.test` runs
+  the rootfs check at any time.
 - Reboot through the monitor, including after a panic.
 - Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
   console/tty, and the FPU card (MC68881 or MC68882) and the NES sound
@@ -39,7 +43,7 @@ Everything below has been checked in the emulator.
 - Multi-user boot to a login on the DUART console at 38400 baud.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
-- Static crunched roots: the initrd (22 programs) and the rootfs (83,
+- Static crunched roots: the initrd (22 programs) and the rootfs (85,
   with make, Lua, mandoc and file transfer; see "Root File Systems"). Both are read-only, with tmpfs on `/tmp`,
   `/var` and `/dev`.
 
@@ -94,7 +98,8 @@ The wrapper runs `sys/arch/cmmc68/stand/mkmram.py`, which writes:
 
 `mkmram.py` reads the layout from `cmmc68_mem.h` and the section
 boundaries from the kernel ELF. It fills in the bootloader header
-(sizes, default root, flags, kernel checksum) and refuses images that
+(sizes, default root, flags, checksums of the kernel and the initrd)
+and refuses images that
 don't fit their slot. Useful options:
 
 - `--default-root initrd|rootfs`
@@ -220,7 +225,8 @@ free can be read at any time:
 ```
 # sysctl machdep
 machdep.kva_free = 516
-machdep.kmem_free = 1068
+machdep.kmem_free = 1064
+machdep.selftest = 0
 ```
 
 (KB; this is an idle login.) The budget is in `include/param.h`. Other
@@ -318,10 +324,13 @@ process limit.
    reboot goes back through the monitor.
 2. **Bootloader** (`stand/boot/boot.S`, 4 KB, PIC, never writes to MRAM):
    1. Sets the console to 38400 8N1.
-   2. Validates the header magic and the kernel checksum.
+   2. Validates the header magic and the kernel checksum (0.65 s; a
+      bad kernel stops the boot), then the initrd checksum (0.76 s;
+      `Initrd: checksum MISMATCH` is a warning, because the rootfs
+      may be what is wanted).
    3. Gives a ~1.5 s prompt: `[i]nitrd [r]ootfs [s]ingle [t]est`. `t`
-      makes the kernel run its crypto self-tests (10 s), which it
-      otherwise skips.
+      is a test boot, for an image as built or a machine in doubt:
+      see "Test boot" below.
    4. Copies the kernel .data image to SRAM 0x800000.
    5. Writes the static map into all 128 contexts:
       - text: MRAM, RO
@@ -356,9 +365,47 @@ process limit.
    fast), and building it takes 2.5 to 6.6 s of CPU, so nothing waits
    for it.
 
-The login prompt comes 22.4 s after reset in the emulator (it was
+The login prompt comes 23.7 s after reset in the emulator (it was
 40.6 s before `rcinit` and the self-tests on request); see "Boot
 time" in `sys/arch/cmmc68/test/PERFORMANCE.md` for where they go.
+
+### Test boot
+
+`t` at the bootloader's prompt sets a boot flag (`sysctl
+machdep.selftest` is then 1) that turns on what a normal boot skips
+for time:
+
+```
+Self-tests: entropy pool (Keccak), random generator (SHA-256 Hash_DRBG), passed
+Self-test: BLAKE2s
+...
+Starting NetBSD/cmmc68: /tmp /var /dev directories logins
+Test: root file system (fsck_ffs) ok
+Test: root files (mtree) ok
+```
+
+- The kernel's crypto self-tests: 10.4 s.
+- `/etc/rc.test`, on the rootfs only (the initrd has the bootloader's
+  checksum on every boot). `rcinit` exits 2 on a test boot and
+  `/etc/rc` then runs the script; `sh /etc/rc.test` runs it at any
+  other time.
+  - `fsck_ffs -fn /dev/rmd0` checks the file system's structure
+    without writing: 7.6 s. Output in `/var/log/fsck.log`.
+  - `mtree -e -p / -f /etc/root.mtree` compares every program and
+    data file with a list that the image build writes (type, size,
+    link count, CRC): 95 s, nearly all of it the CRC of the 3.6 MB
+    program binary at 140 cycles a byte. Output in
+    `/var/log/mtree.log`. `/etc`, `/root`, `/var`, `/tmp`, `/dev` and
+    `/mnt` are not in the list (`rootfs/mtree.exclude`), because their
+    contents are expected to change, and files the list does not have
+    are not an error.
+
+A failed test says `FAILED: see` and the log's name, and the boot goes
+on to the login prompt, which comes 134 s after reset. This test reads
+files through the file system, so it will work unchanged when the root
+is on a disk. In the emulator a directory entry pointed at the wrong
+inode failed the first test, and one changed byte in the program
+binary failed the second.
 
 The default root and single-user mode come from header flags written by
 `mkmram.py`. A key pressed at the prompt overrides them.
@@ -368,10 +415,10 @@ The default root and single-user mode come from header flags written by
 Both images are big-endian FFS with 4 KB blocks, mounted **read-only**
 from MRAM:
 
-- `distrib/cmmc68/initrd/`: a static crunchbin of 21 boot essentials
+- `distrib/cmmc68/initrd/`: a static crunchbin of 22 boot essentials
   (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
   rescue root.
-- `distrib/cmmc68/rootfs/`: a static crunchbin of 83 programs.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of 85 programs.
   This is the default root. Beyond the initrd set and the usual
   utilities (cp, mv, ps, df, sed, awk, grep, find, diff, less, bc, ...)
   it has:
@@ -706,6 +753,7 @@ distrib/cmmc68/extra/
     lrz/, lsz/, lrzsz/  Build rz and sz for the crunchbin
 distrib/cmmc68/pppd/  pppd without OpenSSL and libpcap
 distrib/cmmc68/rcinit/  What /etc/rc does at boot, as one program
+distrib/cmmc68/common/rc.test  The rootfs integrity test of a test boot
 distrib/cmmc68/common/
     etc.rc, gettytab, master.passwd, remote, ppp.options, ...
 etc/etc.cmmc68/ttys   Console getty (std.38400)

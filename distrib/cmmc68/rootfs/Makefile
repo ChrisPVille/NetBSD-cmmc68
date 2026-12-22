@@ -45,6 +45,7 @@ IMAGEDEPENDS+=	${CRUNCHBIN} \
 		${NETBSDSRCDIR}/etc/group \
 		${.CURDIR}/../common/master.passwd \
 		${.CURDIR}/../common/etc.rc \
+		${.CURDIR}/../common/rc.test \
 		${.CURDIR}/../common/gettytab \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
 		${.CURDIR}/../common/motd \
@@ -80,6 +81,24 @@ MTREECONF+=	etcdev.spec
 CLEANFILES+=	etcdev.spec
 etcdev.spec: ${MAKEDEVSPEC}
 	${TOOL_SED} -e 's,^\./dev/,./etc/dev/,' ${MAKEDEVSPEC} > ${.TARGET}
+
+# /etc/root.mtree: what /etc/rc.test checks the programs and data
+# files against (type, size, link count, CRC).  Not in it: the
+# directories whose contents are expected to change.  The programs are
+# hard links to one file, and mtree would read it once for each, so
+# only the first link to a file keeps its CRC.
+ROOTMTREE=	${WORKDIR}/etc/root.mtree
+IMAGEPREBUILD=	rm -f ${ROOTMTREE}; \
+	( cd ${WORKDIR} && ${TOOL_MTREE} -c -k type,size,nlink,link,cksum \
+	    -p . -X ${.CURDIR}/mtree.exclude ) | ${TOOL_MTREE} -C \
+	    -k type,size,nlink,link,cksum | ${TOOL_AWK} ' \
+	    $$2 != "type=file" { sub(/ nlink=[0-9]+/, "") } \
+	    / nlink=[0-9]+/ && !/ nlink=1 / { \
+		match($$0, / cksum=[0-9]+/); \
+		if (seen[substr($$0, RSTART, RLENGTH)]++) \
+			sub(/ cksum=[0-9]+/, "") } \
+	    { print }' > ${ROOTMTREE}.tmp && \
+	    mv ${ROOTMTREE}.tmp ${ROOTMTREE}
 
 .include "${DISTRIBDIR}/common/Makefile.image"
 

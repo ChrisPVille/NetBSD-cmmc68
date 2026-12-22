@@ -1,0 +1,7 @@
+./dev
+./etc
+./mnt
+./root
+./tmp
+./var
+./.profile

@@ -35,6 +35,7 @@ PROG	bin/test	bin/[
 # /sbin
 PROG	sbin/chown	sbin/chgrp
 PROG	sbin/dmesg
+PROG	sbin/fsck_ffs
 PROG	sbin/ifconfig
 PROG	sbin/init
 PROG	sbin/mknod
@@ -102,6 +103,7 @@ PROG	usr/bin/xargs
 PROG	usr/sbin/chat
 SPECIAL	chat		srcdir	external/bsd/ppp/usr.sbin/chat
 PROG	usr/sbin/dev_mkdb
+PROG	usr/sbin/mtree
 PROG	usr/sbin/pppd
 SPECIAL	pppd		srcdir	distrib/cmmc68/pppd
 PROG	usr/bin/nice
@@ -119,6 +121,8 @@ LIBS	libhack.o -L${MANDOCLIBDIR} -lmandoc -llua -ledit -lcurses -lterminfo -luti
 COPY	${CURDIR}/../common/master.passwd			etc/master.passwd
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${CURDIR}/../common/etc.rc			etc/rc		555
+# The integrity test of a test boot; the Makefile writes etc/root.mtree
+COPY	${CURDIR}/../common/rc.test			etc/rc.test	555
 COPY	${CURDIR}/../common/gettytab			etc/gettytab
 COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
 COPY	${CURDIR}/../common/motd				etc/motd

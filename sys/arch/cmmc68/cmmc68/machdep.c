@@ -349,6 +349,12 @@ SYSCTL_SETUP(sysctl_machdep_setup, "sysctl machdep subtree setup")
 	    SYSCTL_DESCR("Free kmem arena address space, KB"),
 	    sysctl_machdep_kvafree, 0, &kmem, 0,
 	    CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+	/* rcinit(8) reads this: on a test boot /etc/rc runs /etc/rc.test */
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT,
+	    CTLTYPE_INT, "selftest",
+	    SYSCTL_DESCR("Test boot (t at the bootloader's prompt)"),
+	    NULL, 0, &selftest_requested, 0,
+	    CTL_MACHDEP, CTL_CREATE, CTL_EOL);
 }
 
 /*

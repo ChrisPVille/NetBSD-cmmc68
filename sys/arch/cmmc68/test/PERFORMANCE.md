@@ -451,9 +451,19 @@ Not built, read from the timeline:
 | Before | 40.63 |
 | Crypto self-tests only when the bootloader's `[t]est` key asks | 30.23 |
 | `rcinit` in place of the shell steps of `/etc/rc`, with the background work started at priority 20 | 22.44 |
+| Initrd checksum in the bootloader on every boot (0.76 s); test boot support in `rcinit` and `/etc/rc`, `fsck_ffs` and `mtree` in the rootfs (0.5 s) | 23.74 |
 
-The timeline now: bootloader 2.9 s, kernel to `init` 5.3 s, `init` and
-the rc shell 5.7 s, `rcinit` 3.9 s, gettys 4.7 s.
+The timeline now: bootloader 3.6 s, kernel to `init` 5.3 s, `init` and
+the rc shell 5.8 s, `rcinit` 4.1 s, gettys 4.9 s.
+
+A test boot (`t` at the bootloader's prompt) reaches the login prompt
+at 134 s: the crypto self-tests take 10.4 s, `fsck_ffs -fn` of the
+rootfs 7.6 s, and `mtree` 95 s. Of those 95 s, 64 s are the CRC loop
+of `mtree` itself, over the 3.6 MB program binary (140 cycles a
+byte), and the rest is reading the file. The bootloader's 32-bit sum
+of the whole 5 MB rootfs slot took 3.0 s when it was tried there; it
+is not used because it only works for a root image in MRAM, and it
+does not say which file is bad.
 
 **Tried and taken out: programs run in place from MRAM.** The MRAM
 page that holds a file's block was entered into the file's page list
@@ -537,7 +547,8 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-19 | `3b6be92b737f` | Tick cost: `tc_windup()` every fifth tick (`TC_TICK=5`), 68010 `atomic_*` operations and `__udivdi3`, no yield when nothing else is runnable. `user_cpu_avail` 87.93% → 92.50% | 12,009 | 2,678 | 598,819 | 69,031 | 4,480,000 | 256,640,000 |
 | 2026-12-21 | `e4fdbfa2c2b1` | Kernel VA 8 MB → 4 MB (user 7 MB → 11 MB), `ARG_MAX` 64 KB, 8 UBC windows instead of 32, `NPROC` 40. fork costs 4.6% more: a new context has 2,816 user PTEs to clear instead of 1,792. The UBC windows cost under 1%: `catkb` 44,745 with 8 windows, 44,330 with 32 (same kernel otherwise); `cpkb` 25,983 and 26,052. `pread_4k` 82,050, `pipe_roundtrip` 96,866 | 12,222 | 2,698 | 626,385 | 69,046 | 4,512,000 | 259,200,000 |
 | 2026-12-21 | `c8faa7f963b9` | IPv4, loopback, SLIP and PPP in the kernel; the rootfs crunchbin grows from 2.4 MB to 3.4 MB (12 more programs). The tick costs 23% more: the protocol timers now call TCP and IP. exec costs 6% more with the larger binary (`ls` 16,896,000, `ps` 15,456,000). Boot is 15% busier: two more device nodes, `ifconfig lo0` in the background, the larger binary. Free RAM at an idle login is about 300 KB lower (kernel about 90 KB; the rest was not broken down, and includes page cache of the larger binary). `cpkb` is not comparable: the binary no longer fits the 1 MB `/tmp`, so the copy stops early (18,129). `catkb` 44,463, `pread_4k` 82,937, `pipe_roundtrip` 97,422 | 15,017 | 2,744 | 632,714 | 69,781 | 4,768,000 | 297,120,000 |
-| 2026-12-22 | (this commit) | Crypto self-tests only on the bootloader's `[t]est` key (10.4 s of boot). `rcinit` replaces the shell steps of `/etc/rc` (7.8 s of boot). Login prompt 40.6 s → 22.4 s after reset. Kernel paths unchanged: `ls` 16,864,000, `ps` 15,392,000, `catkb` 44,732, `cpkb` 18,078, `pread_4k` 83,066, `pipe_roundtrip` 97,923 | 14,599 | 2,722 | 635,368 | 69,671 | 4,784,000 | 270,240,000 |
+| 2026-12-22 | `c1ebdc535d36` | Crypto self-tests only on the bootloader's `[t]est` key (10.4 s of boot). `rcinit` replaces the shell steps of `/etc/rc` (7.8 s of boot). Login prompt 40.6 s → 22.4 s after reset. Kernel paths unchanged: `ls` 16,864,000, `ps` 15,392,000, `catkb` 44,732, `cpkb` 18,078, `pread_4k` 83,066, `pipe_roundtrip` 97,923 | 14,599 | 2,722 | 635,368 | 69,671 | 4,784,000 | 270,240,000 |
+| 2026-12-22 | (this commit) | Bootloader checks the initrd checksum on every boot (0.76 s). Test boot: `rcinit` reports it, `/etc/rc` runs `/etc/rc.test` (`fsck_ffs`, `mtree`). Login prompt 23.7 s after reset, 134 s on a test boot. Only the boot was measured | | | | | | |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

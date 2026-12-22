@@ -14,8 +14,11 @@
  * Boot steps:
  *   1. DUART channel A at 38400 8N1, banner.
  *   2. Validate the NetBSD MRAM descriptor in the header and (if the
- *      builder recorded one) the kernel checksum.
- *   3. ~1 s prompt: i = initrd root, r = rootfs root, s = single user.
+ *      builder recorded them) the kernel and initrd checksums.  A bad
+ *      kernel stops the boot; a bad initrd is reported.
+ *   3. ~1 s prompt: i = initrd root, r = rootfs root, s = single user,
+ *      t = test (the kernel runs its self-tests, /etc/rc checks the
+ *      root file system).
  *   4. Copy the kernel .data image from MRAM to SRAM (CMMC68_KDATA_PA).
  *   5. Write the static part of the map into EVERY MMU context (the MMU
  *      is off, so this is the only time any context can be written
@@ -132,9 +135,10 @@ img_name:
     .long   0                               /* BH_ROOTFS_SIZE */
     .long   0                               /* BH_FLAGS */
     .long   0                               /* BH_KERN_SUM */
+    .long   0                               /* BH_INITRD_SUM */
 
-    /* 0x15C-0x1FF: Reserved, zero-padded */
-    .space  0x200 - 0x15C
+    /* 0x160-0x1FF: Reserved, zero-padded */
+    .space  0x200 - 0x160
 
 /* ======================================================================
  * CODE — 0x200 to 0xFFF
@@ -192,26 +196,30 @@ code_start:
     /* ---- Kernel checksum (32-bit sum of longwords), if recorded ---- */
     lea     str_sum(%pc), %a0
     bsr     puts
-    lea     str_nosum(%pc), %a0
     move.l  BH_KERN_SUM(%a6), %d6
-    beq.s   .Lsum_done
     lea     MRAM_KERN_OFF(%a6), %a0
     move.l  BH_KERN_SIZE(%a6), %d0
-    add.l   #15, %d0
-    lsr.l   #4, %d0                         /* 16-byte blocks (builder pads) */
-    moveq   #0, %d1
-.Lsum:
-    add.l   (%a0)+, %d1
-    add.l   (%a0)+, %d1
-    add.l   (%a0)+, %d1
-    add.l   (%a0)+, %d1
-    subq.l  #1, %d0
-    bne.s   .Lsum
-    cmp.l   %d6, %d1
+    bsr     sum_check
     bne     err_sum
-    lea     str_ok(%pc), %a0
-.Lsum_done:
+
+    /*
+     * ---- Initrd checksum.  The rescue root is small enough to check
+     * on every boot; a mismatch is reported and the boot goes on,
+     * because the rootfs may be what is wanted.  (The rootfs is too
+     * big for that: /etc/rc checks it on a test boot.) ----
+     */
+    move.l  BH_INITRD_SIZE(%a6), %d0
+    beq.s   .Lno_initrd
+    lea     str_isum(%pc), %a0
     bsr     puts
+    move.l  BH_INITRD_SUM(%a6), %d6
+    move.l  %a6, %a0
+    add.l   #MRAM_INITRD_OFF, %a0
+    bsr     sum_check
+    beq.s   .Lno_initrd
+    lea     str_bad(%pc), %a0
+    bsr     puts
+.Lno_initrd:
 
     /* ---- Root selection prompt (~1 s) ---- */
     move.l  BH_FLAGS(%a6), %d7
@@ -416,6 +424,33 @@ fill_seq:
     rts
 
 /* ----------------------------------------------------------------------
+ * sum_check — compare the 32-bit sum of the longwords at (%a0), %d0
+ * bytes (the builder pads to 16), with %d6.  Prints "ok", or "not
+ * recorded" when %d6 is 0, and returns with Z set; on a mismatch prints
+ * nothing and returns with Z clear.  Clobbers %d0, %d1, %a0.
+ * ---------------------------------------------------------------------- */
+sum_check:
+    tst.l   %d6
+    beq.s   3f
+    add.l   #15, %d0
+    lsr.l   #4, %d0                         /* 16-byte blocks */
+    moveq   #0, %d1
+1:  add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    add.l   (%a0)+, %d1
+    subq.l  #1, %d0
+    bne.s   1b
+    sub.l   %d6, %d1
+    bne.s   4f
+    lea     str_ok(%pc), %a0
+    bra.s   2f
+3:  lea     str_nosum(%pc), %a0
+2:  bsr.s   puts
+    moveq   #0, %d1
+4:  rts
+
+/* ----------------------------------------------------------------------
  * Errors: report and stay put (power-cycle or reset into the monitor
  * and re-download the image).
  * ---------------------------------------------------------------------- */
@@ -451,9 +486,9 @@ puts:
  * ---------------------------------------------------------------------- */
 str_banner:
 #ifdef CMMC68_MMU_REV1
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.8 (MMU rev 1)\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.9 (MMU rev 1)\r\n\0"
 #else
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.8\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v0.9\r\n\0"
 #endif
 str_sum:
     .ascii  "Kernel: checksum \0"
@@ -461,6 +496,10 @@ str_ok:
     .ascii  "ok\r\n\0"
 str_nosum:
     .ascii  "not recorded\r\n\0"
+str_isum:
+    .ascii  "Initrd: checksum \0"
+str_bad:
+    .ascii  "MISMATCH\r\n\0"
 str_load:
     .ascii  "Kernel: copying data, page tables\0"
 str_prompt:

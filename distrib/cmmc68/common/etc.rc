@@ -15,12 +15,24 @@
 # each step on the line begun here.  It is one program because every
 # program started costs most of a second at 8 MHz; its source,
 # distrib/cmmc68/rcinit/rcinit.c, says what each step is for.
+#
+# rcinit exits 2 on a test boot ("t" at the bootloader's prompt).  The
+# rootfs then checks itself with /etc/rc.test; the rescue image has no
+# such script, because the bootloader checks its checksum on every boot.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
 echo -n "Starting NetBSD/cmmc68:"
-rcinit || exit 1
+rcinit
+case $? in
+0)	test=;;
+2)	test=/etc/rc.test;;
+*)	exit 1;;
+esac
 echo " logins"
+if [ -n "$test" ] && [ -f $test ]; then
+	. $test
+fi
 
 exit 0

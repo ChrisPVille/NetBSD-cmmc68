@@ -189,6 +189,7 @@
 #define	BH_ROOTFS_SIZE		0x150	/* bytes of rootfs.fs (0 = slot empty) */
 #define	BH_FLAGS		0x154	/* default CMMC68_BOOT_* flags */
 #define	BH_KERN_SUM		0x158	/* 32-bit sum of netbsd.bin longwords (0 = skip) */
+#define	BH_INITRD_SUM		0x15C	/* same for initrd.fs */
 #define	CMMC68_MRAM_MAGIC	0x4E424D52	/* "NBMR" */
 
 #endif /* _CMMC68_MEM_H_ */

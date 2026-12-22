@@ -8,6 +8,7 @@
 ./etc
 ./etc/dev
 ./etc/ppp
+./etc/root.mtree		type=file mode=0444
 ./lib
 ./libexec
 ./mnt

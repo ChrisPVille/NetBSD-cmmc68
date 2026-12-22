@@ -1,0 +1,33 @@
+#!/bin/sh
+#
+# Integrity test of the cmmc68 rootfs.  /etc/rc runs it on a test boot
+# ("t" at the bootloader's prompt); "sh /etc/rc.test" runs it at any
+# time.
+#
+# 1. fsck_ffs -fn: the file system's own structure, without changing it
+#    (-f: check although it is marked clean).
+# 2. mtree: every program and data file against /etc/root.mtree, which
+#    the image build writes: type, size, link count and CRC.  /etc,
+#    /root, /var, /tmp, /dev and /mnt are not in it: what is in them
+#    is expected to change.  Files that the list does not have are
+#    not an error (-e).
+#
+# Each test names itself, then says "ok" or "FAILED" and where its
+# output is.
+
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+echo -n "Test: root file system (fsck_ffs) "
+if fsck_ffs -fn /dev/rmd0 > /var/log/fsck.log 2>&1; then
+	echo ok
+else
+	echo "FAILED: see /var/log/fsck.log"
+fi
+
+echo -n "Test: root files (mtree) "
+if mtree -e -p / -f /etc/root.mtree > /var/log/mtree.log 2>&1; then
+	echo ok
+else
+	echo "FAILED: see /var/log/mtree.log"
+fi
