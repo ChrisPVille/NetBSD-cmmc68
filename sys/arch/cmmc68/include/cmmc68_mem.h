@@ -79,6 +79,10 @@
 #define	CMMC68_FPU_VPN		0xFD6
 #define	CMMC68_SND_PA		0xFD7000	/* NES sound card, one page */
 #define	CMMC68_DUART_PA		0xFD9000
+/* further serial cards: jumper J4 sets A12 and A13 */
+#define	CMMC68_DUART1_PA	0xFD8000
+#define	CMMC68_DUART2_PA	0xFDA000
+#define	CMMC68_DUART3_PA	0xFDB000
 #define	CMMC68_PIT_PA		0xFDC000
 
 /* ------------------------------------------------------------------ */

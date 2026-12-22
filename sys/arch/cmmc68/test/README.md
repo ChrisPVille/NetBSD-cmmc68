@@ -19,6 +19,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `perf.py` | Performance suite driver: `perf.py micro` runs perftest, `perf.py system` times shell workloads on the rootfs |
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `multiuser.py` | Multi-user load test on the full root image: logs in on both DUART channels and loads the machine until it reaches a limit (users running loops and pipelines, sleeping processes, memory), recording free kernel VA, free RAM and response time at each step, and checks that both logins answer afterwards. See "Load test" below |
+| `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
 | `spec` | mtree spec for the test root (`/dev/console`, `/dev/mem`, `/dev/kmem`, `/sbin/init`, optional `/sbin/fptest` and `/sbin/fptest882`) |
 
@@ -81,20 +82,61 @@ test logs in again and counts it.
 
 The emulator has 3 MB more RAM than the standard machine, so the test
 first pins 3 MB in a tmpfs (`BALLAST_KB`). The whole run takes about six
-minutes. Results with the 4 MB kernel VA and `NPROC=40` (2026-12-21):
+minutes. Results with the 4 MB kernel VA, `NPROC=40`, networking in
+the kernel and the 3.4 MB crunchbin (2026-12-21):
 
 | | Result |
 |---|---|
-| Idle, two logins | 692 KB kernel_map and 1140 KB kmem free; probe 6 s |
-| users | 3 users (22 processes): 524 KB and 712 KB free, probe 106 s. With 4 the process table is full and commands fail with EAGAIN. Probe time grows by about 30-45 s per user, each of which keeps the CPU busy |
-| processes | fork fails at 34 sleeping processes (41 in all). RAM is nearly gone by then: 24 KB free at 32, and the kernel killed one `ps` for lack of memory. Kernel VA: 436 KB and 616 KB free |
-| memory | the kernel killed a shell ("out of swap") with 30 holders; two login shells were among the casualties over the run and getty brought the logins back |
-| After each phase | both logins answer; free RAM returns to about 1.3 MB of the 1.6 MB at the start (the rest is page cache) |
+| Idle, two logins | 516 KB kernel_map and 1068 KB kmem free; 1.3 MB of RAM free; probe 6 s |
+| users | 2 users (20 processes): 144 KB of RAM free, probe 66 s. With 3 a command could not be run, and the probe took 157 s |
+| processes | fork fails at 34 sleeping processes. RAM is gone before that: 20 KB free at 24, and at 32 the statistics could not be read |
+| memory | 20 holders ran; at 22 a command could not be run |
+| Kernel VA, lowest | 268 KB kernel_map, 496 KB kmem |
+| After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.3 MB at the start (the rest is page cache) |
 
-So with the standard 4.5 MB of RAM, memory and the process table run
-out at about the same point, and kernel VA never falls below 420 KB.
-Running out of memory ends in the kernel killing processes, which can
-include a login shell; it did not hang or panic.
+So with the standard 4.5 MB of RAM, memory runs out a little before
+the process table does, and kernel VA is never the limit. Running out
+of memory ends in commands that fail, or in the kernel killing
+processes, which can include a login shell (getty brings the login
+back, and the test then kills the jobs that shell left behind); it did
+not hang or panic.
+
+Before networking and the larger crunchbin (commit `e4fdbfa2c2b1`) the
+machine had 1.6 MB free at the start of this test instead of 1.3 MB,
+and 3 users ran with a probe time of 106 s.
+
+## Network test
+
+```sh
+./nettest.py /path/to/obj/image/cmmc68-mram.bin
+```
+
+`nettest.py` needs the full root image. It logs in on the console and
+is itself the far end of one other serial line of the machine:
+
+| Step | What the machine does | What the script does |
+|---|---|---|
+| loopback | `ping 127.0.0.1` | |
+| modem | `chat` sends `ATZ` and `ATDT5551234` and waits for `OK` and `CONNECT` | answers like a Hayes modem |
+| tip | `tip` to the line, `ATI`, `~.` | answers `OK` |
+| ppp | `pppd` dials with `chat`, then brings up `ppp0` and pings the peer three times | modem, then LCP and IPCP (it refuses field compression, header compression and name server options), then ICMP echo replies |
+| slip | `ifconfig sl0 create`, `slattach`, `ifconfig`, three pings | ICMP echo replies in SLIP framing |
+
+The line is `ttyd2`, the first channel of a second serial card, when
+the emulator has one, which it shows by announcing a `DUART2 Channel A`
+PTY. The emulator in the hardware repository has one DUART; there the
+test uses `ttyd1` and stops the getty that runs on it. SLIP is last
+because `slattach` leaves the line in the SLIP discipline for as long
+as anything has it open, and on `ttyd1` the stopped getty does.
+
+All five steps pass on both lines (2026-12-21). A ping takes about
+220 ms over SLIP and 330 ms over PPP at 38400 baud in the emulator,
+which polls its PTYs; the 84-byte packet alone is 22 ms each way.
+
+The second serial card was tested with a copy of the emulator that had
+a second DUART at an address from the environment. The kernel attached
+`duart1` at 0xFD8000, 0xFDA000 and 0xFDB000, and this test passed on
+`ttyd2` with the card at the first two.
 
 Notes:
 

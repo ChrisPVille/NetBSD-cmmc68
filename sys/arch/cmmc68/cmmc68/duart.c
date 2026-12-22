@@ -4,7 +4,8 @@
  * MC68681 DUART (Dual Universal Asynchronous Receiver/Transmitter)
  * driver for CMMC68.
  *
- * Two independent serial channels with tty integration.
+ * Two independent serial channels per chip with tty integration; one
+ * chip per serial card.
  * Interrupt-driven RX with ring buffer (hard intr fills,
  * soft intr drains to line discipline).
  *
@@ -34,9 +35,16 @@
  */
 struct duart_chan {
 	struct tty *tty;
-	int channel;			/* 0 = A, 1 = B */
+	volatile uint8_t *regs;		/* this channel's MR/SR/CR/data */
 	uint8_t tx_int;			/* IMR bit for TX */
 	uint8_t rx_int;			/* IMR bit for RX */
+	uint8_t op_rts;			/* output port bit: RTS */
+	uint8_t ip_cts;			/* input port bit: CTS */
+	uint8_t rts;			/* RTS is asserted */
+	uint8_t mr1, mr2, csr;		/* what the chip has now */
+	uint8_t brgsets;		/* rate generator sets this
+					   channel's speed is in; 0: closed */
+	bool console;			/* the kernel console's channel */
 	/* RX ring buffer: filled in hard intr, drained in soft intr */
 	uint16_t rbuf[DUART_RING_SIZE];	/* (status << 8) | data */
 	volatile u_int rbget;
@@ -44,22 +52,28 @@ struct duart_chan {
 };
 
 /*
- * Softc for the DUART (one device, two channels)
+ * Softc: one per MC68681, two channels each.  The tty minor number is
+ * unit * 2 + channel, so duart0 has ttyd0 and ttyd1 and a second card
+ * has ttyd2 and ttyd3.
  */
 struct duart_softc {
 	device_t sc_dev;
+	volatile uint8_t *sc_regs;
 	struct duart_chan sc_chan[2];
 	uint8_t sc_imr;			/* shadow of IMR */
+	uint8_t sc_acr;			/* shadow of ACR */
 	void *sc_si;			/* softint cookie */
 };
 
-/* There is only one DUART on CMMC68 */
-static struct duart_softc *duart_sc;
+#define	DUART_UNIT(dev)	(minor(dev) >> 1)
+#define	DUART_CHAN(dev)	(minor(dev) & 1)
 
 static int duart_match(device_t, cfdata_t, void *);
 static void duart_attach(device_t, device_t, void *);
 static void duart_soft(void *);
-void duart_intr(void);
+struct duart_chan;
+static void duart_release_speed(struct duart_chan *);
+void duart_intr(int);
 
 CFATTACH_DECL_NEW(duart, sizeof(struct duart_softc),
     duart_match, duart_attach, NULL, NULL);
@@ -96,17 +110,7 @@ const struct cdevsw duart_cdevsw = {
 static void duartstart(struct tty *);
 static int duartparam(struct tty *, struct termios *);
 
-/*
- * Channel register access helpers.
- * Channel A: MR at 0x01, SR at 0x03, CR at 0x05, DAT at 0x07
- * Channel B: MR at 0x11, SR at 0x13, CR at 0x15, DAT at 0x17
- */
-static inline volatile uint8_t *
-duart_chbase(int channel)
-{
-	return DUART_REGS + (channel ? 0x10 : 0x00);
-}
-
+/* Channel register offsets from the channel's base */
 #define CH_MR	0x01	/* Mode Register (MR1/MR2 auto-pointer) */
 #define CH_SR	0x03	/* Status Register (read) */
 #define CH_CSR	0x03	/* Clock Select Register (write) */
@@ -115,107 +119,179 @@ duart_chbase(int channel)
 #define CH_THR	0x07	/* TX Holding Register (write) */
 
 /*
- * Program the chip and initialise the softc: reset both channels, 8N1 at
- * DUART_CONS_BAUD (see duartreg.h), install the interrupt vector, enable
- * channel A RX+TX (A is also the polled kernel console: duart_cnputc
- * spins on TxRDY and a TX reset clears TxRDY until TX is re-enabled) and
- * channel B RX (its TX is enabled on open), all interrupts masked.
+ * Speeds of the chip's rate generator with the 3.6864 MHz crystal.
+ * ACR[7] selects one of two sets for both channels together, so two
+ * channels of one chip can only run speeds that share a set: 38400
+ * and 19200 exclude each other.
+ */
+static const struct {
+	int speed;
+	uint8_t csr;		/* code, the same for RX and TX */
+	uint8_t sets;		/* 1: set 1 (ACR[7]=0), 2: set 2 */
+} duart_speeds[] = {
+	{ 38400, 0xCC, 1 },
+	{ 19200, 0xCC, 2 },
+	{ 9600, 0xBB, 3 },
+	{ 4800, 0x99, 3 },
+	{ 2400, 0x88, 3 },
+	{ 1200, 0x66, 3 },
+	{ 600, 0x55, 3 },
+	{ 300, 0x44, 3 },
+	{ 110, 0x11, 3 },
+};
+/* the set DUART_BAUD_ACR selects, which has the console's speed */
+#define	DUART_CONS_BRGSET	((DUART_BAUD_ACR & ACR_BRG_SET2) ? 2 : 1)
+
+/*
+ * Program the chip and initialise the softc: 8N1 at DUART_CONS_BAUD on
+ * both channels, the interrupt vector, all interrupts masked.  Unit 0
+ * channel A is the polled kernel console and is already running, so it
+ * is not reset (duart_cnputc spins on TxRDY, and a TX reset clears
+ * TxRDY until TX is enabled again); the other channels are reset and
+ * stay disabled until they are opened.
  */
 static void
-duart_setup(struct duart_softc *sc)
+duart_setup(struct duart_softc *sc, int unit)
 {
-	volatile uint8_t *du = DUART_REGS;
+	volatile uint8_t *du = sc->sc_regs;
 	volatile uint8_t *ch;
 	extern char intrhand_autovec[];
 	int i;
 
 	du[DU_IMR] = 0;
+	sc->sc_imr = 0;
+	sc->sc_acr = DUART_BAUD_ACR;
+	du[DU_ACR] = sc->sc_acr;
+	du[DU_OPCR] = 0;		/* OP0-OP7 are plain outputs */
+	du[DU_ROPBC] = 0xff;		/* all high: RTS negated */
+
 	for (i = 0; i < 2; i++) {
 		struct duart_chan *dc = &sc->sc_chan[i];
-		dc->channel = i;
+
+		dc->regs = ch = du + (i ? 0x10 : 0x00);
 		dc->rbget = dc->rbput = 0;
 		dc->tx_int = (i == 0) ? INT_TXA : INT_TXB;
 		dc->rx_int = (i == 0) ? INT_RXA : INT_RXB;
+		dc->op_rts = (i == 0) ? 0x01 : 0x02;	/* OP0, OP1 */
+		dc->ip_cts = (i == 0) ? 0x01 : 0x02;	/* IP0, IP1 */
+		dc->mr1 = MR1_CS8 | MR1_PNONE;
+		dc->mr2 = MR2_STOP1;
+		dc->csr = DUART_BAUD_CSR;
+		dc->console = (unit == 0 && i == 0);
+		duart_release_speed(dc);
 
-		ch = duart_chbase(i);
-		ch[CH_CR] = CR_RST_MR;		/* Reset MR pointer */
-		ch[CH_CR] = CR_RST_RX;		/* Reset receiver */
-		ch[CH_CR] = CR_RST_TX;		/* Reset transmitter */
-		ch[CH_CR] = CR_RST_ERR;	/* Reset error status */
-
-		/* Configure 8N1 */
-		ch[CH_CR] = CR_RST_MR;		/* Point to MR1 */
-		ch[CH_MR] = MR1_CS8 | MR1_PNONE; /* MR1: 8-bit, no parity */
-		ch[CH_MR] = MR2_STOP1;		/* MR2: 1 stop bit */
+		if (!dc->console) {
+			ch[CH_CR] = CR_RST_RX;
+			ch[CH_CR] = CR_RST_TX;
+			ch[CH_CR] = CR_RST_ERR;
+		}
+		ch[CH_CR] = CR_RST_MR;		/* point to MR1 */
+		ch[CH_MR] = dc->mr1;
+		ch[CH_MR] = dc->mr2;
+		ch[CH_CSR] = dc->csr;
 	}
 
-	/* Baud rate selection (see duartreg.h for table) */
-	du[DU_ACR] = DUART_BAUD_ACR;
-	du[DU_CSRA] = DUART_BAUD_CSR;
-	du[DU_CSRB] = DUART_BAUD_CSR;
+	/* Each chip answers the interrupt acknowledge with its own vector */
+	du[DU_IVR] = DUART_VEC + unit;
+	vec_set_entry(DUART_VEC + unit, intrhand_autovec);
 
-	/* Interrupt vector */
-	du[DU_IVR] = DUART_VEC;
-	vec_set_entry(DUART_VEC, intrhand_autovec);
-
-	duart_chbase(0)[CH_CR] = CR_ENA_RX | CR_ENA_TX;
-	duart_chbase(1)[CH_CR] = CR_ENA_RX;
-
-	sc->sc_imr = 0;
-	du[DU_IMR] = 0;
-
-	/* Set up softint for RX processing */
 	sc->sc_si = softint_establish(SOFTINT_SERIAL, duart_soft, sc);
-
-	duart_sc = sc;
-}
-
-/* ------------------------------------------------------------------ */
-
-static int
-duart_match(device_t parent, cfdata_t cf, void *aux)
-{
-	return duart_sc == NULL;
-}
-
-static void
-duart_attach(device_t parent, device_t self, void *aux)
-{
-	struct duart_softc *sc = device_private(self);
-
-	sc->sc_dev = self;
-	duart_setup(sc);
-	aprint_normal(": MC68681 DUART, 2 channels\n");
-	mainbus_note(self);
 }
 
 /* ------------------------------------------------------------------ */
 
 /*
- * Get softc and channel from minor device number.
- * minor 0 = channel A, minor 1 = channel B.
+ * The first card is where the bootloader and the console expect it.
+ * At the other addresses the card's jumpers can select, make sure that
+ * what answers is a DUART: its interrupt vector register reads back
+ * what was written.
  */
+static int
+duart_match(device_t parent, cfdata_t cf, void *aux)
+{
+	struct mainbus_attach_args *ma = aux;
+	volatile uint8_t *du = (volatile uint8_t *)ma->ma_pa;
+
+	if (ma->ma_pa == CMMC68_DUART_PA)
+		return 1;
+	du[DU_IVR] = 0x55;
+	if (du[DU_IVR] != 0x55)
+		return 0;
+	du[DU_IVR] = 0xaa;
+	return du[DU_IVR] == 0xaa;
+}
+
+static void
+duart_attach(device_t parent, device_t self, void *aux)
+{
+	struct mainbus_attach_args *ma = aux;
+	struct duart_softc *sc = device_private(self);
+	int unit = device_unit(self);
+
+	sc->sc_dev = self;
+	sc->sc_regs = (volatile uint8_t *)ma->ma_pa;
+	if (unit >= DUART_NUNITS) {
+		aprint_normal(": no interrupt vector for this unit\n");
+		return;
+	}
+	duart_setup(sc, unit);
+	aprint_normal(": MC68681 DUART, ttyd%d and ttyd%d\n",
+	    unit * 2, unit * 2 + 1);
+	mainbus_note(self);
+}
+
+/* ------------------------------------------------------------------ */
+
+static inline struct duart_softc *
+duart_getsc(dev_t dev)
+{
+	struct duart_softc *sc;
+
+	sc = device_lookup_private(&duart_cd, DUART_UNIT(dev));
+	if (sc == NULL || sc->sc_si == NULL)
+		return NULL;
+	return sc;
+}
+
 static inline struct duart_chan *
 duart_getchan(dev_t dev)
 {
-	int unit = minor(dev);
-	if (duart_sc == NULL || unit > 1)
-		return NULL;
-	return &duart_sc->sc_chan[unit];
+	struct duart_softc *sc = duart_getsc(dev);
+
+	return sc == NULL ? NULL : &sc->sc_chan[DUART_CHAN(dev)];
+}
+
+/*
+ * A closed channel does not hold the card to a set of speeds, except
+ * the console's: kernel messages go out at the console speed whether
+ * anything has the line open or not.
+ */
+static void
+duart_release_speed(struct duart_chan *dc)
+{
+	dc->brgsets = dc->console ? DUART_CONS_BRGSET : 0;
+}
+
+/* RTS: the output port pins are the complement of the register bits. */
+static void
+duart_rts(struct duart_softc *sc, struct duart_chan *dc, int on)
+{
+	sc->sc_regs[on ? DU_SOPBC : DU_ROPBC] = dc->op_rts;
+	dc->rts = on;
 }
 
 int
 duartopen(dev_t dev, int flags, int mode, struct lwp *l)
 {
+	struct duart_softc *sc = duart_getsc(dev);
 	struct duart_chan *dc = duart_getchan(dev);
-	struct duart_softc *sc = duart_sc;
-	volatile uint8_t *du = DUART_REGS;
-	volatile uint8_t *ch;
+	volatile uint8_t *du;
 	struct tty *tp;
 	int error;
 
 	if (dc == NULL)
 		return ENXIO;
+	du = sc->sc_regs;
 
 	tp = dc->tty;
 	if (tp == NULL) {
@@ -245,15 +321,18 @@ duartopen(dev_t dev, int flags, int mode, struct lwp *l)
 		duartparam(tp, &tp->t_termios);
 		ttsetwater(tp);
 
-		/* Enable TX and RX on this channel */
-		ch = duart_chbase(dc->channel);
-		ch[CH_CR] = CR_ENA_TX | CR_ENA_RX;
+		/* Enable TX and RX on this channel, assert RTS */
+		dc->regs[CH_CR] = CR_ENA_TX | CR_ENA_RX;
+		duart_rts(sc, dc, 1);
 
 		/* Enable RX interrupt */
 		sc->sc_imr |= dc->rx_int;
 		du[DU_IMR] = sc->sc_imr;
 
-		/* No modem control — always assert carrier */
+		/*
+		 * The card has no carrier detect or DTR lines, only RTS
+		 * and CTS: carrier is always on.
+		 */
 		tp->t_state |= TS_CARR_ON;
 	}
 	ttyunlock(tp);
@@ -268,6 +347,7 @@ duartopen(dev_t dev, int flags, int mode, struct lwp *l)
 			/* Disable RX interrupt if nobody else has it open */
 			sc->sc_imr &= ~dc->rx_int;
 			du[DU_IMR] = sc->sc_imr;
+			duart_release_speed(dc);
 		}
 		return error;
 	}
@@ -278,10 +358,10 @@ duartopen(dev_t dev, int flags, int mode, struct lwp *l)
 int
 duartclose(dev_t dev, int flags, int mode, struct lwp *l)
 {
+	struct duart_softc *sc = duart_getsc(dev);
 	struct duart_chan *dc = duart_getchan(dev);
-	struct duart_softc *sc = duart_sc;
-	volatile uint8_t *du = DUART_REGS;
 	struct tty *tp;
+	int s;
 
 	if (dc == NULL)
 		return ENXIO;
@@ -292,9 +372,19 @@ duartclose(dev_t dev, int flags, int mode, struct lwp *l)
 
 	(*tp->t_linesw->l_close)(tp, flags);
 
-	/* Disable TX interrupt */
-	sc->sc_imr &= ~dc->tx_int;
-	du[DU_IMR] = sc->sc_imr;
+	/*
+	 * Mask the channel's interrupts and negate RTS.  The receiver
+	 * and transmitter stay enabled: unit 0 channel A is the kernel
+	 * console, and the others are harmless with their interrupts
+	 * masked.
+	 */
+	s = spltty();
+	sc->sc_imr &= ~(dc->tx_int | dc->rx_int);
+	sc->sc_regs[DU_IMR] = sc->sc_imr;
+	duart_release_speed(dc);
+	splx(s);
+	if (tp->t_cflag & HUPCL)
+		duart_rts(sc, dc, 0);
 
 	ttyclose(tp);
 
@@ -329,6 +419,7 @@ int
 duartioctl(dev_t dev, u_long cmd, void *data, int flags, struct lwp *l)
 {
 	struct duart_chan *dc = duart_getchan(dev);
+	struct duart_softc *sc;
 	struct tty *tp;
 	int error;
 
@@ -344,7 +435,41 @@ duartioctl(dev_t dev, u_long cmd, void *data, int flags, struct lwp *l)
 	if (error != EPASSTHROUGH)
 		return error;
 
-	return EPASSTHROUGH;
+	/*
+	 * Modem lines: the card has RTS and CTS.  DTR, DSR and carrier
+	 * do not exist and read as on.
+	 */
+	sc = duart_getsc(dev);
+	switch (cmd) {
+	case TIOCSBRK:
+		dc->regs[CH_CR] = CR_START_BRK;
+		break;
+	case TIOCCBRK:
+		dc->regs[CH_CR] = CR_STOP_BRK;
+		break;
+	case TIOCSDTR:
+	case TIOCCDTR:
+		break;
+	case TIOCMSET:
+		duart_rts(sc, dc, (*(int *)data & TIOCM_RTS) != 0);
+		break;
+	case TIOCMBIS:
+		if (*(int *)data & TIOCM_RTS)
+			duart_rts(sc, dc, 1);
+		break;
+	case TIOCMBIC:
+		if (*(int *)data & TIOCM_RTS)
+			duart_rts(sc, dc, 0);
+		break;
+	case TIOCMGET:
+		*(int *)data = TIOCM_LE | TIOCM_DTR | TIOCM_DSR | TIOCM_CAR |
+		    (dc->rts ? TIOCM_RTS : 0) |
+		    ((sc->sc_regs[DU_IP] & dc->ip_cts) ? 0 : TIOCM_CTS);
+		break;
+	default:
+		return EPASSTHROUGH;
+	}
+	return 0;
 }
 
 void
@@ -385,16 +510,85 @@ duartpoll(dev_t dev, int events, struct lwp *l)
 /* ------------------------------------------------------------------ */
 
 /*
- * Set serial parameters (baud rate, data bits, parity, stop bits).
- * Called from tty layer when termios changes.
+ * Set speed, character size, parity, stop bits and RTS/CTS flow
+ * control.  Called from the tty layer when termios changes.
+ *
+ * With CRTSCTS the chip does the flow control by itself: the receiver
+ * negates RTS while its FIFO is full, and the transmitter waits for
+ * CTS.
  */
 static int
 duartparam(struct tty *tp, struct termios *t)
 {
-	/*
-	 * For now only DUART_CONS_BAUD 8N1 is supported (the rate is fixed
-	 * at attach).  Accept any request silently.
-	 */
+	struct duart_softc *sc = duart_getsc(tp->t_dev);
+	struct duart_chan *dc = &sc->sc_chan[DUART_CHAN(tp->t_dev)];
+	struct duart_chan *other = &sc->sc_chan[!DUART_CHAN(tp->t_dev)];
+	uint8_t mr1, mr2, acr, sets;
+	u_int i;
+	int s;
+
+	if (t->c_ispeed != 0 && t->c_ispeed != t->c_ospeed)
+		return EINVAL;
+	if (t->c_ospeed == 0) {
+		/* B0 means hang up; there is no line to do it with */
+		i = 0;
+		sets = dc->brgsets;
+	} else {
+		for (i = 0; i < __arraycount(duart_speeds); i++)
+			if (duart_speeds[i].speed == t->c_ospeed)
+				break;
+		if (i == __arraycount(duart_speeds))
+			return EINVAL;
+		sets = duart_speeds[i].sets;
+		/* the other channel's speed has to be in the same set */
+		if (other->brgsets != 0 && (sets & other->brgsets) == 0)
+			return EINVAL;
+	}
+
+	switch (t->c_cflag & CSIZE) {
+	case CS5:	mr1 = MR1_CS5; break;
+	case CS6:	mr1 = MR1_CS6; break;
+	case CS7:	mr1 = MR1_CS7; break;
+	default:	mr1 = MR1_CS8; break;
+	}
+	if ((t->c_cflag & PARENB) == 0)
+		mr1 |= MR1_PNONE;
+	else if (t->c_cflag & PARODD)
+		mr1 |= MR1_PODD;
+	mr2 = (t->c_cflag & CSTOPB) ? MR2_STOP2 : MR2_STOP1;
+	if (t->c_cflag & CRTSCTS) {
+		mr1 |= MR1_RXRTS;
+		mr2 |= MR2_TXCTS;
+	}
+
+	s = spltty();
+	if (t->c_ospeed != 0) {
+		dc->brgsets = sets;
+		if (other->brgsets != 0)
+			sets &= other->brgsets;
+		/* keep the set the chip is in if this speed is in it */
+		acr = sc->sc_acr;
+		if ((sets & ((acr & ACR_BRG_SET2) ? 2 : 1)) == 0)
+			acr ^= ACR_BRG_SET2;
+		if (acr != sc->sc_acr) {
+			sc->sc_acr = acr;
+			sc->sc_regs[DU_ACR] = acr;
+		}
+		if (dc->csr != duart_speeds[i].csr) {
+			dc->csr = duart_speeds[i].csr;
+			dc->regs[CH_CSR] = dc->csr;
+		}
+	}
+	/* Only touch the mode registers when something changes */
+	if (mr1 != dc->mr1 || mr2 != dc->mr2) {
+		dc->mr1 = mr1;
+		dc->mr2 = mr2;
+		dc->regs[CH_CR] = CR_RST_MR;
+		dc->regs[CH_MR] = mr1;
+		dc->regs[CH_MR] = mr2;
+	}
+	splx(s);
+
 	tp->t_ispeed = t->c_ispeed;
 	tp->t_ospeed = t->c_ospeed;
 	tp->t_cflag = t->c_cflag;
@@ -408,17 +602,13 @@ duartparam(struct tty *tp, struct termios *t)
 static void
 duartstart(struct tty *tp)
 {
+	struct duart_softc *sc = duart_getsc(tp->t_dev);
 	struct duart_chan *dc;
-	struct duart_softc *sc = duart_sc;
-	volatile uint8_t *du = DUART_REGS;
-	volatile uint8_t *ch;
 	int s, c;
 
 	if (sc == NULL)
 		return;
-
-	dc = &sc->sc_chan[minor(tp->t_dev)];
-	ch = duart_chbase(dc->channel);
+	dc = &sc->sc_chan[DUART_CHAN(tp->t_dev)];
 
 	s = spltty();
 
@@ -431,15 +621,15 @@ duartstart(struct tty *tp)
 	tp->t_state |= TS_BUSY;
 
 	/* Fill TX register (MC68681 has a 1-byte THR, no FIFO) */
-	if (ch[CH_SR] & SR_TXRDY) {
+	if (dc->regs[CH_SR] & SR_TXRDY) {
 		c = getc(&tp->t_outq);
 		if (c != -1)
-			ch[CH_THR] = c;
+			dc->regs[CH_THR] = c;
 	}
 
 	/* Enable TX interrupt to continue sending */
 	sc->sc_imr |= dc->tx_int;
-	du[DU_IMR] = sc->sc_imr;
+	sc->sc_regs[DU_IMR] = sc->sc_imr;
 
 out:
 	splx(s);
@@ -448,66 +638,47 @@ out:
 /* ------------------------------------------------------------------ */
 
 /*
- * Hardware interrupt handler.
- * Called from intr_dispatch() when DUART vector (0x51) is received.
+ * Hardware interrupt handler, called from intr_dispatch() with the
+ * unit whose vector (DUART_VEC + unit) was acknowledged.
  *
- * Reads ISR, handles TX ready and RX ready for both channels.
- * RX data is stored in ring buffer; softint processes it later.
+ * RX data is stored in the ring buffer; the softint processes it later.
  */
 void
-duart_intr(void)
+duart_intr(int unit)
 {
-	struct duart_softc *sc = duart_sc;
-	volatile uint8_t *du = DUART_REGS;
+	struct duart_softc *sc = device_lookup_private(&duart_cd, unit);
+	volatile uint8_t *du;
 	uint8_t isr_val;
 	int did_rx = 0;
+	int i;
 
 	if (sc == NULL)
 		return;
-
+	du = sc->sc_regs;
 	isr_val = du[DU_ISR];
 
-	/* RX ready channel A */
-	if (isr_val & INT_RXA) {
-		struct duart_chan *dc = &sc->sc_chan[0];
-		volatile uint8_t *ch = duart_chbase(0);
-
-		while (ch[CH_SR] & SR_RXRDY) {
-			uint8_t sr = ch[CH_SR];
-			uint8_t data = ch[CH_RHR];
-			u_int put = dc->rbput;
-			dc->rbuf[put & DUART_RING_MASK] =
-			    ((uint16_t)sr << 8) | data;
-			dc->rbput = put + 1;
-			did_rx = 1;
-		}
-	}
-
-	/* RX ready channel B */
-	if (isr_val & INT_RXB) {
-		struct duart_chan *dc = &sc->sc_chan[1];
-		volatile uint8_t *ch = duart_chbase(1);
-
-		while (ch[CH_SR] & SR_RXRDY) {
-			uint8_t sr = ch[CH_SR];
-			uint8_t data = ch[CH_RHR];
-			u_int put = dc->rbput;
-			dc->rbuf[put & DUART_RING_MASK] =
-			    ((uint16_t)sr << 8) | data;
-			dc->rbput = put + 1;
-			did_rx = 1;
-		}
-	}
-
-	/* TX ready channel A */
-	if (isr_val & INT_TXA) {
-		struct duart_chan *dc = &sc->sc_chan[0];
+	for (i = 0; i < 2; i++) {
+		struct duart_chan *dc = &sc->sc_chan[i];
+		volatile uint8_t *ch = dc->regs;
 		struct tty *tp = dc->tty;
+		int c;
 
+		if (isr_val & dc->rx_int) {
+			while (ch[CH_SR] & SR_RXRDY) {
+				uint8_t sr = ch[CH_SR];
+				uint8_t data = ch[CH_RHR];
+				u_int put = dc->rbput;
+
+				dc->rbuf[put & DUART_RING_MASK] =
+				    ((uint16_t)sr << 8) | data;
+				dc->rbput = put + 1;
+				did_rx = 1;
+			}
+		}
+
+		if ((isr_val & dc->tx_int) == 0)
+			continue;
 		if (tp != NULL && (tp->t_state & TS_BUSY)) {
-			volatile uint8_t *ch = duart_chbase(0);
-			int c;
-
 			tp->t_state &= ~(TS_BUSY | TS_FLUSH);
 
 			/* Send next character if available */
@@ -516,42 +687,15 @@ duart_intr(void)
 				tp->t_state |= TS_BUSY;
 				ch[CH_THR] = c;
 			} else {
-				/* No more data — disable TX interrupt */
+				/* No more data: disable TX interrupt */
 				sc->sc_imr &= ~dc->tx_int;
 				du[DU_IMR] = sc->sc_imr;
 			}
 
 			(*tp->t_linesw->l_start)(tp);
 		} else {
-			/* Nobody waiting — disable TX interrupt */
-			sc->sc_imr &= ~INT_TXA;
-			du[DU_IMR] = sc->sc_imr;
-		}
-	}
-
-	/* TX ready channel B */
-	if (isr_val & INT_TXB) {
-		struct duart_chan *dc = &sc->sc_chan[1];
-		struct tty *tp = dc->tty;
-
-		if (tp != NULL && (tp->t_state & TS_BUSY)) {
-			volatile uint8_t *ch = duart_chbase(1);
-			int c;
-
-			tp->t_state &= ~(TS_BUSY | TS_FLUSH);
-
-			c = getc(&tp->t_outq);
-			if (c != -1) {
-				tp->t_state |= TS_BUSY;
-				ch[CH_THR] = c;
-			} else {
-				sc->sc_imr &= ~dc->tx_int;
-				du[DU_IMR] = sc->sc_imr;
-			}
-
-			(*tp->t_linesw->l_start)(tp);
-		} else {
-			sc->sc_imr &= ~INT_TXB;
+			/* Nobody waiting: disable TX interrupt */
+			sc->sc_imr &= ~dc->tx_int;
 			du[DU_IMR] = sc->sc_imr;
 		}
 	}

@@ -1,0 +1,16 @@
+#	$NetBSD$
+#
+# lrzsz 0.12.20: what lrz and lsz share.  No message catalogues, no
+# syslog, no TCP transport.
+
+.PATH:	${EXTSRC}/lrzsz/src ${EXTSRC}/lrzsz/lib
+
+SRCS+=	timing.c zperr.c zreadline.c crctab.c rbsb.c zm.c protname.c \
+	tcp.c lsyslog.c canit.c \
+	long-options.c xstrtol.c xstrtoul.c error.c
+
+# This directory's config.h, in place of the configure script's
+CPPFLAGS+=	-I${.CURDIR}/../lrzsz -I${EXTSRC}/lrzsz/src -I${EXTSRC}/lrzsz/lib
+CPPFLAGS+=	-DHAVE_CONFIG_H -DNFGVMIN -DLOCALEDIR=\"/usr/share/locale\"
+# K&R declarations
+COPTS+=		-std=gnu89 -fcommon

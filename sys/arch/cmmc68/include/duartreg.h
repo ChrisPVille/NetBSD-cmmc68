@@ -5,7 +5,9 @@
  * register definitions for CMMC68.
  *
  * Active on LDS (odd bytes): register N is at base + N*2 + 1.
- * The DUART is at physical address 0xFD9000 on CMMC68.
+ * The first DUART is at physical address 0xFD9000 on CMMC68; jumper J4
+ * of the serial card can move a further card to 0xFD8000, 0xFDA000 or
+ * 0xFDB000 (it sets address lines A12 and A13).
  *
  * Read/Write aliasing: same offset may have different functions
  * depending on read vs. write.
@@ -79,6 +81,11 @@
 #define CR_RST_TX	0x30	/* Reset transmitter */
 #define CR_RST_ERR	0x40	/* Reset error status */
 #define CR_RST_BRK	0x50	/* Reset break change */
+#define CR_START_BRK	0x60	/* Start break */
+#define CR_STOP_BRK	0x70	/* Stop break */
+
+/* Aux Control Register */
+#define ACR_BRG_SET2	0x80	/* rate generator set 2 */
 
 /* MR1 bits */
 #define MR1_CS5		0x00	/* 5 data bits */
@@ -122,8 +129,13 @@
 #define DUART_BAUD_CSR	CMMC68_DUART_CSR
 #define DUART_CONS_BAUD	CMMC68_CONS_BAUD
 
-/* Interrupt vector (decimal 88) */
+/*
+ * Interrupt vectors: DUART_VEC + unit.  All cards interrupt at the
+ * same level and are on the acknowledge daisy chain, so each chip
+ * supplies its own vector.
+ */
 #define DUART_VEC	0x58
+#define DUART_NUNITS	4	/* one per address the jumpers select */
 
 /* RX ring buffer size (must be power of 2) */
 #define DUART_RING_SIZE	256

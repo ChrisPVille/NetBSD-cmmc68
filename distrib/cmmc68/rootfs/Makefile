@@ -25,6 +25,12 @@ CRUNCHGEN_FLAGS=	-V LDSTATIC=-static \
 	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000
 CRUNCHENV+=	OBJCOPY_REMOVE_FLAGS="-R .eh_frame_hdr -R .note -R .ident -R .comment -R .copyright -R .note.netbsd.mcmodel"
 LISTS=		${.CURDIR}/list
+# Programs from outside the NetBSD tree, when their sources have been
+# fetched (see ../extra/Makefile).
+EXTRAOBJ!=	cd ${.CURDIR}/../extra && ${PRINTOBJDIR}
+.if exists(${EXTRAOBJ}/.fetched)
+LISTS+=		${.CURDIR}/list.extra
+.endif
 # Local additions to the image (programs built outside the tree, data
 # files): list.local, same format as list, not in the repository.
 .if exists(${.CURDIR}/list.local)
@@ -41,13 +47,26 @@ IMAGEDEPENDS+=	${CRUNCHBIN} \
 		${.CURDIR}/../common/etc.rc \
 		${.CURDIR}/../common/gettytab \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
-		${.CURDIR}/../common/motd
+		${.CURDIR}/../common/motd \
+		${.CURDIR}/../common/remote \
+		${.CURDIR}/../common/ppp.options
 
 # libhack: small replacements for large libc pieces (and for jemalloc,
 # which does not work on this machine).
 HACKSRC=	${DISTRIBDIR}/utils/libhack
 .include	"${HACKSRC}/Makefile.inc"
 ${CRUNCHBIN}:	libhack.o
+
+# libmandoc is not installed: it comes from the object directory of a
+# full build.
+MANDOCLIBDIR!=	cd ${NETBSDSRCDIR}/external/bsd/mdocml/lib/libmandoc && ${PRINTOBJDIR}
+PARSELISTENV+=	MANDOCLIBDIR=${MANDOCLIBDIR:Q}
+
+# crunchgen asks each program's makefile for its objects, and passes
+# MAKEFLAGS on.  mandoc's makefile runs a make of its own, which fails
+# with a parallel build's job server flags (crunchgen does not pass the
+# job server itself on), so crunchgen gets no flags.
+TOOL_CRUNCHGEN:=	MAKEFLAGS= ${TOOL_CRUNCHGEN}
 
 SMALLPROG=	0
 CRUNCHGEN_FLAGS+=	-V USE_PAM=no -V USE_KERBEROS=no -V USE_SKEY=no \

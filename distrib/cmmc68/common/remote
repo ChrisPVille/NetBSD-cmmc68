@@ -1,0 +1,8 @@
+#	$NetBSD$
+#
+# tip(1) lines for cmmc68: "tip d2" connects the terminal to ttyd2.
+# dc: the serial card has no carrier detect.
+#
+d1|ttyd1:dv=/dev/ttyd1:br#38400:pa=none:dc:
+d2|ttyd2:dv=/dev/ttyd2:br#38400:pa=none:dc:
+d3|ttyd3:dv=/dev/ttyd3:br#38400:pa=none:dc:

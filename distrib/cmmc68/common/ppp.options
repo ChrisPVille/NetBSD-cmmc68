@@ -1,0 +1,8 @@
+# pppd(8) options for every link.  The serial card has RTS and CTS but
+# no carrier detect or DTR: the line is "local", with hardware flow
+# control.  The kernel has no PPP compression (noccp saves the peer
+# asking for it).
+lock
+local
+crtscts
+noccp

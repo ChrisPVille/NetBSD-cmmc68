@@ -45,20 +45,20 @@
  *
  * Vector assignments:
  *   0x50       PIT timer
- *   0x58       DUART
+ *   0x58-0x5B  DUART units 0 to 3
  */
 void
 intr_dispatch(struct clockframe *cf)
 {
 	extern void pit_timer_intr(struct clockframe *);
-	extern void duart_intr(void);
+	extern void duart_intr(int);
 
 	int vecnum = (cf->cf_vo & 0x0FFF) >> 2;
 
 	if (vecnum == (PIT_TIMER_VEC)) {
 		pit_timer_intr(cf);
-	} else if (vecnum == (DUART_VEC)) {
-		duart_intr();
+	} else if (vecnum >= DUART_VEC && vecnum < DUART_VEC + DUART_NUNITS) {
+		duart_intr(vecnum - DUART_VEC);
 	}
 
 	/*

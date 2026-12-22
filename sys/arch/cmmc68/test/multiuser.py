@@ -212,6 +212,15 @@ class Test:
         jobs = " ".join("%%%d" % i for i in range(1, 61))
         for ch in "AB":
             self.m.run(ch, "kill %s 2>/dev/null; wait 2>/dev/null; :" % jobs, 600)
+        # When the kernel killed a login shell, its jobs lost their
+        # parent and no shell has them in its job table.  They are the
+        # processes that belong to init without leading a session;
+        # their own children become such when they are gone, hence
+        # twice.
+        for _ in range(2):
+            self.m.run("B", "kill $(ps -ax -o pid,ppid,stat | awk "
+                            "'$2 == 1 && $3 !~ /s/ { print $1 }') "
+                            "2>/dev/null; :", 300)
         alive = all(self.m.run(ch, "echo alive", 300)[0] == 0 for ch in "AB")
         s, t = self.row(phase, "load stopped",
                         "" if alive else "A LOGIN DOES NOT ANSWER")

@@ -41,8 +41,9 @@ no options	COMPAT_UTILS		# No compat needed
 no options	VMSWAP_ENCRYPTION
 no options	VMSWAP_DEFAULT_PLAINTEXT
 
-# Standard system options
-# options 	INET		# IP + TCP + UDP + ICMP - disabled to reduce kernel size
+# Networking: IPv4 over the serial ports (SLIP and PPP).  No IPv6, no
+# packet filter, no bpf, no PPP compression.
+options 	INET		# IP + TCP + UDP + ICMP
 
 # Memory options
 options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
@@ -90,8 +91,9 @@ mainbus0	at root
 # MC68230 PI/T (timer + parallel port)
 pit0		at mainbus0
 
-# MC68681 DUART (dual serial)
-duart0		at mainbus0
+# MC68681 DUART (dual serial).  duart0 is the console's card; further
+# cards are found at the other addresses their jumper selects.
+duart*		at mainbus0
 
 # MC68882 FPU card (optional; probed)
 fpu0		at mainbus0
@@ -101,7 +103,9 @@ snd0		at mainbus0
 
 # Pseudo devices
 pseudo-device	md			# Memory disk device
-# pseudo-device	loop		# Loopback network - requires INET
+pseudo-device	loop		# Loopback network
+pseudo-device	sl		# SLIP on a serial port (slattach)
+pseudo-device	ppp		# PPP on a serial port (pppd)
 pseudo-device	pty		# Pseudo ttys
 # pseudo-device	putter		# Required for PUFFS - disabled
 

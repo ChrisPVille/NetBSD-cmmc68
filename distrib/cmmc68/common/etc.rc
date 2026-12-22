@@ -33,7 +33,7 @@ cp -Rp /etc/dev/. /dev
 
 # /var skeleton (the image's /var is hidden by the tmpfs)
 echo -n " directories"
-mkdir /var/run /var/log /var/tmp
+mkdir /var/run /var/log /var/tmp /var/spool /var/spool/lock
 chmod 1777 /var/tmp
 
 # Create login accounting files so login(1) doesn't complain
@@ -51,6 +51,9 @@ echo " logins"
 # cdbw_output(3) tries random hash seeds until one fits and for a table
 # this small about one in 45 does.  So nothing waits for it.
 # The rescue image has no nice(1) and goes without the database.
-[ -x /usr/bin/nice ] && nice -n 20 dev_mkdb &
+#
+# The loopback interface gets its address in the same background job,
+# before the database: a second of CPU that the boot does not wait for.
+[ -x /usr/bin/nice ] && (ifconfig lo0 127.0.0.1; nice -n 20 dev_mkdb) &
 
 exit 0

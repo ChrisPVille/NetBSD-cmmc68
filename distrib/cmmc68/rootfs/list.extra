@@ -1,0 +1,9 @@
+#	$NetBSD$
+#
+# Programs whose sources are not in the NetBSD tree (../extra): part
+# of the image when "make fetch" in ../extra has fetched them.
+
+PROG	usr/bin/lrz	usr/bin/rz usr/bin/rb usr/bin/rx
+SPECIAL	lrz		srcdir	distrib/cmmc68/extra/lrz
+PROG	usr/bin/lsz	usr/bin/sz usr/bin/sb usr/bin/sx
+SPECIAL	lsz		srcdir	distrib/cmmc68/extra/lsz

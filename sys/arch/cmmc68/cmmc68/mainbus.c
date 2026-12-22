@@ -29,7 +29,9 @@ static int mainbus_found;
 
 /*
  * Where each device is, and the register that is probed to see whether
- * it is there at all.
+ * it is there at all.  A name that is here more than once is a card
+ * that can be fitted more than once, at the addresses its jumpers
+ * select: every one that answers is attached, in this order.
  */
 static const struct {
 	const char *name;
@@ -38,6 +40,9 @@ static const struct {
 } mainbus_devs[] = {
 	{ "pit",	CMMC68_PIT_PA,		PIT_TIVR },
 	{ "duart",	CMMC68_DUART_PA,	DU_SRA },
+	{ "duart",	CMMC68_DUART1_PA,	DU_SRA },
+	{ "duart",	CMMC68_DUART2_PA,	DU_SRA },
+	{ "duart",	CMMC68_DUART3_PA,	DU_SRA },
 	{ "fpu",	CMMC68_FPU_PA,		0 },
 	{ "snd",	CMMC68_SND_PA,		0x803 },	/* STATUS */
 };
@@ -51,6 +56,7 @@ static const struct {
 #define	MAINBUS_NCOL	4
 #define	MAINBUS_COLW	17
 
+static paddr_t mainbus_pa;	/* of the device that is attaching */
 static int mainbus_ncell;	/* cells printed so far */
 static int mainbus_pad;		/* blanks owed before the next cell */
 
@@ -63,16 +69,9 @@ mainbus_packed(void)
 void
 mainbus_note(device_t dev)
 {
-	const char *name = device_cfdata(dev)->cf_name;
 	char buf[MAINBUS_COLW];
-	u_int i;
 
 	if (!mainbus_packed())
-		return;
-	for (i = 0; i < __arraycount(mainbus_devs); i++)
-		if (strcmp(name, mainbus_devs[i].name) == 0)
-			break;
-	if (i == __arraycount(mainbus_devs))
 		return;
 	if (mainbus_ncell > 0 && mainbus_ncell % MAINBUS_NCOL == 0) {
 		/* next line, under the first cell ("mainbus0: ") */
@@ -80,7 +79,7 @@ mainbus_note(device_t dev)
 		mainbus_pad = 0;
 	}
 	snprintf(buf, sizeof(buf), "%s@%06lx", device_xname(dev),
-	    (unsigned long)mainbus_devs[i].pa);
+	    (unsigned long)mainbus_pa);
 	printf_nolog("%*s%s", mainbus_pad, "", buf);
 	mainbus_pad = MAINBUS_COLW - strlen(buf);
 	mainbus_ncell++;
@@ -108,17 +107,22 @@ mainbus_attach(device_t parent, device_t self, void *aux)
 static int
 mainbus_search(device_t parent, cfdata_t cf, const int *ldesc, void *aux)
 {
+	struct mainbus_attach_args ma;
+	bool found = false;
 	u_int i;
 
-	for (i = 0; i < __arraycount(mainbus_devs); i++)
-		if (strcmp(cf->cf_name, mainbus_devs[i].name) == 0)
-			break;
-	if (i < __arraycount(mainbus_devs) &&
-	    badbaddr((void *)(mainbus_devs[i].pa + mainbus_devs[i].probe))) {
-		aprint_normal("%s: not present\n", cf->cf_name);
-		return 0;
+	for (i = 0; i < __arraycount(mainbus_devs); i++) {
+		if (strcmp(cf->cf_name, mainbus_devs[i].name) != 0)
+			continue;
+		ma.ma_pa = mainbus_pa = mainbus_devs[i].pa;
+		if (badbaddr((void *)(ma.ma_pa + mainbus_devs[i].probe)))
+			continue;
+		if (config_probe(parent, cf, &ma)) {
+			config_attach(parent, cf, &ma, NULL, CFARGS_NONE);
+			found = true;
+		}
 	}
-	if (config_probe(parent, cf, NULL))
-		config_attach(parent, cf, NULL, NULL, CFARGS_NONE);
+	if (!found)
+		aprint_normal("%s: not present\n", cf->cf_name);
 	return 0;
 }

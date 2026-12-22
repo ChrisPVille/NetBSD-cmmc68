@@ -44,6 +44,7 @@ PROG	sbin/mount_tmpfs
 PROG	sbin/ping
 PROG	sbin/reboot	sbin/halt
 PROG	sbin/route
+PROG	sbin/slattach
 PROG	sbin/sysctl
 PROG	sbin/umount
 
@@ -64,14 +65,26 @@ PROG	usr/bin/id	usr/bin/groups usr/bin/whoami
 PROG	usr/bin/less	usr/bin/more
 SPECIAL	less		srcdir	external/bsd/less/bin/less
 PROG	usr/bin/login
+PROG	usr/bin/lua
+SPECIAL	lua		srcdir	external/mit/lua/usr.bin/lua
+PROG	usr/bin/make
+PROG	usr/bin/mandoc
+SPECIAL	mandoc		srcdir	external/bsd/mdocml/bin/mandoc
+# libmandoc calls back into the program
+SPECIAL	mandoc		keepsymbols a2roffsu
 PROG	usr/bin/mktemp
 PROG	usr/bin/nc
 PROG	usr/bin/netstat
 PROG	usr/bin/patch
+PROG	usr/bin/rogue
+SPECIAL	rogue		srcdir	games/rogue
 PROG	usr/bin/sed
 PROG	usr/bin/sort
 PROG	usr/bin/tail	usr/bin/tac
 PROG	usr/bin/tee
+PROG	usr/bin/tip	usr/bin/cu
+PROG	usr/bin/top
+SPECIAL	top		srcdir	external/bsd/top/bin
 PROG	usr/bin/touch
 PROG	usr/bin/tr
 PROG	usr/bin/uname
@@ -84,7 +97,11 @@ PROG	usr/bin/who
 PROG	usr/bin/xargs
 
 # /usr/sbin
+PROG	usr/sbin/chat
+SPECIAL	chat		srcdir	external/bsd/ppp/usr.sbin/chat
 PROG	usr/sbin/dev_mkdb
+PROG	usr/sbin/pppd
+SPECIAL	pppd		srcdir	distrib/cmmc68/pppd
 PROG	usr/bin/nice
 PROG	usr/sbin/traceroute
 
@@ -94,7 +111,7 @@ PROG	libexec/getty
 ARGVLN	sh -sh
 
 # libhack.o is built by the Makefile (Makefile.inc)
-LIBS	libhack.o -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
+LIBS	libhack.o -L${MANDOCLIBDIR} -lmandoc -llua -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
 
 # Configuration files
 COPY	${CURDIR}/../common/master.passwd			etc/master.passwd
@@ -103,6 +120,10 @@ COPY	${CURDIR}/../common/etc.rc			etc/rc		555
 COPY	${CURDIR}/../common/gettytab			etc/gettytab
 COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
 COPY	${CURDIR}/../common/motd				etc/motd
+COPY	${CURDIR}/../common/remote			etc/remote
+COPY	${CURDIR}/../common/ppp.options			etc/ppp/options
+# make(1) needs its system rules
+COPY	${NETBSDSRCDIR}/share/mk/sys.mk			usr/share/mk/sys.mk
 
 # Shell profile and hushlogin (suppress copyright from login)
 COPY	${CURDIR}/../common/dot.profile			.profile

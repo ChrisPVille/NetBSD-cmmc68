@@ -23,6 +23,11 @@ Everything below has been checked in the emulator.
 - Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
   console/tty, and the FPU card (MC68881 or MC68882) and the NES sound
   card if present.
+- Further serial cards at the other addresses their jumper selects
+  (`ttyd2`, `ttyd3`, ...), with speed, parity and RTS/CTS flow control
+  set per line; see "Serial Ports" below.
+- IPv4 over a serial line: SLIP (`slattach`) and PPP (`pppd`), with
+  `chat` and `tip` to drive an AT modem; see "Networking" below.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
 - Floating point on the FPU card for programs linked with libfp882
@@ -34,12 +39,16 @@ Everything below has been checked in the emulator.
 - Multi-user boot to a login on the DUART console at 38400 baud.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
-- Static crunched roots: the initrd (22 programs) and the rootfs (~70).
-  Both are read-only, with tmpfs on `/tmp`, `/var` and `/dev`.
+- Static crunched roots: the initrd (22 programs) and the rootfs (82,
+  with make, Lua, mandoc and file transfer; see "Root File Systems"). Both are read-only, with tmpfs on `/tmp`,
+  `/var` and `/dev`.
 
 **Not yet**
-- No storage or network hardware: the only disk is the read-only md
-  root, and there is no swap and no persistent writable file system.
+- No storage hardware: the only disk is the read-only md root, and
+  there is no swap and no persistent writable file system. What a
+  program writes goes to tmpfs and is lost at reboot, unless it is sent
+  to another machine (`sz`, or the network).
+- No network hardware other than the serial ports.
 - Exec is slow: starting a command from the shell costs ~4.6M cycles
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The userland itself is still soft-float: only programs linked with
@@ -110,7 +119,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000, PIT 0xFDC000 |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000 (further serial cards 0xFD8000, 0xFDA000, 0xFDB000), PIT 0xFDC000 |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -168,16 +177,17 @@ is made and no kernel VA is spent on it.
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
-| 0xB00000-0xBDEFFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xBDF000-0xBF8FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xBF9000-0xBFCFFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xBFD000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xB00000-0xC00FFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xC01000-0xC1EFFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xC1F000-0xC22FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xC23000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
 | 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
 (Addresses are for the current kernel; `mkmram.py` prints them.)
 
-The kernel has 4 MB of address space. The image takes about 1 MB, which
-leaves about 3 MB of dynamic VA, and every page the kernel allocates
+The kernel has 4 MB of address space. The image takes about 1.15 MB
+(140 KB of it is the network code), which leaves about 2.8 MB of
+dynamic VA, and every page the kernel allocates
 needs an address there. New contexts copy only the kernel PTEs in use
 (tracked by a high-water mark).
 
@@ -194,18 +204,18 @@ process costs about 16 KB of kmem (proc, lwp, vmspace, map entries, file
 table, sigacts) plus an 8 KB u-area, and walking the whole root file
 system grows the vnode caches by about 140 KB. When kernel VA runs out,
 allocations sleep, which looks like a hang. `NPROC=40` (in the config)
-makes fork return EAGAIN well before that. With 36 processes, pipes and
-a walk of the whole file system, 428 KB of kernel_map and 556 KB of the
-kmem arena were still free in the emulator; that room is meant for the
-buffer and vnode caches of a disk file system. At that point the
-processes and caches held about 4.7 MB of RAM, which is all the real
-machine has, so RAM runs out at about the same count. What is free can
-be read at any time:
+makes fork return EAGAIN well before that. In the load test
+(`test/multiuser.py`), which fills the process table and then the
+memory of a machine with the standard 4.5 MB, kernel_map never had
+less than 268 KB free and the kmem arena never less than 496 KB; that
+room is meant for the buffer and vnode caches of a disk file system.
+RAM runs out at about the same process count as the table. What is
+free can be read at any time:
 
 ```
 # sysctl machdep
-machdep.kva_free = 684
-machdep.kmem_free = 1124
+machdep.kva_free = 516
+machdep.kmem_free = 1072
 ```
 
 (KB; this is an idle login.) The budget is in `include/param.h`. Other
@@ -346,9 +356,31 @@ from MRAM:
 - `distrib/cmmc68/initrd/`: a static crunchbin of 21 boot essentials
   (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
   rescue root.
-- `distrib/cmmc68/rootfs/`: a static crunchbin of ~70 programs (the
-  initrd set plus cp, mv, ps, df, sed, awk, grep, find, diff, vi, less,
-  bc, ifconfig, route, ping, netstat, ...). This is the default root.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of 82 programs.
+  This is the default root. Beyond the initrd set and the usual
+  utilities (cp, mv, ps, df, sed, awk, grep, find, diff, less, bc, ...)
+  it has:
+
+  | For | Programs |
+  |---|---|
+  | Editing | `vi`, `ed` |
+  | Documents | `mandoc` (formats mdoc and man input for the terminal) |
+  | Calculation | `bc`, `awk`, `lua` |
+  | Development | `make` (with `/usr/share/mk/sys.mk`), `patch`, `diff` |
+  | Serial lines | `tip`/`cu`, `chat`, `rz`/`sz` and the X/YMODEM variants |
+  | Network | `ifconfig`, `route`, `ping`, `traceroute`, `netstat`, `nc`, `slattach`, `pppd` |
+  | Other | `top`, `rogue` |
+
+  `rz`/`sz` (lrzsz) are not part of the NetBSD tree and their source
+  is not in this repository: `distrib/cmmc68/extra/fetch.sh` downloads
+  it (the checksum is in the script) and the makefiles in
+  `distrib/cmmc68/extra/` build it. They are in the image when the
+  source has been fetched (`list.extra`); see BUILDING.md. Other
+  programs from outside the tree can be added the same way. `pppd` is built by `distrib/cmmc68/pppd` from the tree's
+  sources without the features that need OpenSSL or libpcap, which
+  leaves PAP, CHAP-MD5 and EAP-MD5.
+
+  The crunchbin is 3.4 MB and the image has about 1.7 MB free.
 
 The userland is entirely static. Both images link their crunchbin
 against libhack, which replaces jemalloc (it doesn't work on this
@@ -385,11 +417,88 @@ the entropy pool is seeded at the start of `cpu_configure()`, before
 anything asks for random numbers (no `WARNING: system needs entropy`),
 and the config says `dumps on none` (no `dumps on md0b`).
 
-Kernel printf is polled. `/dev/console` (major 0 → duart 14,0),
-`/dev/tty00` and `/dev/tty01` are interrupt driven: IRQ 2, vector 0x58,
-RX drained in a softint. `consinit` sets up channel A for polled
-output before autoconfiguration; `duart_attach` then completes the
-tty/interrupt setup in the autoconf softc.
+Kernel printf is polled. `/dev/console` (major 0 → duart 14,0) and
+the `ttyd` lines are interrupt driven, with RX drained in a softint.
+`consinit` sets up channel A for polled output before
+autoconfiguration; `duart_attach` then completes the tty/interrupt
+setup in the autoconf softc.
+
+## Serial Ports
+
+Each serial card is one MC68681 with two channels. The first card is at
+0xFD9000 and has the console (`ttyd0`, the same line as `/dev/console`)
+and `ttyd1`, where `/etc/ttys` runs a second login. Jumper J4 of the
+card sets address lines A12 and A13, so further cards can be at
+0xFD8000, 0xFDA000 and 0xFDB000. mainbus probes those three addresses
+in that order and attaches each card that answers as the next `duart`
+unit: the second card is `duart1` with `ttyd2` and `ttyd3`, wherever
+its jumper puts it. At those addresses the driver also checks that the
+chip is a DUART (its interrupt vector register reads back what was
+written), because the card map allows a second PI/T there too. The
+images have device nodes for `ttyd0` to `ttyd3`.
+
+All cards interrupt at level 5 and are on the interrupt acknowledge
+daisy chain. Each chip answers with its own vector, 0x58 + unit, which
+`intr_dispatch()` turns back into the unit. (The emulator raises the
+DUART interrupt at level 2; the kernel only looks at the vector.)
+
+Line settings (`stty`, termios):
+
+- **Speed**: 110, 300, 600, 1200, 2400, 4800, 9600, 19200 or 38400.
+  The chip has two sets of speeds and one switch between them for both
+  of its channels: 19200 is only in one set and 38400 only in the
+  other. A line cannot be set to 19200 while the other line of the
+  same card is open at 38400, or the reverse (`EINVAL`); the console
+  always counts as open at 38400, so `ttyd1` cannot do 19200.
+- 5 to 8 data bits, parity, one or two stop bits.
+- **Flow control**: `crtscts`. The chip does it itself: the receiver
+  drops RTS while its three-character buffer is full, and the
+  transmitter waits for CTS.
+- **Modem lines**: the card has RTS and CTS only. There is no carrier
+  detect and no DTR, so carrier always reads as on, a modem cannot
+  signal a hangup, and the modem's DTR input has to be tied on (or
+  ignored with `AT&D0`).
+
+## Networking
+
+The kernel has IPv4 (TCP, UDP, ICMP), the loopback interface and the
+two serial-line interfaces, SLIP (`sl`) and PPP (`ppp`). There is no
+IPv6, no packet filter, no bpf and no PPP compression other than Van
+Jacobson header compression. `/etc/rc` gives `lo0` its address in the
+background.
+
+The cost, measured in the emulator: 140 KB of kernel text (in MRAM,
+but 176 KB of kernel address space), about 90 KB of RAM at idle, and
+2,800 cycles more per clock tick (15,017 instead of 12,222: 1.7% of
+the CPU), because the protocol timers now have TCP and IP to call.
+
+**SLIP**, both ends configured by hand:
+
+```
+ifconfig sl0 create
+slattach -l -s 38400 /dev/ttyd2      # -h as well for RTS/CTS
+ifconfig sl0 10.0.0.1 10.0.0.2 up
+route add default 10.0.0.2
+```
+
+**PPP**, with a modem dialled by `chat`:
+
+```
+echo "'' ATZ OK ATDT5551234 CONNECT" > /tmp/dial
+pppd /dev/ttyd2 38400 noauth defaultroute connect 'chat -f /tmp/dial'
+```
+
+`/etc/ppp/options` already has `lock`, `local` (no carrier detect),
+`crtscts` and `noccp`. Without a modem, leave out `connect`. The root
+is read-only, so secrets for PAP or CHAP have to be given on the
+command line (`user`, `password`).
+
+**A modem by hand**: `tip d2` (or `d1`, `d3`; `/etc/remote`) connects
+the terminal to the line for AT commands; `~.` leaves. `rz` and `sz`
+transfer files over a login on a serial line.
+
+`test/nettest.py` checks all of this against a simulated modem and
+peer; see `sys/arch/cmmc68/test/README.md`.
 
 ## Clock and Performance
 
@@ -417,7 +526,7 @@ At 8 MHz the clock tick is the main fixed cost: ~12K cycles (1.5 ms)
 in the MI timecounter, callout and scheduler code, 7.5% of the CPU at
 50 Hz. About 3K of that are the protocol timers (`pffasttimo`,
 `pfslowtimo`: seven soft interrupts a second, each two context
-switches), which run even with no network protocol in the kernel.
+switches).
 
 The table is the history up to 50 Hz, from the emulator's cycle
 profiler: idle is `sleep 10` at the shell, and "work" is the CPU time
@@ -554,10 +663,10 @@ sys/arch/cmmc68/
     machdep.c         cpu_startup, consinit, machine_reboot (via monitor)
     genassym.cf       Additions to the shared m68k genassym.cf
     intr.c            Vectored interrupt dispatch
-    duart.c           MC68681: console + tty driver
+    duart.c           MC68681: console + tty driver, one unit per card
     pit.c             MC68230 PI/T: system clock at hz
     clock.c           cpu_initclocks(), delay(), boot-time entropy seed
-    mainbus.c         Probes PI/T, DUART, FPU and sound card, attaches via
+    mainbus.c         Probes PI/T, DUARTs, FPU and sound card, attaches via
                       config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
@@ -575,9 +684,14 @@ sys/arch/cmmc68/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
 distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
-    Makefile, list, mtree.cmmc68 (rootfs: optional list.local)
+    Makefile, list, mtree.cmmc68 (rootfs: list.extra for the programs
+    of extra/, optional list.local)
+distrib/cmmc68/extra/
+    fetch.sh          Downloads and checks the source of lrzsz
+    lrz/, lsz/, lrzsz/  Build rz and sz for the crunchbin
+distrib/cmmc68/pppd/  pppd without OpenSSL and libpcap
 distrib/cmmc68/common/
-    etc.rc, gettytab, master.passwd, ... (the same in both images)
+    etc.rc, gettytab, master.passwd, remote, ppp.options, ...
 etc/etc.cmmc68/ttys   Console getty (std.38400)
 ```
 

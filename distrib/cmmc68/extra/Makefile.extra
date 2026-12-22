@@ -1,0 +1,14 @@
+#	$NetBSD$
+
+.include <bsd.own.mk>
+
+# Included first by the makefile of every program here.
+
+# Where "make fetch" in this directory unpacked the sources
+EXTSRC!=	cd ${.PARSEDIR} && ${PRINTOBJDIR}
+
+BINDIR?=	/usr/bin
+NOMAN=		# defined
+# Other people's code, built as it is
+WARNS=		0
+NOGCCERROR=	yes
