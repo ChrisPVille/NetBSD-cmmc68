@@ -171,6 +171,7 @@
  */
 #define	CMMC68_BOOT_ROOT_INITRD	0x01		/* root is the initrd slot */
 #define	CMMC68_BOOT_SINGLE	0x02		/* boot single user */
+#define	CMMC68_BOOT_SELFTEST	0x04		/* run the crypto self-tests */
 
 /* ------------------------------------------------------------------ */
 /*

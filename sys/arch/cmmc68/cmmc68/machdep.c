@@ -95,6 +95,13 @@ void machine_init(void);
  */
 extern volatile uint32_t cmmc68_image_pa;	/* MRAM image base */
 extern volatile uint32_t cmmc68_boot_flags;	/* CMMC68_BOOT_* */
+
+/*
+ * The kernel's crypto self-tests (entropy pool, random generator,
+ * BLAKE2s) take 10 s at 8 MHz.  With SELFTEST_ON_REQUEST they run
+ * only when this is set, by the bootloader's [t]est key.
+ */
+int selftest_requested;
 extern volatile uint32_t ramdisk_size;		/* root image size */
 extern volatile uint32_t ramdisk_pa;		/* root image PA (MRAM) */
 
@@ -418,6 +425,8 @@ machine_init(void)
 {
 	if (cmmc68_boot_flags & CMMC68_BOOT_SINGLE)
 		boothowto |= RB_SINGLE;
+	if (cmmc68_boot_flags & CMMC68_BOOT_SELFTEST)
+		selftest_requested = 1;
 
 #ifdef MEMORY_DISK_DYNAMIC
 	/*

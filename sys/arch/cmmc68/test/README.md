@@ -7,7 +7,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 
 | File | Purpose |
 |------|---------|
-| `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input |
+| `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input. `BOOTKEY=t` (or `i`, `s`) in the environment sends a key for the bootloader's menu before the menu is up, which is the only way to hit it: the emulator runs faster than real time |
 | `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build, and `/sbin/fptest882`, linked with libfp882 (`../fp882`, built with GNU make) ahead of them. A test that includes `fp882.h` is linked with libfp882 and its self-test |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
@@ -83,27 +83,27 @@ test logs in again and counts it.
 The emulator has 3 MB more RAM than the standard machine, so the test
 first pins 3 MB in a tmpfs (`BALLAST_KB`). The whole run takes about six
 minutes. Results with the 4 MB kernel VA, `NPROC=40`, networking in
-the kernel and the 3.4 MB crunchbin (2026-12-21):
+the kernel and the 3.4 MB crunchbin (2026-12-22):
 
 | | Result |
 |---|---|
-| Idle, two logins | 516 KB kernel_map and 1068 KB kmem free; 1.3 MB of RAM free; probe 6 s |
-| users | 2 users (20 processes): 144 KB of RAM free, probe 66 s. With 3 a command could not be run, and the probe took 157 s |
-| processes | fork fails at 34 sleeping processes. RAM is gone before that: 20 KB free at 24, and at 32 the statistics could not be read |
-| memory | 20 holders ran; at 22 a command could not be run |
-| Kernel VA, lowest | 268 KB kernel_map, 496 KB kmem |
+| Idle, two logins | 516 KB kernel_map and 1060 KB kmem free; 1.3 MB of RAM free; probe 7 s |
+| users | 2 users (20 processes): 312 KB of RAM free, probe 63 s. With 3 (26 processes) the probe takes 132 s and the phase stops at its 120 s limit |
+| processes | fork fails at 34 sleeping processes. RAM is gone before that: 36 KB free at 24, and at 32 the statistics could not be read |
+| memory | 28 holders ran; at 30 a command could not be run |
+| Kernel VA, lowest | 268 KB kernel_map, 488 KB kmem |
 | After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.3 MB at the start (the rest is page cache) |
 
 So with the standard 4.5 MB of RAM, memory runs out a little before
 the process table does, and kernel VA is never the limit. Running out
 of memory ends in commands that fail, or in the kernel killing
-processes, which can include a login shell (getty brings the login
-back, and the test then kills the jobs that shell left behind); it did
-not hang or panic.
+processes, which can include a login shell (twice in this run; getty
+brings the login back, and the test then kills the jobs that shell
+left behind); it did not hang or panic.
 
 Before networking and the larger crunchbin (commit `e4fdbfa2c2b1`) the
-machine had 1.6 MB free at the start of this test instead of 1.3 MB,
-and 3 users ran with a probe time of 106 s.
+machine had 1.6 MB free at the start of this test, and 3 users ran
+with a probe time of 106 s.
 
 ## Network test
 

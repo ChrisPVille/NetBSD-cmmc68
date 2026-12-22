@@ -107,14 +107,19 @@ void
 cprng_init(void)
 {
 
-#ifdef SELFTEST_PROGRESS
+#ifdef SELFTEST_ON_REQUEST
+	extern int selftest_requested;
+
 	/* Continues the line that entropy_init() started. */
-	printf(", random generator (SHA-256 Hash_DRBG)");
+	if (selftest_requested)
+		printf(", random generator (SHA-256 Hash_DRBG)");
+	if (selftest_requested)
 #endif
 	if (__predict_false(nist_hash_drbg_initialize() != 0))
 		panic("NIST Hash_DRBG failed self-test");
-#ifdef SELFTEST_PROGRESS
-	printf(", passed\n");
+#ifdef SELFTEST_ON_REQUEST
+	if (selftest_requested)
+		printf(", passed\n");
 #endif
 
 	/*

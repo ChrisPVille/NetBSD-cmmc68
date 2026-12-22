@@ -8,52 +8,19 @@
 # The root image lives in MRAM and is mapped read-only (md(4) with
 # MEMORY_DISK_RDONLY), so it stays mounted read-only.  Everything that
 # must be writable lives on tmpfs (anonymous memory, lost at reboot).
+#
+# rcinit(8) does the work: it mounts /tmp, /var and /dev, makes the
+# device nodes, directories and accounting files, and starts the
+# background work (loopback address, device name database).  It names
+# each step on the line begun here.  It is one program because every
+# program started costs most of a second at 8 MHz; its source,
+# distrib/cmmc68/rcinit/rcinit.c, says what each step is for.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
-# Each step below starts a program, about a second at 8 MHz, so say
-# what is going on: on one line, because a whole boot has to fit a 24
-# line terminal.  echo is a shell builtin and costs nothing.
-echo -n "Starting NetBSD/cmmc68: /tmp /var"
-
-# Writable scratch areas.  Sizes are caps, not reservations.
-mount_tmpfs -s 1m -m 1777 tmpfs /tmp
-mount_tmpfs -s 512k -m 0755 tmpfs /var
-
-# /dev on a tmpfs, so that device nodes can change owner and mode:
-# login(1) gives the terminal to the user, and anything that takes a
-# pty has to re-own it.  The nodes take about 12 KB.  They are copied
-# from /etc/dev, a second set the image build makes from the same list,
-# because the image's own /dev cannot be reached once it is covered.
-# This shell and init keep the console they already have open.
-echo -n " /dev"
-mount_tmpfs -s 64k -m 0755 tmpfs /dev
-cp -Rp /etc/dev/. /dev
-
-# /var skeleton (the image's /var is hidden by the tmpfs)
-echo -n " directories"
-mkdir /var/run /var/log /var/tmp /var/spool /var/spool/lock
-chmod 1777 /var/tmp
-
-# Create login accounting files so login(1) doesn't complain
-: > /var/run/utmpx
-: > /var/log/wtmpx
-: > /var/log/lastlogx
-
+echo -n "Starting NetBSD/cmmc68:"
+rcinit || exit 1
 echo " logins"
-
-# Device name database, built in the background at the lowest priority
-# so that it only uses time nothing else wants.  It is only a cache for
-# devname(3) and ttyname(3): without it they lstat every node in /dev,
-# which costs ps(1) 0.4 s a process and login(1) 0.3 s at 8 MHz.
-# Building it takes 2.5 to 6.6 s of CPU, different every time, because
-# cdbw_output(3) tries random hash seeds until one fits and for a table
-# this small about one in 45 does.  So nothing waits for it.
-# The rescue image has no nice(1) and goes without the database.
-#
-# The loopback interface gets its address in the same background job,
-# before the database: a second of CPU that the boot does not wait for.
-[ -x /usr/bin/nice ] && (ifconfig lo0 127.0.0.1; nice -n 20 dev_mkdb) &
 
 exit 0

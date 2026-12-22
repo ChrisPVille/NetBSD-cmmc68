@@ -336,6 +336,15 @@ blake2s_modcmd(modcmd_t cmd, void *opaque)
 
 	switch (cmd) {
 	case MODULE_CMD_INIT:
+#ifdef SELFTEST_ON_REQUEST
+	    {
+		extern int selftest_requested;
+
+		if (!selftest_requested)
+			return 0;
+		printf("Self-test: BLAKE2s\n");
+	    }
+#endif
 		if (blake2s_selftest())
 			panic("blake2s: self-test failed");
 		aprint_debug("blake2s: self-test passed\n");

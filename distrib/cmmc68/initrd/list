@@ -24,6 +24,8 @@ PROG	sbin/mknod
 PROG	sbin/mount
 PROG	sbin/mount_ffs
 PROG	sbin/mount_tmpfs
+PROG	sbin/rcinit
+SPECIAL	rcinit		srcdir	distrib/cmmc68/rcinit
 PROG	sbin/reboot	sbin/halt
 PROG	sbin/umount
 

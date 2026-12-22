@@ -350,6 +350,152 @@ libfp882 (they would then need the card), more multi-operation
 helpers (polynomial evaluation, matrix kernels), and assembly save and
 load loops.
 
+## Boot time
+
+Measured 2026-12-21 on commit `c8faa7f963b9`, in a copy of the emulator
+that stamps every console character with the CPU cycle count, samples
+the PC every 10,000 cycles and logs entries to chosen kernel functions
+(exec, fork, exit, mount; counts of faults, `md` reads and system
+calls). Times are seconds of an 8 MHz CPU from reset. The emulator
+sends console characters in no time; at 38400 baud the real machine
+needs about 0.25 s more for the 920 characters of a boot. The result
+is the same to the cycle on every run.
+
+### Where 40.6 s to the login prompt go
+
+| From | To | Seconds | What |
+|---|---|---:|---|
+| 0.00 | 0.65 | 0.65 | Bootloader: kernel checksum |
+| 0.65 | 2.21 | 1.56 | Bootloader: wait for a key at the root menu |
+| 2.21 | 2.89 | 0.68 | Bootloader: copy `.data`, build page tables |
+| 2.89 | 4.05 | 1.16 | Kernel before its banner: UVM page structures for 7.5 MB (`uvm_pagefree`, `memset`) |
+| 4.05 | 5.09 | 1.04 | Early init; a quarter of it is building the sysctl tree |
+| 5.09 | 15.56 | 10.47 | Crypto self-tests: Keccak 1.3 s, SHA-256 Hash_DRBG 8.2 s, then seeding |
+| 15.56 | 18.82 | 3.26 | Autoconfiguration, BLAKE2s self-test (1.0 s), root mount |
+| 18.82 | 24.54 | 5.72 | `init` starts (2.3 s) and starts `sh /etc/rc` (3.2 s) |
+| 24.54 | 33.25 | 8.71 | `/etc/rc`: three `mount_tmpfs` (0.8 s each), `cp -Rp /etc/dev` (3.5 s), `mkdir`, `chmod` |
+| 33.25 | 40.63 | 7.38 | Two gettys, with `ifconfig lo0` and `dev_mkdb` running beside them |
+
+From `init` on, 95% of the time is in the kernel and the profile is
+flat: no function has more than 6% (`memcpy`, `memset`, then the
+fault, page lookup and lock functions). What counts is how many
+things happen. Up to the prompt the boot makes 12 program starts,
+874 page faults, 220 reads from the root image and 591 system calls:
+
+| Operation | Cost |
+|---|---|
+| Page fault on a page already in memory | about 15 ms (120,000 cycles) |
+| The same, with the page read from the root image first | about 22 ms more |
+| Starting a small program (`mount_tmpfs`: 45 faults) | 0.6 to 0.8 s |
+| A system call with a path on tmpfs (`mknod`, `chown`) | 15 to 30 ms |
+| An empty Lua script: first start, later starts | 2.35 s, 1.45 s |
+
+### Experiments
+
+Each was built and booted; "login" is the time of the login prompt.
+The userland rows use the kernel without self-tests, so their
+baseline is 30.23 s. None of them is in the tree.
+
+| Experiment | Login at | Change | Tradeoff |
+|---|---:|---:|---|
+| Baseline | 40.63 | | |
+| **Kernel: no crypto self-tests** (Keccak, Hash_DRBG, BLAKE2s) | 30.23 | -10.40 | The tests guard against a miscompiled or corrupted cipher; they do not make the random numbers any better. A kernel checksum in the bootloader already covers corruption. Three one-line changes in shared code, or an option |
+| Kernel: `-O2` instead of `-Os` | 28.39 | -1.84 | Kernel text grows 34%, from 1.05 MB to 1.41 MB, and no longer fits its MRAM slot: the layout has to move and 360 KB of MRAM and kernel address space go. 6% for that is a poor trade |
+| Kernel: fault-ahead 7 back, 8 forward (default 3, 4) | 31.14 | +0.91 | 12% fewer faults but each maps more pages; slower |
+| Kernel: fault-ahead 1, 2 | 29.77 | -0.46 | 22% more faults, each cheaper. Shared code, small gain |
+| Kernel: no fault-ahead | 30.24 | 0 | |
+| Root image: 8 KB blocks (now 4 KB) | 29.84 | -0.39 | More space lost to fragments |
+| Root image: 16 KB blocks | 29.54 | -0.69 | The same, more so |
+| **rc: one program** does the mounts, device nodes, directories and files | 25.41 | -4.82 | A 60-line C program specific to this port in place of ten lines of shell; `/etc/rc` no longer shows what happens. The device nodes still take 2.3 s: 80 system calls at 28 ms |
+| rc: no background job (`ifconfig lo0`, `dev_mkdb`) | 27.23 | -3.00 | No loopback address, and `ps` and `login` are slower without the device database: not an option, but it is what the job costs the prompt |
+| rc: background job behind `nice -n 20 sh -c` | 28.57 | -1.66 | None; `nice` and `sh` still start at normal priority |
+| rc: background job behind `sleep 8` | 28.67 | -1.56 | A fixed delay, and the sleep is one more program start |
+| One getty (no login on `ttyd1`) | 28.64 | -1.59 | No second login |
+| One getty and no background job | 25.80 | -4.43 | Lower bound for this part: one getty alone needs 3.3 s |
+| **Combined**: no self-tests, one rc program that also starts the background job at priority 20 | 22.54 | -18.09 | As the two rows in bold. Loopback, device database and both logins checked afterwards |
+
+Not built, read from the timeline:
+
+- **No wait at the root menu**: 1.56 s. The bootloader could skip the
+  wait unless a key is already down, at the price of having to hold a
+  key through reset to reach the rescue root.
+- **No kernel checksum**: 0.65 s. It is what tells a bad download from
+  a kernel bug.
+- With both, the combined boot would reach the prompt at about 20.3 s.
+
+### What would take more
+
+- **Mapping the root image's pages instead of copying them.** The
+  crunched binary is in MRAM, which the CPU can address directly, yet
+  every page of it that a program touches is copied into RAM first.
+  The 220 reads of a boot cost about 4.8 s at the 22 ms measured for a
+  read (lua's first start against later ones), and every page read
+  stays in RAM as a copy. Mapping the MRAM page into the process would
+  save most of the time and that RAM. It needs the file system's blocks page aligned in
+  the image and a change to how vnode pages are found in shared code
+  (NetBSD has no execute-in-place support), so it is a project, not an
+  experiment. The gain is an estimate.
+- **The remaining 4 s of kernel startup** (page structures, sysctl
+  tree, autoconfiguration) is ordinary NetBSD initialisation spread
+  over many functions.
+- **`init` and the first shell** take 5.7 s, about 1.5 s of it reads
+  from the root image. A smaller `init` would have to be a program of
+  its own outside the crunched binary; not tried.
+- **The clock** takes 9.4% of the CPU at all times (15,017 cycles 50
+  times a second), boot included.
+
+### What was done (2026-12-22)
+
+| Change | Login at |
+|---|---:|
+| Before | 40.63 |
+| Crypto self-tests only when the bootloader's `[t]est` key asks | 30.23 |
+| `rcinit` in place of the shell steps of `/etc/rc`, with the background work started at priority 20 | 22.44 |
+
+The timeline now: bootloader 2.9 s, kernel to `init` 5.3 s, `init` and
+the rc shell 5.7 s, `rcinit` 3.9 s, gettys 4.7 s.
+
+**Tried and taken out: programs run in place from MRAM.** The MRAM
+page that holds a file's block was entered into the file's page list
+instead of a copy in RAM (a physical segment with page structures but
+no free pages for the root image, a hook in `genfs_getpages()`, a page
+flag that `uvm_pagefree()` and `uvm_reclaimable()` respect). It worked
+and passed every test, with these results:
+
+| | Without | With |
+|---|---:|---:|
+| Login prompt | 22.44 s | 21.58 s |
+| Reads from the root image in a boot | 220 | 19 |
+| Free RAM at an idle login, 4.5 MB machine | 1.3 MB | 2.4 MB |
+| Users the load test fits | 2 | 4 |
+| Lowest free kernel_map in the load test | 268 KB | 152 KB |
+| `exec`, `subshell` (cycles) | 4,784,000, 4,216,000 | 4,824,000, 4,224,000 |
+
+The time gained was 0.9 s, not the 4.8 s estimated below: a fault on
+an MRAM page still costs what any fault costs, and finding the page
+(`VOP_BMAP`) is not free. The gain was 1.1 MB of RAM. It cost 50 lines
+in four shared files (`genfs_io.c`, `uvm_page.c`, `uvm_page.h`,
+`uvm_pdaemon.c`) and 88 KB of kernel address space, and it only
+applies while the root is an image in MRAM. It was removed for the
+shared-code cost. Two things learned on the way, for a next attempt:
+the pages must not count as reclaimable memory (the first version
+hung in the page daemon when RAM ran out), and entering neighbouring
+pages as well shortens the boot by a second but makes every fork and
+exec 5% slower, because the fault code maps each neighbour it finds.
+
+The experiments and estimates below are as they were written before
+these changes.
+
+### Reading
+
+The self-tests are a quarter of the boot and cost nothing to remove
+but the tests themselves. The one-program rc is the next largest and
+the only other one worth more than two seconds; it trades a readable
+script for speed. Compiler flags, fault-ahead and block size are not
+worth their costs. Beyond about 20 s the boot is bound by what a page
+fault and a program start cost on this CPU, and only mapping MRAM
+directly changes that.
+
 ## Planned work
 
 Decided, not yet done. Add a History row when each lands.
@@ -390,7 +536,8 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-19 | `53b54ac57b0f` | The PI/T counter is the timecounter (250 kHz) instead of the tick count, so time has 4 us resolution. Each tick and each context switch now reads the counter. Same emulator as the row above | 19,323 | 2,830 | 629,614 | 72,767 | 4,704,000 | 269,920,000 |
 | 2026-12-19 | `3b6be92b737f` | Tick cost: `tc_windup()` every fifth tick (`TC_TICK=5`), 68010 `atomic_*` operations and `__udivdi3`, no yield when nothing else is runnable. `user_cpu_avail` 87.93% → 92.50% | 12,009 | 2,678 | 598,819 | 69,031 | 4,480,000 | 256,640,000 |
 | 2026-12-21 | `e4fdbfa2c2b1` | Kernel VA 8 MB → 4 MB (user 7 MB → 11 MB), `ARG_MAX` 64 KB, 8 UBC windows instead of 32, `NPROC` 40. fork costs 4.6% more: a new context has 2,816 user PTEs to clear instead of 1,792. The UBC windows cost under 1%: `catkb` 44,745 with 8 windows, 44,330 with 32 (same kernel otherwise); `cpkb` 25,983 and 26,052. `pread_4k` 82,050, `pipe_roundtrip` 96,866 | 12,222 | 2,698 | 626,385 | 69,046 | 4,512,000 | 259,200,000 |
-| 2026-12-21 | (this commit) | IPv4, loopback, SLIP and PPP in the kernel; the rootfs crunchbin grows from 2.4 MB to 3.4 MB (12 more programs). The tick costs 23% more: the protocol timers now call TCP and IP. exec costs 6% more with the larger binary (`ls` 16,896,000, `ps` 15,456,000). Boot is 15% busier: two more device nodes, `ifconfig lo0` in the background, the larger binary. Free RAM at an idle login is about 300 KB lower (kernel about 90 KB; the rest was not broken down, and includes page cache of the larger binary). `cpkb` is not comparable: the binary no longer fits the 1 MB `/tmp`, so the copy stops early (18,129). `catkb` 44,463, `pread_4k` 82,937, `pipe_roundtrip` 97,422 | 15,017 | 2,744 | 632,714 | 69,781 | 4,768,000 | 297,120,000 |
+| 2026-12-21 | `c8faa7f963b9` | IPv4, loopback, SLIP and PPP in the kernel; the rootfs crunchbin grows from 2.4 MB to 3.4 MB (12 more programs). The tick costs 23% more: the protocol timers now call TCP and IP. exec costs 6% more with the larger binary (`ls` 16,896,000, `ps` 15,456,000). Boot is 15% busier: two more device nodes, `ifconfig lo0` in the background, the larger binary. Free RAM at an idle login is about 300 KB lower (kernel about 90 KB; the rest was not broken down, and includes page cache of the larger binary). `cpkb` is not comparable: the binary no longer fits the 1 MB `/tmp`, so the copy stops early (18,129). `catkb` 44,463, `pread_4k` 82,937, `pipe_roundtrip` 97,422 | 15,017 | 2,744 | 632,714 | 69,781 | 4,768,000 | 297,120,000 |
+| 2026-12-22 | (this commit) | Crypto self-tests only on the bootloader's `[t]est` key (10.4 s of boot). `rcinit` replaces the shell steps of `/etc/rc` (7.8 s of boot). Login prompt 40.6 s → 22.4 s after reset. Kernel paths unchanged: `ls` 16,864,000, `ps` 15,392,000, `catkb` 44,732, `cpkb` 18,078, `pread_4k` 83,066, `pipe_roundtrip` 97,923 | 14,599 | 2,722 | 635,368 | 69,671 | 4,784,000 | 270,240,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

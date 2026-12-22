@@ -39,7 +39,7 @@ Everything below has been checked in the emulator.
 - Multi-user boot to a login on the DUART console at 38400 baud.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
-- Static crunched roots: the initrd (22 programs) and the rootfs (82,
+- Static crunched roots: the initrd (22 programs) and the rootfs (83,
   with make, Lua, mandoc and file transfer; see "Root File Systems"). Both are read-only, with tmpfs on `/tmp`,
   `/var` and `/dev`.
 
@@ -171,7 +171,12 @@ capacity, so MRAM is spent on read-mostly data.
 The root image is not mapped at all. md(4) reads it from MRAM by
 physical address (`MEMORY_DISK_PHYS`), a page at a time through a pmap
 scratch slot, and refuses writes (`MEMORY_DISK_RDONLY`), so no RAM copy
-is made and no kernel VA is spent on it.
+of the image is made and no kernel VA is spent on it. The pages of a
+file that is run or read are copied into RAM like those of any disk
+file (the page cache). Mapping them from MRAM in place was tried and
+taken out again: it freed 1.1 MB of RAM but needed 50 lines in four
+shared UVM and genfs files; see "Boot time" in
+`sys/arch/cmmc68/test/PERFORMANCE.md`.
 
 ### Kernel VA
 
@@ -207,7 +212,7 @@ allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
 memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 268 KB free and the kmem arena never less than 496 KB; that
+less than 268 KB free and the kmem arena never less than 488 KB; that
 room is meant for the buffer and vnode caches of a disk file system.
 RAM runs out at about the same process count as the table. What is
 free can be read at any time:
@@ -215,7 +220,7 @@ free can be read at any time:
 ```
 # sysctl machdep
 machdep.kva_free = 516
-machdep.kmem_free = 1072
+machdep.kmem_free = 1068
 ```
 
 (KB; this is an idle login.) The budget is in `include/param.h`. Other
@@ -314,7 +319,9 @@ process limit.
 2. **Bootloader** (`stand/boot/boot.S`, 4 KB, PIC, never writes to MRAM):
    1. Sets the console to 38400 8N1.
    2. Validates the header magic and the kernel checksum.
-   3. Gives a ~1 s prompt: `[i]nitrd [r]ootfs [s]ingle`.
+   3. Gives a ~1.5 s prompt: `[i]nitrd [r]ootfs [s]ingle [t]est`. `t`
+      makes the kernel run its crypto self-tests (10 s), which it
+      otherwise skips.
    4. Copies the kernel .data image to SRAM 0x800000.
    5. Writes the static map into all 128 contexts:
       - text: MRAM, RO
@@ -337,13 +344,21 @@ process limit.
       badaddr and attaches them through `config_search`.
    3. Mounts md0 from the root image's physical address.
    4. Starts `/sbin/init`.
-5. **Userland**: `/etc/rc` mounts tmpfs on `/tmp` (1 MB), `/var`
-   (512 KB) and `/dev` (64 KB, filled from `/etc/dev`) because the root
-   is read-only, then init starts getty on both serial ports. On the
-   default root `/etc/rc` also leaves `dev_mkdb` running at the lowest
-   priority: the device name database is only a cache (it makes `ps`
-   about twice as fast), and building it takes 2.5 to 6.6 s of CPU, so
-   nothing waits for it.
+5. **Userland**: `/etc/rc` runs `rcinit`, which mounts tmpfs on `/tmp`
+   (1 MB), `/var` (512 KB) and `/dev` (64 KB, filled from `/etc/dev`)
+   because the root is read-only, and names each step on the console.
+   Then init starts getty on both serial ports. It is one C program
+   (`distrib/cmmc68/rcinit`) and not shell commands because every
+   program started costs most of a second: the same steps as a script
+   took 8.7 s, `rcinit` takes 3.9 s. On the default root it also leaves
+   `ifconfig lo0` and `dev_mkdb` running at the lowest priority: the
+   device name database is only a cache (it makes `ps` about twice as
+   fast), and building it takes 2.5 to 6.6 s of CPU, so nothing waits
+   for it.
+
+The login prompt comes 22.4 s after reset in the emulator (it was
+40.6 s before `rcinit` and the self-tests on request); see "Boot
+time" in `sys/arch/cmmc68/test/PERFORMANCE.md` for where they go.
 
 The default root and single-user mode come from header flags written by
 `mkmram.py`. A key pressed at the prompt overrides them.
@@ -356,7 +371,7 @@ from MRAM:
 - `distrib/cmmc68/initrd/`: a static crunchbin of 21 boot essentials
   (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
   rescue root.
-- `distrib/cmmc68/rootfs/`: a static crunchbin of 82 programs.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of 83 programs.
   This is the default root. Beyond the initrd set and the usual
   utilities (cp, mv, ps, df, sed, awk, grep, find, diff, less, bc, ...)
   it has:
@@ -394,7 +409,7 @@ the page cache.
 
 Anything that needs to write goes to tmpfs (`/tmp`, `/var`). `/dev` is
 a tmpfs too (about 12 KB), so that login and pty users can change a
-node's owner and mode. `/etc/rc` fills it from `/etc/dev`, a second set of
+node's owner and mode. `rcinit` fills it from `/etc/dev`, a second set of
 nodes that the image build makes from the same device list. A
 read-write mount of md0 fails with EROFS.
 
@@ -690,6 +705,7 @@ distrib/cmmc68/extra/
     fetch.sh          Downloads and checks the source of lrzsz
     lrz/, lsz/, lrzsz/  Build rz and sz for the crunchbin
 distrib/cmmc68/pppd/  pppd without OpenSSL and libpcap
+distrib/cmmc68/rcinit/  What /etc/rc does at boot, as one program
 distrib/cmmc68/common/
     etc.rc, gettytab, master.passwd, remote, ppp.options, ...
 etc/etc.cmmc68/ttys   Console getty (std.38400)
@@ -784,7 +800,7 @@ small and unlikely to conflict.
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
 | `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
-| `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c` | Under `SELFTEST_PROGRESS` (set in the config's `CPPFLAGS`), three `printf`s name the two self-tests as they run. | Optional; they are silent for 9.5 s at 8 MHz otherwise. |
+| `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c`, `sys/crypto/blake2/blake2s.c` | Under `SELFTEST_ON_REQUEST` (set in the config's `CPPFLAGS`), the three boot-time self-tests run only when the port has set `selftest_requested`, and are named on the console as they run. The bootloader's `[t]est` key sets it. | Optional (speed): the tests take 10.4 s of every boot at 8 MHz. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
 | `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
 | `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |
@@ -808,8 +824,8 @@ upstream:
 - `sys/crypto/aes/aes_ccm.c`, `aes/aes_impl.c`, `blake2/blake2s.c` and
   `chacha/chacha_impl.c` had a `NO_CRYPTO_SELFTEST` guard around their
   boot-time known-answer tests. AES is no longer in the kernel (only
-  swap encryption used it; `no options VMSWAP_ENCRYPTION`), and the
-  ChaCha and BLAKE2s tests cost about 1 s of boot at 8 MHz.
+  swap encryption used it; `no options VMSWAP_ENCRYPTION`). The
+  BLAKE2s test is now under `SELFTEST_ON_REQUEST` with the other two.
 - `uvm_physseg.c` added every loaded segment to `physmem`, which would
   double count on any port that sets it. `pmap_bootstrap2()` now sets
   `physmem` itself, to the same value.

@@ -11,10 +11,11 @@ ident		CMMC68
 # Define CMMC68 for platform-specific code
 # KLOG_NOTIMESTAMP: no "[   1.0000000] " in front of kernel messages, so
 # that a line has all 80 columns and the boot fits one screen.
-# SELFTEST_PROGRESS: name the entropy pool's and the random generator's
-# self-tests on the console as they run (kern_entropy.c, subr_cprng.c);
-# they take 9.5 seconds at 8 MHz.
-makeoptions	CPPFLAGS="-DCMMC68 -DKLOG_NOTIMESTAMP -DSELFTEST_PROGRESS"
+# SELFTEST_ON_REQUEST: the crypto self-tests (kern_entropy.c,
+# subr_cprng.c, blake2s.c) take 10 seconds at 8 MHz, so they run only
+# when the bootloader's [t]est key was pressed (selftest_requested in
+# machdep.c), and are named on the console as they run.
+makeoptions	CPPFLAGS="-DCMMC68 -DKLOG_NOTIMESTAMP -DSELFTEST_ON_REQUEST"
 makeoptions	COPTS="-Os"		# Optimize for size
 makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 					# crash-dump debugging (not loaded)

@@ -237,8 +237,11 @@ code_start:
     bne.s   2f
     and.l   #~CMMC68_BOOT_ROOT_INITRD, %d7
 2:  cmp.b   #0x73, %d0                      /* 's' */
-    bne.s   .Lpick
+    bne.s   3f
     or.l    #CMMC68_BOOT_SINGLE, %d7
+3:  cmp.b   #0x74, %d0                      /* 't' */
+    bne.s   .Lpick
+    or.l    #CMMC68_BOOT_SELFTEST, %d7
 
     /* d3 = root size, d5 = root PA (both 0 if no image) */
 .Lpick:
@@ -461,7 +464,7 @@ str_nosum:
 str_load:
     .ascii  "Kernel: copying data, page tables\0"
 str_prompt:
-    .ascii  "Root [i]nitrd [r]ootfs [s]ingle: \0"
+    .ascii  "Root [i]nitrd [r]ootfs [s]ingle [t]est: \0"
 str_initrd:
     .ascii  "initrd\r\n\0"
 str_rootfs:

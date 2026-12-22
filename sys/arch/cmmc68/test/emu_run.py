@@ -33,6 +33,11 @@ if not pty:
 
 fd = os.open(pty, os.O_RDWR | os.O_NOCTTY)
 tty.setraw(fd)
+# BOOTKEY: a key for the bootloader's menu, sent before the menu is up:
+# the emulator runs faster than real time, so a key sent when the prompt
+# has been seen arrives after the menu's wait is over.
+if os.environ.get("BOOTKEY"):
+    os.write(fd, os.environ["BOOTKEY"].encode())
 out = b""
 t0 = time.time()
 dump_at = float(os.environ.get("DUMP_AT", "0"))
