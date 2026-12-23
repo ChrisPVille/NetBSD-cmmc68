@@ -42,9 +42,6 @@ static const struct {
 } mainbus_devs[] = {
 	{ "pit",	CMMC68_PIT_PA,		PIT_TIVR },
 	{ "duart",	CMMC68_DUART_PA,	DU_SRA },
-	{ "duart",	CMMC68_DUART1_PA,	DU_SRA },
-	{ "duart",	CMMC68_DUART2_PA,	DU_SRA },
-	{ "duart",	CMMC68_DUART3_PA,	DU_SRA },
 	{ "dmac",	CMMC68_DMAC_PA,		0 },		/* CSR */
 	{ "fdc",	CMMC68_FDC_PA,		FDC_STATUS },
 	{ "le",		CMMC68_LE_PA,		LE_CARD_STATUS },

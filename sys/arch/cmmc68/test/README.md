@@ -158,9 +158,9 @@ All five steps pass on both lines (2026-12-21). A ping takes about
 which polls its PTYs; the 84-byte packet alone is 22 ms each way.
 
 The second serial card was tested with a copy of the emulator that had
-a second DUART at an address from the environment. The kernel attached
-`duart1` at 0xFD8000, 0xFDA000 and 0xFDB000, and this test passed on
-`ttyd2` with the card at the first two.
+a second DUART at an address from the environment. The kernel no longer
+looks for a second card (the PI/T and the SCSI card are at two of its
+addresses), so the test runs on `ttyd1` until it does again.
 
 Notes:
 

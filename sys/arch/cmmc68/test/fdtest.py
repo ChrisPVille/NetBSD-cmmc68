@@ -133,7 +133,7 @@ class Machine:
         """(violations, bytes lost) as the emulator last reported them,
         which it does when the drives are deselected."""
         log = open(self.log, errors="replace").read()
-        m = re.findall(r"(\d+) timing violations, (\d+) bytes lost", log)
+        m = re.findall(r"(\d+) (?:timing )?violations, (\d+) bytes lost", log)
         return (int(m[-1][0]), int(m[-1][1]), log.count("VIOLATION")) \
             if m else None
 

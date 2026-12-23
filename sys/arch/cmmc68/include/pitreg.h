@@ -4,13 +4,13 @@
  * MC68230 PI/T (Parallel Interface / Timer) register definitions.
  *
  * Active on LDS (odd bytes): register N is at base + N*2 + 1.
- * The PIT is at physical address 0xFDC000 on CMMC68.
+ * The PIT is at physical address 0xFDA000 on CMMC68.
  */
 
 #ifndef _CMMC68_PITREG_H_
 #define _CMMC68_PITREG_H_
 
-#define PIT_BASE	0xFDC000
+#define PIT_BASE	0xFDA000
 #define PIT_REGS	((volatile uint8_t *)PIT_BASE)
 
 /* Port registers */

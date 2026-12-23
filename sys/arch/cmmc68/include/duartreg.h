@@ -5,9 +5,9 @@
  * register definitions for CMMC68.
  *
  * Active on LDS (odd bytes): register N is at base + N*2 + 1.
- * The first DUART is at physical address 0xFD9000 on CMMC68; jumper J4
- * of the serial card can move a further card to 0xFD8000, 0xFDA000 or
- * 0xFDB000 (it sets address lines A12 and A13).
+ * The DUART is at physical address 0xFD9000 on CMMC68.  Jumper J4 of
+ * the serial card can move a further card, but the kernel looks for
+ * one card only until cards are found by their identifiers.
  *
  * Read/Write aliasing: same offset may have different functions
  * depending on read vs. write.

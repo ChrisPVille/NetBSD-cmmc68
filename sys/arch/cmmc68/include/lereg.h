@@ -15,7 +15,9 @@
 #define	LE_CARD_RAP	0xe002	/* rw word: LANCE register address port */
 #define	LE_CARD_CTRL	0xf001	/* w byte */
 #define	LE_CARD_STATUS	0xf001	/* r byte */
-#define	LE_CARD_VECTOR	0xf801	/* rw byte: interrupt vector number */
+#define	LE_CARD_VECTOR	0xf801	/* w byte: interrupt vector number */
+#define	LE_CARD_ID	0xffff	/* r byte: what the card is */
+#define	LE_CARD_ID_LANCE	0x08
 
 /* CTRL; all 0 after a reset */
 #define	LE_CTRL_INTEN	0x01	/* LANCE interrupt to the backplane */

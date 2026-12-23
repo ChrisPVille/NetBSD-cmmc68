@@ -286,7 +286,7 @@ le_mediastatus(struct lance_softc *sc, struct ifmediareq *ifmr)
 /*
  * mainbus has seen that something answers at the STATUS register.
  * The card is there if CTRL reads back in STATUS (whose bit 7 is
- * always 0) and the vector register keeps what it is given.  This
+ * always 0) and it says it is one, in its identifier byte.  This
  * leaves the LANCE in reset and the card's interrupt off.
  */
 static int
@@ -303,13 +303,8 @@ le_match(device_t parent, cfdata_t cf, void *aux)
 		    pat[i])
 			return 0;
 	}
-	b[LE_CARD_VECTOR] = 0x5a;
-	if (b[LE_CARD_VECTOR] != 0x5a)
-		return 0;
-	b[LE_CARD_VECTOR] = 0xa5;
-	if (b[LE_CARD_VECTOR] != 0xa5)
-		return 0;
-	return 1;
+	/* VECTOR cannot be read back (card revision C); the identifier can */
+	return b[LE_CARD_ID] == LE_CARD_ID_LANCE;
 }
 
 /*
