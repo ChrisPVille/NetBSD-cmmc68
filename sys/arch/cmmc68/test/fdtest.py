@@ -4,10 +4,13 @@ cmmc68 floppy disk test.  See README.md.
 
   fdtest.py <full mram image with the rootfs as default root>
 
-Boots the image twice in the emulator with the floppy card fitted, logs
-in on the console and uses the drives:
+Boots the image in the emulator with the floppy card fitted, logs in on
+the console and uses the drives.  The steps of the first boot are run
+twice: with the DMA card ("dma:", the data is moved by the MC68450) and
+without it ("pio:", by the CPU).
 
-  attach    the card and two drives are found
+  attach    the card and two drives are found, and the data goes the
+            way it is meant to
   fm-read   a single density disk (26 x 128, FM) is recognised in drive
             1 and read
   format    fdformat of a blank disk in drive 0: 77 cylinders, 2 sides,
@@ -19,10 +22,17 @@ in on the console and uses the drives:
   formats   the other formats, by partition: two cylinders formatted,
             written and read back; "a" recognises each of them
   timing    the emulator saw no command that came too early after a
-            head load, a change of side or a write
-  protect   second boot: a write protected disk can be read and not
+            head load, a change of side or a write; with DMA also: the
+            channel never reported an error, and the commands for runs
+            of sectors worked (one in fifty may be ended too late by
+            the driver, which then does it again; bytes lost are those
+            of the sectors the WD2793 went on to meanwhile)
+  protect   another boot: a write protected disk can be read and not
             written
   empty     a drive with no disk in it fails with ENODEV
+  nocable   another boot, the DMA card present and the floppy card's
+            DMA link not cabled to it: the driver notices and goes on
+            with programmed I/O
 
 Exit status 0 means every step passed.
 
@@ -49,7 +59,7 @@ class Machine:
     def __init__(self, image, fdargs, log):
         self.log = log
         self.p = subprocess.Popen(
-            [SIM, "-boot", "-pty", "-log", "fdc"] + fdargs
+            [SIM, "-boot", "-pty", "-log", "fdc+dmac"] + fdargs
             + os.environ.get("FDARGS", "").split() + [image],
             stdout=subprocess.DEVNULL, stderr=open(log, "wb"),
             stdin=subprocess.DEVNULL)
@@ -127,6 +137,23 @@ class Machine:
         return (int(m[-1][0]), int(m[-1][1]), log.count("VIOLATION")) \
             if m else None
 
+    def dma(self):
+        """What the emulator's DMA controller and floppy card logged:
+        (blocks the channel completed, errors of the channel, commands
+        for several sectors, those of them that did not work: ended by
+        the WD2793 itself, or by the driver so late that the WD2793
+        had gone on to a sector nobody wanted and lost its bytes)."""
+        log = open(self.log, errors="replace").read()
+        runs = failed = 0
+        for part in re.split(r"\[FDC\] cmd (?=[9b][0-9a-f] given)", log)[1:]:
+            runs += 1
+            part = re.split(r"\[FDC\] cmd .. given", part[10:])[0]
+            if re.search(r"cmd [9b][0-9a-f] done|lost read byte", part):
+                failed += 1
+        return (len(re.findall(r"\[DMAC\] channel 0: complete", log)),
+                len(re.findall(r"\[DMAC\] channel \d: error", log)),
+                runs, failed)
+
 
 def main():
     if len(sys.argv) != 2:
@@ -150,14 +177,67 @@ def main():
             f.write(pat)
     os.chmod(prot, 0o444)
 
-    m = Machine(image, ["-fd0", blank, "-fd1", sssd],
-                os.path.join(tmp, "sim1.log"))
+    for way in "dma", "pio":
+        open(blank, "wb").close()
+        first_boot(way, image, tmp, blank, sssd, pat, step)
+
+    m = Machine(image, ["-fd0", prot, "-fd1", "-"],
+                os.path.join(tmp, "sim2.log"))
+    try:
+        if not m.login():
+            sys.exit("no login prompt")
+        st, out = m.run("dd if=/dev/zero of=/dev/rfd0a bs=128 count=1")
+        st2, out2 = m.run("dd if=/dev/rfd0a of=/tmp/q bs=128 count=26")
+        step("protect", st != 0 and "Read-only file system" in out
+             and st2 == 0 and open(prot, "rb").read() == pat)
+        st, out = m.run("dd if=/dev/rfd1a of=/dev/null count=1")
+        step("empty", st != 0 and "not supported by device" in out)
+    finally:
+        m.p.kill()
+
+    m = Machine(image, ["-fd0", prot, "-fddma", "none"],
+                os.path.join(tmp, "sim3.log"))
+    try:
+        if not m.login():
+            sys.exit("no login prompt")
+        st, out = m.run("dd if=/dev/rfd0a of=/tmp/q bs=%d skip=3 count=6"
+                        " && dd if=/dev/rfd0a of=/tmp/p bs=%d skip=3 "
+                        "count=6 && diff /tmp/p /tmp/q && ls -l /tmp/q"
+                        % (CHUNK // 6, CHUNK // 6), 300)
+        st2, out2 = m.run("dmesg | grep 'fdc0: DMA channel 0 does not'")
+        step("nocable", st == 0 and str(CHUNK) in out and st2 == 0,
+             out[-200:] if st else "")
+    finally:
+        m.p.kill()
+
+    ok = all(results)
+    print("RESULT: %s" % ("PASS" if ok else "FAIL"))
+    if ok:
+        for f in os.listdir(tmp):
+            os.chmod(os.path.join(tmp, f), 0o644)
+            os.unlink(os.path.join(tmp, f))
+        os.rmdir(tmp)
+    else:
+        print("disk images and emulator logs are in %s" % tmp)
+    sys.exit(0 if ok else 1)
+
+
+def first_boot(way, image, tmp, blank, sssd, pat, step0):
+    def step(name, ok, note=""):
+        step0(way + ":" + name, ok, note)
+
+    m = Machine(image, ["-fd0", blank, "-fd1", sssd]
+                + ([] if way == "dma" else ["-dmac", "none"]),
+                os.path.join(tmp, "sim-%s.log" % way))
     try:
         if not m.login():
             sys.exit("no login prompt")
 
         st, out = m.run("dmesg | grep -c '^fdc*[0-9] at'")
-        step("attach", st == 0 and out.split()[-1:] == ["3"])
+        st2, out2 = m.run("dmesg | grep '^fdc0: data by'")
+        step("attach", st == 0 and out.split()[-1:] == ["3"] and st2 == 0
+             and ("DMA, channel 0" if way == "dma" else "programmed I/O")
+             in out2, out2.strip()[-60:])
 
         # six tracks from cylinder 3 on; the image has them at the same
         # offset
@@ -221,36 +301,22 @@ def main():
 
         m.run("sleep 4")
         got = m.model()
-        step("timing", got is not None and got[0] == 0 and got[2] == 0,
-             "no report" if got is None else
-             "%d violations; %d bytes lost and read again" % got[:2])
+        ok = got is not None and got[0] == 0 and got[2] == 0
+        note = "no report" if got is None else \
+            "%d violations; %d bytes lost and read again" % got[:2]
+        if way == "dma":
+            d = m.dma()
+            ok = ok and d[0] > 500 and d[1] == 0 \
+                and d[2] > 100 and d[3] <= d[2] // 50
+            note = "%d violations, %d bytes lost; DMA: %d blocks, %d " \
+                "errors, %d commands for runs of sectors, %d failed" \
+                % (got[:2] + d) if got else note
+        st, out = m.run("dmesg | grep '^fd[c0-9]*: .*\\(status\\|timeout"
+                        "\\|DMA channel\\)'")
+        step("timing", ok and st != 0, note + (out[-200:] if st == 0
+                                               else ""))
     finally:
         m.p.kill()
-
-    m = Machine(image, ["-fd0", prot, "-fd1", "-"],
-                os.path.join(tmp, "sim2.log"))
-    try:
-        if not m.login():
-            sys.exit("no login prompt")
-        st, out = m.run("dd if=/dev/zero of=/dev/rfd0a bs=128 count=1")
-        st2, out2 = m.run("dd if=/dev/rfd0a of=/tmp/q bs=128 count=26")
-        step("protect", st != 0 and "Read-only file system" in out
-             and st2 == 0 and open(prot, "rb").read() == pat)
-        st, out = m.run("dd if=/dev/rfd1a of=/dev/null count=1")
-        step("empty", st != 0 and "not supported by device" in out)
-    finally:
-        m.p.kill()
-
-    ok = all(results)
-    print("RESULT: %s" % ("PASS" if ok else "FAIL"))
-    if ok:
-        for f in os.listdir(tmp):
-            os.chmod(os.path.join(tmp, f), 0o644)
-            os.unlink(os.path.join(tmp, f))
-        os.rmdir(tmp)
-    else:
-        print("disk images and emulator logs are in %s" % tmp)
-    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

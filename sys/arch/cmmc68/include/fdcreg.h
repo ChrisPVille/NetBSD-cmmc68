@@ -78,6 +78,7 @@
 #define	WDC_READADDR	0xC0	/* read the next ID field: 6 bytes */
 #define	WDC_WRITETRACK	0xF0	/* format */
 #define	 WDC_SETTLE	 0x04	/* types II and III: wait 15 ms first */
+#define	 WDC_MULTI	 0x10	/* read, write: go on with the next sector */
 #define	WDC_FORCEINT	0xD0	/* stop the command, no interrupt */
 
 /* WD2793 status */

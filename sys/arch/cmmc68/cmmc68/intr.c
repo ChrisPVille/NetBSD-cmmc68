@@ -33,8 +33,10 @@
 #include <machine/cpu.h>
 #include <machine/pitreg.h>
 #include <machine/duartreg.h>
+#include <machine/dmacvar.h>
 #include <machine/fdcreg.h>
 
+#include "dmac.h"
 #include "fdc.h"
 
 /*
@@ -69,6 +71,10 @@ intr_dispatch(struct clockframe *cf)
 #if NFDC > 0
 	} else if (vecnum == FDC_VEC) {
 		fdc_intr();
+#endif
+#if NDMAC > 0
+	} else if (vecnum >= DMAC_VEC && vecnum < DMAC_VEC + 2 * DMAC_NCHAN) {
+		dmac_intr(vecnum - DMAC_VEC);
 #endif
 	}
 

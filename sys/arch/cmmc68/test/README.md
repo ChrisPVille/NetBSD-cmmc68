@@ -156,27 +156,32 @@ Notes:
 ```
 
 `fdtest.py` needs the full root image and an emulator with the floppy
-card (`-fd0`). It makes its disk images in a temporary directory, boots
-twice and logs in on the console:
+card (`-fd0`) and the DMA card. It makes its disk images in a
+temporary directory, boots four times and logs in on the console. The
+steps up to "timing" are run twice: with the DMA card (`dma:`) and
+without it (`pio:`, the emulator's `-dmac none`).
 
 | Step | What it checks |
 |---|---|
-| attach | `fdc0`, `fd0` and `fd1` are found |
+| attach | `fdc0`, `fd0` and `fd1` are found, and `fdc0` says `data by DMA, channel 0` or `data by programmed I/O` as it should |
 | fm-read | a single density disk (26 x 128, FM) in drive 1 is recognised and read |
 | format | `fdformat` of a blank disk in drive 0, 154 tracks, each verified |
 | raw | what was read from drive 1 is written to the raw device of drive 0 and read back; the script then finds it in the disk image, equal to what it put on the single density disk |
 | ffs | `newfs`, mount, copy 300 KB, unmount, `fsck_ffs`, mount, `diff` |
 | formats | partitions `b`, `e`, `f` and `g`: two cylinders formatted, written and read back, and read again through `a` |
-| timing | the emulator reports no command that came before the head load time was over, within 100 us of a change of side, or a change of side or drive within 590 us of a write |
-| protect | second boot: a write protected disk is read, and a write fails with EROFS and leaves the image alone |
+| timing | the emulator reports no command that came before the head load time was over, within 100 us of a change of side, or a change of side or drive within 590 us of a write, and the driver printed no error. With DMA also: the channel reported no error, and of the commands for several sectors at most one in fifty failed (ended with an error, or ended so late by the driver that the WD2793 had begun the next sector; the bytes lost are that sector's) (see "Data transfer by DMA" in the top-level README) |
+| protect | another boot: a write protected disk is read, and a write fails with EROFS and leaves the image alone |
 | empty | a drive without a disk fails with ENODEV |
+| nocable | another boot, with the DMA card and the floppy card's DMA link not cabled to it (`-fddma none`): the driver says that the channel does not get the requests, and reads the disk by programmed I/O |
 
 `FDARGS` in the environment adds emulator options. With
 `FDARGS="-fdload 80"` the drives need 80 ms of head load and the
 driver still waits 50: the test must then fail at "timing", which is
 how to check that the emulator is watching.
 
-All nine steps pass (2026-12-22). The test takes half a minute.
-One sector read in twenty is read twice (see `fdc.c`); the "timing"
-line says how many bytes that was.
+All seventeen steps pass (2026-12-22). The test takes a minute.
+Without DMA one sector read in twenty is read twice (see `fdc.c`);
+the "timing" line says how many bytes that was. With DMA it says how
+many blocks the channel moved and how many commands for several
+sectors there were.
 

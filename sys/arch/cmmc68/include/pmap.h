@@ -56,6 +56,18 @@ void	pmap_fpu_grant(void);
 void	pmap_fpu_revoke(void);
 bool	pmap_fpu_granted(void);
 int	fpu_fault(struct frame *);
+
+/*
+ * What m68k/m68k/bus_dma.c asks of a pmap about caches and the TLB.
+ * The 68010 has no cache, and this MMU translates from its page table
+ * RAM directly: there is nothing to inhibit or to flush.
+ */
+#define	_pmap_page_is_cacheable(pm, va)		(0)
+#define	_pmap_set_page_cacheinhibit(pm, va)	__nothing
+#define	_pmap_set_page_cacheable(pm, va)	__nothing
+#ifndef TBIAS
+#define	TBIAS()					__nothing
+#endif
 #endif
 
 #endif /* _CMMC68_PMAP_H_ */

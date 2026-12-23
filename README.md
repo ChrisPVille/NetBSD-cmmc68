@@ -36,8 +36,10 @@ Everything below has been checked in the emulator.
   (`/dev/snd0`); see "Sound Card" below.
 - 8" floppy disks on the floppy controller card (`fd0`, `fd1`): the
   usual single and double density formats, `fdformat`, and FFS file
-  systems that can be written; see "Floppy Disks" below. Checked
-  against an emulator model of the card only.
+  systems that can be written; see "Floppy Disks" below. The data
+  is moved by the DMA card (`dmac0`, an MC68450) when there is one;
+  see "DMA" below. Both checked against emulator models of the cards
+  only.
 - Floating point on the FPU card for programs linked with libfp882
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
@@ -56,10 +58,12 @@ Everything below has been checked in the emulator.
   swap, and what a program writes goes to tmpfs and is lost at reboot
   unless it is copied to a floppy disk or sent to another machine
   (`sz`, or the network).
-- The floppy driver does not use the DMA card (its design is not
-  finished): data is moved by the CPU with interrupts off, one sector
-  at a time. Serial input is lost during a transfer, and formatting a
-  track stops the clock for up to a third of a second.
+- Without the DMA card, floppy data is moved by the CPU with
+  interrupts off, one sector at a time. Serial input is lost during a
+  transfer, and formatting a track stops the clock for up to a third
+  of a second. The DMA card cannot work yet with the CPU card as it
+  is drawn (DMA.md section 2); the driver finds that out when it
+  attaches and leaves the card alone.
 - No network hardware other than the serial ports.
 - Exec is slow: starting a command from the shell costs ~4.6M cycles
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
@@ -131,7 +135,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), floppy card 0xFD5000, FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000 (further serial cards 0xFD8000, 0xFDA000, 0xFDB000), PIT 0xFDC000 |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), DMA card 0xFD4000, floppy card 0xFD5000, FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000 (further serial cards 0xFD8000, 0xFDA000, 0xFDB000), PIT 0xFDC000 |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -194,15 +198,15 @@ shared UVM and genfs files; see "Boot time" in
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
-| 0xB00000-0xC00FFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xC01000-0xC1EFFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xC1F000-0xC22FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xC23000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xB00000-0xC03FFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xC04000-0xC21FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xC22000-0xC25FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xC26000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
 | 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
 (Addresses are for the current kernel; `mkmram.py` prints them.)
 
-The kernel has 4 MB of address space. The image takes about 1.15 MB
+The kernel has 4 MB of address space. The image takes about 1.16 MB
 (140 KB of it is the network code), which leaves about 2.8 MB of
 dynamic VA, and every page the kernel allocates
 needs an address there. New contexts copy only the kernel PTEs in use
@@ -231,12 +235,13 @@ free can be read at any time:
 
 ```
 # sysctl machdep
-machdep.kva_free = 516
-machdep.kmem_free = 1064
+machdep.kva_free = 500
+machdep.kmem_free = 1032
 machdep.selftest = 0
 ```
 
-(KB; this is an idle login.) The budget is in `include/param.h`. Other
+(KB; this is an idle login, with the DMA card and without the floppy
+card, which takes 20 KB more of kernel_map for its buffer.) The budget is in `include/param.h`. Other
 knobs: `MAXPHYS` / `MAXBSIZE` are 16 KB (FFS blocks > 16 KB can't be
 mounted).
 
@@ -724,6 +729,7 @@ vector 0x54.
 
 ```
 fdc0 at mainbus0: WD2793 floppy disk controller
+fdc0: data by DMA, channel 0
 fd0 at fdc0 drive 0: 8" floppy disk drive, 3 ms steps, head load 50 ms after drive select
 ```
 
@@ -775,10 +781,49 @@ flags in the kernel configuration:
 | `0x04` | the drive loads its head from HEAD LOAD (pin 18), not from DRIVE SELECT |
 | `0xff00` | head load time in ms; 0 means 50 |
 
-`fdc0 flags 1` says that jumper J9 is set 2-3, and the driver then
-drives LOW CURRENT (from track 44 for writes, track 60 for reads).
+The `fdc` flags:
 
-**Data transfer** is by the CPU, with interrupts off for one sector at
+| Flags | Meaning |
+|---|---|
+| `0x01` | jumper J9 is set 2-3: the driver drives LOW CURRENT (from track 44 for writes, track 60 for reads) |
+| `0x02` | do not use the DMA card |
+| `0x30` | the port of the DMA card that the DMA link J10 is cabled to, 0 to 3 |
+
+**Data transfer by DMA.** If `dmac0` works and its channel is free,
+the card says `data by DMA` when it attaches. For a read, write or
+format the driver starts the channel on the card's buffer (which is
+one piece of physical memory for that), sets MODE DMAEN, gives the
+WD2793 its command and sleeps; the MC68450 answers each data request
+with a byte to or from the data register, and interrupts stay on. The
+channel is started before the command is given, because a write asks
+for its first byte at once and a request to a channel that is not
+active is lost.
+
+All the sectors a request has on one track go in one command, Read or
+Write Sector with the m flag, in the order they are on the disk. The
+WD2793 would go on with the next sector, so the channel's interrupt
+for the last byte ends the command with a Force Interrupt: 64 us
+later for a read and 128 us for a write (twice that in single
+density), when the WD2793 is through with the last sector's CRC, and
+before the next sector's data, about a millisecond after that. If
+the interrupt is held off for longer the command ends with "lost
+data" and the driver does the sectors again one command each, as it
+does after any other error, so that the retries and messages are
+those of one sector. In the emulator that happens to about one
+command in five hundred; whatever interrupts at the DMA card's level
+or above (level 2 as it comes: the serial ports, the floppy card, the
+clock) adds to the delay, so a higher level for the card makes it
+rarer. A full track takes one turn of the disk
+once its first sector comes by; the raw device reads and writes
+23 KB/s (10 KB/s in single density), against 12 to 15 KB/s and
+7 KB/s without DMA.
+
+If the WD2793 reports lost data twice running while the channel has
+moved nothing, the requests do not reach the MC68450 (J10 not cabled,
+or to another port than the flags say): the driver says so and goes
+on with programmed I/O.
+
+**Data transfer without DMA** is by the CPU, with interrupts off for one sector at
 a time (at most 19 ms, less than a clock tick), through the card's
 synchronous data port. A read or write of a whole track takes about
 three turns of the disk; the raw device reads 15 KB/s. Where the
@@ -790,11 +835,65 @@ two tries, 8 us, is the longest a data request can wait, against the
 11.5 us the WD2793 allows for a write: that loop is in assembly so
 that it stays so. Formatting keeps interrupts off for a whole track.
 
-Checked in the emulator (`sys/arch/cmmc68/test/fdtest.py`): the model
-there has the disk's rotation, the WD2793's data request timing and
-lost data, the synchronous port, and the head load, side change and
-write recovery times the driver has to keep. Nothing here has run on
-the real card or with a real drive.
+Checked in the emulator (`sys/arch/cmmc68/test/fdtest.py`), with and
+without the DMA card: the model there has the disk's rotation, the
+WD2793's data request timing and lost data, the synchronous port, the
+DMA link, and the head load, side change and write recovery times the
+driver has to keep. Nothing here has run on the real card or with a
+real drive.
+
+## DMA
+
+The DMA controller card (`docs/DMA.md` in the hardware repository,
+revision A) is an MC68450 at 0xFD4000 with four channels. `dmac0`
+(`cmmc68/dmac.c`, a port of the x68k port's `intio_dmac.c`) attaches
+if the chip answers, and then tries it: channel 0 copies sixteen
+words from one place in memory to another, as a chain of two blocks.
+
+```
+dmac0 at mainbus0: MC68450 DMA controller, 4 channels
+```
+
+With the CPU card as it is drawn no bus grant reaches the backplane
+(DMA.md section 2), and a channel that is started then waits for
+ever. The test finds that, and wrong data too; `dmac0` then says so
+and gives no channel to anybody:
+
+```
+dmac0: a channel that is started does nothing: no bus grant?  Not used
+```
+
+The interrupt is level 2 as the card's jumpers J4 and J5 come (they
+allow 2 to 5); the kernel only looks at the vector, and the two
+drivers lock at `IPL_BIO`, which is above all of those. Each channel has
+two vectors, 0x60 + channel for the end of a transfer and 0x64 +
+channel for an error, which the driver puts into NIVR and EIVR.
+
+A driver uses the card through `<machine/dmacvar.h>`, which is the
+x68k interface:
+
+| Function | Use |
+|---|---|
+| `dmac_alloc_channel(ch, name, normal, arg, error, arg, dcr, ocr)` | take a channel, with the device's kind of request and operand size and the two interrupt handlers; NULL if there is no working card or the channel is taken |
+| `dmac_prepare_xfer(chan, dmat, map, dir, scr, dar)` | a transfer between a loaded `bus_dma(9)` map and a device address |
+| `dmac_start_xfer(dmac, xf)`, `dmac_start_xfer_offset(dmac, xf, offset, size)` | start it, all of the map or a part |
+| `dmac_abort_xfer(dmac, xf)` | stop it; returns what was not moved |
+| `dmac_xfer_active(xf)` | whether the channel is still at it |
+| `dmac_free_channel(chan)` | give the channel back |
+
+The maps come from `cmmc68_bus_dma_tag`, which is the shared m68k
+`bus_dma` (`m68k/m68k/bus_dma.c`): the MC68450 is on the backplane
+side of the MMU, so the addresses it gets are physical ones, and that
+is what a map's segments hold. A buffer that is to be one segment is
+allocated with `bus_dmamem_alloc()` (the floppy card's is); any other
+kernel buffer can be loaded and is moved segment by segment with
+array chaining, the table for which the driver keeps for each
+channel (16 segments). The MC68450 is given function code 5,
+supervisor data, for all its cycles.
+
+Not done: single-address transfers with ACK (the card's ports have
+the lines, the floppy card does not use them), and a channel for
+anything but the floppy card.
 
 ## Key Port Files
 
@@ -808,6 +907,7 @@ sys/arch/cmmc68/
     mmu.h             MMU registers and PTE bits
     duartreg.h        MC68681 registers and baud table
     fdcreg.h          Floppy card and WD2793 registers
+    dmacvar.h         DMA card: the interface for drivers
   cmmc68/
     locore.s          Reset entry, bootloader handoff, 68010 bus error stub,
                       interrupt stub (traps, rei, context switch and copyin/out
@@ -826,6 +926,7 @@ sys/arch/cmmc68/
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
     fdc.c             Floppy card (WD2793) and 8" drives: fdc0, fd0...
+    dmac.c            DMA card (MC68450): dmac0, channels for other drivers
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)

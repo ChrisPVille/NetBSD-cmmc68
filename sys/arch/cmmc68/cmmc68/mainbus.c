@@ -44,6 +44,7 @@ static const struct {
 	{ "duart",	CMMC68_DUART1_PA,	DU_SRA },
 	{ "duart",	CMMC68_DUART2_PA,	DU_SRA },
 	{ "duart",	CMMC68_DUART3_PA,	DU_SRA },
+	{ "dmac",	CMMC68_DMAC_PA,		0 },		/* CSR */
 	{ "fdc",	CMMC68_FDC_PA,		FDC_STATUS },
 	{ "fpu",	CMMC68_FPU_PA,		0 },
 	{ "snd",	CMMC68_SND_PA,		0x803 },	/* STATUS */

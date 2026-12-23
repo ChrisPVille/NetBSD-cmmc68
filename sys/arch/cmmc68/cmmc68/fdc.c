@@ -8,10 +8,10 @@
  * fdc is the card, fd a drive: up to four 8" drives, single or double
  * sided, FM or MFM.
  *
- * Data transfer is programmed I/O.  At 500 kbit/s a byte comes every
- * 16 us, so no interrupt may be taken from the moment a read or write
- * command is given until its last byte has been moved: fdc_xfer() runs
- * at splhigh().  It is written so that this never lasts longer than a
+ * Data transfer by the CPU is programmed I/O.  At 500 kbit/s a byte
+ * comes every 16 us, so no interrupt may be taken from the moment a
+ * read or write command is given until its last byte has been moved:
+ * fdc_xfer_pio() runs at splhigh().  It is written so that this never lasts longer than a
  * clock tick (FDC_MASK_US), because a second tick in that time would
  * be lost:
  *
@@ -31,9 +31,20 @@
  * Formatting a track is the exception: the WD2793 wants the whole
  * track in one piece, so interrupts are off for one to two turns of
  * the disk (up to a third of a second) and the clock loses that time.
- * Serial input is lost during any transfer.  Both are what the DMA
- * card is for; this driver does not use it yet (MODE bit DMAEN stays
- * clear).
+ * Serial input is lost during any transfer.
+ *
+ * With the DMA card (dmac0, a channel of which the card's link J10 is
+ * cabled to) none of that: MODE bit DMAEN passes the WD2793's data
+ * requests to the MC68450, which moves the bytes between the data
+ * register and the card's buffer while the process sleeps, interrupts
+ * on.  All the sectors that a request has on a track then go in one
+ * command (the m flag), which the driver ends when the channel has
+ * moved the last byte (fdc_dmadone()); a track is one command too.
+ * The way above stays for a machine without the DMA card and for one
+ * whose cable is missing (the driver notices that the channel does not
+ * move anything).  A command for several sectors that fails is done
+ * again one sector at a time, by DMA too, with the retries and the
+ * messages of that path.
  *
  * Everything else happens with interrupts on: seeks sleep until the
  * WD2793's interrupt, and all drive work is done either by the
@@ -59,8 +70,10 @@
  * Changing the side needs 100 us and no head load.
  *
  * Kernel configuration flags:
- *   fdc: 1	jumper J9 is set 2-3: the driver, not the WD2793's TG43
+ *   fdc: 0x01	jumper J9 is set 2-3: the driver, not the WD2793's TG43
  *		output, drives LOW CURRENT (CTRL bit 6)
+ *	  0x02	do not use the DMA card
+ *	  0x30	the DMA channel that J10 is cabled to, 0 to 3
  *   fd:  0x03	step rate, 0-3 for 3/6/10/15 ms (3 ms suits a QumeTrak
  *		242, 10 ms a Shugart SA800)
  *	  0x04	the head is loaded by HEAD LOAD (pin 18), not by DRIVE
@@ -96,6 +109,11 @@
 #include <machine/vectors.h>
 
 #include "locators.h"
+#include "dmac.h"
+
+#if NDMAC > 0
+#include <machine/dmacvar.h>
+#endif
 
 #define	FDC_NDRIVES	4
 
@@ -209,6 +227,8 @@ struct fdc_softc {
 	volatile uint8_t *sc_regs;
 	int	sc_flags;
 #define	FDCF_LOWCUR	0x01		/* J9 2-3: CTRL bit 6 is LOW CURRENT */
+#define	FDCF_NODMA	0x02		/* J10 is not cabled to the DMA card */
+#define	FDCF_DMACHAN(f)	(((f) >> 4) & 3) /* the port it is cabled to */
 	kmutex_t sc_mtx;		/* what the interrupt, the idle
 					   timer and the thread share */
 	kcondvar_t sc_cv;
@@ -226,6 +246,17 @@ struct fdc_softc {
 	struct bufq_state *sc_bufq;
 	struct callout sc_idle;
 	uint8_t	*sc_buf;		/* FDC_BUFSIZE */
+#if NDMAC > 0
+	bool	sc_dma;			/* the DMA card moves the data */
+	bool	sc_dmatried;		/* looked for it after autoconf */
+	bool	sc_dmaerr;		/* its channel reported an error */
+	int	sc_dmamiss;		/* transfers it took no part in */
+	u_int	sc_multi;		/* a multiple sector command runs:
+					   us from its last byte to its end */
+	struct dmac_channel_stat *sc_dmachan;
+	bus_dma_segment_t sc_dmaseg;	/* sc_buf, for it */
+	bus_dmamap_t sc_dmamap;
+#endif
 };
 
 struct fdc_attach_args {
@@ -288,6 +319,10 @@ static const struct dkdriver fd_dkdriver = {
 };
 
 void fdc_intr(void);
+#if NDMAC > 0
+static void fdc_dma_setup(struct fdc_softc *);
+static void fdc_dma_report(struct fdc_softc *);
+#endif
 static void fdc_thread(void *);
 static void fdc_idle(void *);
 
@@ -385,6 +420,7 @@ fdc_cmd(struct fdc_softc *sc, uint8_t cmd, int ms)
 #define	XF_POLLED	0x02	/* 250 kbit/s: no synchronous port */
 #define	XF_STRICT	0x04	/* no interrupts during the search either */
 #define	XF_TRACK	0x08	/* write track */
+#define	XF_MULTI	0x10	/* DMA: sectors until the count is out */
 
 /*
  * Moving a byte that the WD2793 takes its time to ask for (the first
@@ -500,7 +536,7 @@ fdc_sync_wr(volatile uint8_t *r, const uint8_t *p, uint8_t mode, u_int n)
  * every byte is polled for.
  */
 static int
-fdc_xfer(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
+fdc_xfer_pio(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
     int flags)
 {
 	volatile uint8_t * const r = sc->sc_regs;
@@ -636,6 +672,243 @@ fdc_xfer(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 	fdc_abort(sc);
 	splx(s);
 	return -1;
+}
+
+#if NDMAC > 0
+/*
+ * The DMA card.  J10 of this card carries the WD2793's DRQ, while MODE
+ * DMAEN is set, to the REQ line of one of that card's ports, and the
+ * MC68450 answers each request by moving a byte between the WD2793's
+ * data register and memory with two bus cycles of its own.  The CPU
+ * has no part in it, so interrupts stay on and the process sleeps
+ * until the WD2793's interrupt says that the command is over.
+ *
+ * The data is always in sc_buf, which for this is memory in one
+ * physical piece (the MC68450 knows nothing of the MMU), loaded into a
+ * bus_dma map once.
+ */
+static int
+fdc_dmadone(void *arg)
+{
+	struct fdc_softc *sc = arg;
+	volatile uint8_t * const r = sc->sc_regs;
+
+	/*
+	 * The channel has moved all it was to.  With a command for one
+	 * sector the WD2793's own interrupt comes next and is what is
+	 * waited for.  One for several sectors (the m flag) would go on
+	 * with the next sector of the track, and is ended here: not
+	 * before the WD2793 is through with the CRC of the last sector
+	 * (a write: has written it), and before the next sector's data,
+	 * a good millisecond away.  Too late for that shows as lost
+	 * data, and the sectors are then moved again one at a time.
+	 */
+	mutex_spin_enter(&sc->sc_mtx);
+	if (sc->sc_multi != 0 && !sc->sc_done) {
+		delay(sc->sc_multi);
+		if ((r[FDC_STATUS] & FDCS_INTRQ) == 0) {
+			r[FDC_WDCMD] = WDC_FORCEINT;
+			delay(100);
+			sc->sc_wdstat = r[FDC_WDSTAT] & ~WDS_BUSY;
+			sc->sc_done = true;
+			cv_broadcast(&sc->sc_cv);
+		}
+		/* else it ended by itself, with an error: fdc_intr() */
+	}
+	mutex_spin_exit(&sc->sc_mtx);
+	return 1;
+}
+
+static int
+fdc_dmaerror(void *arg)
+{
+	struct fdc_softc *sc = arg;
+
+	sc->sc_dmaerr = true;
+	return 1;
+}
+
+/*
+ * Get the channel and the buffer.  Tried when the card attaches and,
+ * if the DMA card had not attached by then, once more later.
+ */
+static void
+fdc_dma_setup(struct fdc_softc *sc)
+{
+	const bus_dma_tag_t t = &cmmc68_bus_dma_tag;
+	void *kva;
+	int rseg;
+
+	if (sc->sc_dma || (sc->sc_flags & FDCF_NODMA) != 0)
+		return;
+	if (sc->sc_dmachan == NULL)
+		sc->sc_dmachan = dmac_alloc_channel(
+		    FDCF_DMACHAN(sc->sc_flags), "fdc",
+		    fdc_dmadone, sc, fdc_dmaerror, sc,
+		    DMAC_DCR_XRM_CSWOH | DMAC_DCR_OTYP_EASYNC |
+		    DMAC_DCR_OPS_8BIT | DMAC_DCR_PCL_STATUS,
+		    DMAC_OCR_SIZE_BYTE | DMAC_OCR_REQG_EXTERNAL);
+	if (sc->sc_dmachan == NULL)
+		return;
+	if (sc->sc_dmamap == NULL) {
+		/* only where sc_buf is not in use: at attach */
+		if (sc->sc_buf != NULL)
+			return;
+		if (bus_dmamem_alloc(t, FDC_BUFSIZE, PAGE_SIZE, 0,
+		    &sc->sc_dmaseg, 1, &rseg, BUS_DMA_NOWAIT) != 0)
+			return;
+		if (bus_dmamem_map(t, &sc->sc_dmaseg, 1, FDC_BUFSIZE, &kva,
+		    BUS_DMA_NOWAIT) != 0) {
+			bus_dmamem_free(t, &sc->sc_dmaseg, 1);
+			return;
+		}
+		sc->sc_buf = kva;
+		memset(sc->sc_buf, 0, FDC_BUFSIZE);
+		if (bus_dmamap_create(t, FDC_BUFSIZE, 1, DMAC_MAXSEGSZ, 0,
+		    BUS_DMA_NOWAIT, &sc->sc_dmamap) != 0 ||
+		    bus_dmamap_load(t, sc->sc_dmamap, sc->sc_buf,
+		    FDC_BUFSIZE, NULL, BUS_DMA_NOWAIT) != 0) {
+			sc->sc_dmamap = NULL;	/* sc_buf serves as it is */
+			return;
+		}
+	}
+	sc->sc_dma = true;
+}
+
+static void
+fdc_dma_report(struct fdc_softc *sc)
+{
+
+	if (sc->sc_dma)
+		aprint_normal_dev(sc->sc_dev, "data by DMA, channel %d\n",
+		    sc->sc_dmachan->ch_channel);
+	else
+		aprint_normal_dev(sc->sc_dev, "data by programmed I/O\n");
+}
+
+/*
+ * fdc_xfer() by DMA.  buf is in sc_buf.
+ */
+static int
+fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
+    int flags)
+{
+	volatile uint8_t * const r = sc->sc_regs;
+	const bus_dma_tag_t t = &cmmc68_bus_dma_tag;
+	struct dmac_softc *dmac = sc->sc_dmachan->ch_softc;
+	struct dmac_dma_xfer *xf;
+	const bool writing = (flags & XF_WRITE) != 0;
+	const u_int offset = buf - sc->sc_buf;
+	const int ticks = mstohz(((flags & XF_TRACK) != 0 ?
+	    FDC_INDEX_US : FDC_FIND_US) / 1000) + 1;
+	/* a byte on the disk: 16 us, or 32 us in single density */
+	const u_int byte_us = (sc->sc_mode & FDCM_DDEN) != 0 ? 16 : 32;
+	u_int resid = 0;
+	int wd = -1;
+
+	KASSERT(buf >= sc->sc_buf && buf + len <= sc->sc_buf + FDC_BUFSIZE);
+
+	bus_dmamap_sync(t, sc->sc_dmamap, offset, len,
+	    writing ? BUS_DMASYNC_PREWRITE : BUS_DMASYNC_PREREAD);
+	xf = dmac_prepare_xfer(sc->sc_dmachan, t, sc->sc_dmamap,
+	    writing ? DMAC_OCR_DIR_MTD : DMAC_OCR_DIR_DTM,
+	    DMAC_SCR_MAC_COUNT_UP | DMAC_SCR_DAC_NO_COUNT,
+	    (void *)(CMMC68_FDC_PA + FDC_WDDATA));
+
+	mutex_spin_enter(&sc->sc_mtx);
+	sc->sc_done = false;
+	sc->sc_dmaerr = false;
+	if ((flags & XF_MULTI) != 0) {
+		/*
+		 * After the last byte the channel moves: two bytes of
+		 * CRC to read, or that byte, the CRC and one more to
+		 * write.  Twice that.
+		 */
+		cmd |= WDC_MULTI;
+		sc->sc_multi = (writing ? 8 : 4) * byte_us;
+	}
+	r[FDC_MODE] = sc->sc_mode | FDCM_DMAEN;
+	/*
+	 * The channel first, then the command: a write asks for its
+	 * first byte at once, and a request to a channel that has not
+	 * been started is lost.
+	 */
+	dmac_start_xfer_offset(dmac, xf, offset, len);
+	r[FDC_WDCMD] = cmd;
+	while (!sc->sc_done) {
+		if (cv_timedwait(&sc->sc_cv, &sc->sc_mtx, ticks) ==
+		    EWOULDBLOCK)
+			break;
+	}
+	if (sc->sc_done)
+		wd = sc->sc_wdstat;
+	else if ((r[FDC_STATUS] & FDCS_INTRQ) != 0)
+		wd = r[FDC_WDSTAT];	/* see fdc_cmd() */
+	else
+		fdc_abort(sc);
+	/*
+	 * A track never takes all it is offered, and a command that
+	 * failed took less than it was to: stop the channel.
+	 */
+	if (dmac_xfer_active(xf))
+		resid = dmac_abort_xfer(dmac, xf);
+	sc->sc_multi = 0;
+	r[FDC_MODE] = sc->sc_mode;
+	mutex_spin_exit(&sc->sc_mtx);
+
+	bus_dmamap_sync(t, sc->sc_dmamap, offset, len,
+	    writing ? BUS_DMASYNC_POSTWRITE : BUS_DMASYNC_POSTREAD);
+	if (wd < 0)
+		return wd;
+
+	if ((wd & WDS_LOSTDATA) != 0 && resid == len) {
+		/*
+		 * The WD2793 asked and nobody came.  Twice running
+		 * means that its requests do not get to the MC68450.
+		 */
+		if (++sc->sc_dmamiss >= 2) {
+			sc->sc_dma = false;
+			printf("%s: DMA channel %d does not get this card's "
+			    "requests (J10 not cabled to it?); using "
+			    "programmed I/O\n", device_xname(sc->sc_dev),
+			    sc->sc_dmachan->ch_channel);
+		}
+	} else if (resid != len)
+		sc->sc_dmamiss = 0;
+	/* short of what a sector has, or the channel met an error */
+	if (sc->sc_dmaerr || ((flags & XF_TRACK) == 0 && resid != 0))
+		wd |= WDS_LOSTDATA;
+	return wd;
+}
+#else
+#define	fdc_dma_setup(sc)	__nothing
+#define	fdc_dma_report(sc)	__nothing
+#endif /* NDMAC > 0 */
+
+/*
+ * Give a command that moves data and move it: len bytes to or from
+ * buf.  Returns the WD2793's status (with WDS_LOSTDATA also for a
+ * transfer that came short in another way), or -1 if the command did
+ * not end.
+ */
+static int
+fdc_xfer(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
+    int flags)
+{
+#if NDMAC > 0
+	int wd;
+
+	if (sc->sc_dma && !cold) {
+		if (buf >= sc->sc_buf && buf < sc->sc_buf + FDC_BUFSIZE)
+			return fdc_xfer_dma(sc, cmd, buf, len, flags);
+		/* a few bytes for the caller (a sector's ID) */
+		KASSERT((flags & XF_WRITE) == 0 && len <= FDC_BUFSIZE);
+		wd = fdc_xfer_dma(sc, cmd, sc->sc_buf, len, flags);
+		memcpy(buf, sc->sc_buf, len);
+		return wd;
+	}
+#endif
+	return fdc_xfer_pio(sc, cmd, buf, len, flags);
 }
 
 /* One user of the drives at a time; the others sleep. */
@@ -863,6 +1136,32 @@ fd_sector(struct fd_softc *fd, int cyl, int head, int sec, uint8_t *buf,
 }
 
 /*
+ * n sectors of the track the head is on, from sec on, in one command.
+ * Only with DMA.  Says whether it did it; what went wrong otherwise is
+ * for fd_sector() to find, to try again and to tell.
+ */
+static bool
+fd_run(struct fd_softc *fd, int sec, u_int n, uint8_t *buf, bool writing)
+{
+#if NDMAC > 0
+	struct fdc_softc *sc = fd->sc_fdc;
+	const uint8_t bad = WDS_NOTREADY | WDS_RNF | WDS_CRCERR |
+	    WDS_LOSTDATA | (writing ? WDS_WRPROT | WDS_WRFAULT : 0);
+	int wd;
+
+	if (!sc->sc_dma || cold)
+		return false;
+	sc->sc_regs[FDC_WDSECTOR] = sec;
+	wd = fd_xfer(fd, writing ? WDC_WRITE : WDC_READ, buf,
+	    n << fd->sc_type.ft_secshift,
+	    (writing ? XF_WRITE : 0) | XF_MULTI);
+	return wd >= 0 && (wd & bad) == 0;
+#else
+	return false;
+#endif
+}
+
+/*
  * Read or write nsec sectors from sector lba on, to or from the card's
  * buffer.
  */
@@ -884,7 +1183,19 @@ fd_rdwr(struct fd_softc *fd, u_int lba, u_int nsec, bool writing)
 		error = fd_position(fd, cyl, head, writing);
 		if (error)
 			return error;
-		/* every other sector, then the ones between */
+		/*
+		 * With DMA all of them in one command, as they come.
+		 * If that fails, or without DMA, one at a time: every
+		 * other sector, then the ones between, since the next
+		 * command comes too late for a sector's neighbour.
+		 * (With DMA too: the process has to be woken up first.)
+		 */
+		if (n > 1 && fd_run(fd, first + 1, n, buf, writing)) {
+			buf += n << ft->ft_secshift;
+			lba += n;
+			nsec -= n;
+			continue;
+		}
 		for (pass = 0; pass < 2; pass++) {
 			for (i = pass; i < n; i += 2) {
 				error = fd_sector(fd, cyl, head,
@@ -1127,7 +1438,9 @@ fdc_attach(device_t parent, device_t self, void *aux)
 	callout_init(&sc->sc_idle, 0);
 	callout_setfunc(&sc->sc_idle, fdc_idle, sc);
 	bufq_alloc(&sc->sc_bufq, "fcfs", 0);
-	sc->sc_buf = kmem_zalloc(FDC_BUFSIZE, KM_SLEEP);
+	fdc_dma_setup(sc);
+	if (sc->sc_buf == NULL)
+		sc->sc_buf = kmem_zalloc(FDC_BUFSIZE, KM_SLEEP);
 
 	/*
 	 * Reset the WD2793 (50 us at least).  Coming out of reset it
@@ -1145,6 +1458,7 @@ fdc_attach(device_t parent, device_t self, void *aux)
 	fdc_abort(sc);
 
 	aprint_normal(": WD2793 floppy disk controller\n");
+	fdc_dma_report(sc);
 	mainbus_note(self);
 
 	for (fa.fa_drive = 0; fa.fa_drive < FDC_NDRIVES; fa.fa_drive++) {
@@ -1199,7 +1513,8 @@ fd_attach(device_t parent, device_t self, void *aux)
 	fd->sc_drive = fa->fa_drive;
 	fd->sc_step = flags & FDF_STEP;
 	fd->sc_pin18 = (flags & FDF_PIN18) != 0;
-	fd->sc_loadticks = mstohz(load_ms);
+	/* rounded up: mstohz() makes two ticks of 50 ms at 50 Hz */
+	fd->sc_loadticks = howmany(load_ms * hz, 1000);
 	fd->sc_cyl = -1;
 	fd->sc_type = fd_types[FD_DEFTYPE];
 

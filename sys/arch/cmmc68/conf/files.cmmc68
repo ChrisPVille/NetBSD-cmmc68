@@ -63,6 +63,12 @@ attach	snd at mainbus
 file	arch/cmmc68/cmmc68/snd.c		snd
 
 # Floppy disk controller card (WD2793) and its 8" drives
+# DMA controller card (MC68450)
+device	dmac
+attach	dmac at mainbus
+file	arch/cmmc68/cmmc68/dmac.c		dmac needs-flag
+file	arch/m68k/m68k/bus_dma.c		dmac
+
 device	fdc { drive = -1 }
 attach	fdc at mainbus
 device	fd: disk
