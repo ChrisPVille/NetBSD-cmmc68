@@ -22,3 +22,4 @@ device-major	rnd		char 12			rnd
 device-major	ksyms		char 13			ksyms
 device-major	duart		char 14			duart
 device-major	snd		char 15			snd
+device-major	fd		char 16  block 4	fd

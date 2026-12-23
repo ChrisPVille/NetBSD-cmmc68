@@ -50,7 +50,8 @@ IMAGEDEPENDS+=	${CRUNCHBIN} \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
 		${.CURDIR}/../common/motd \
 		${.CURDIR}/../common/remote \
-		${.CURDIR}/../common/ppp.options
+		${.CURDIR}/../common/ppp.options \
+		${.CURDIR}/../common/floppytab
 
 # libhack: small replacements for large libc pieces (and for jemalloc,
 # which does not work on this machine).

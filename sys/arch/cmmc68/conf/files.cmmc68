@@ -62,6 +62,13 @@ device	snd
 attach	snd at mainbus
 file	arch/cmmc68/cmmc68/snd.c		snd
 
+# Floppy disk controller card (WD2793) and its 8" drives
+device	fdc { drive = -1 }
+attach	fdc at mainbus
+device	fd: disk
+attach	fd at fdc
+file	arch/cmmc68/cmmc68/fdc.c		fdc needs-flag
+
 # Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
 # which is already included above
 

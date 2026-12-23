@@ -75,6 +75,7 @@
 #define	CMMC68_MMU_CTX_MASK	0x7F
 #define	CMMC68_MMU_PTW		0xFD2000	/* PTE window (current ctx) */
 #define	CMMC68_NCONTEXTS	128
+#define	CMMC68_FDC_PA		0xFD5000	/* floppy disk controller (jumper J3) */
 #define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */
 #define	CMMC68_FPU_VPN		0xFD6
 #define	CMMC68_SND_PA		0xFD7000	/* NES sound card, one page */

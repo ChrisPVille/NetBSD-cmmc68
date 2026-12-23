@@ -1,0 +1,32 @@
+#	$NetBSD$
+#
+# Disk formats for "fdformat -t": the 8 inch formats of the CMMC-68
+# floppy disk controller (fd(4), sys/arch/cmmc68/cmmc68/fdc.c).
+# xfer_rate is 500000 for MFM (double density) and 250000 for FM
+# (single density); the driver knows no other.  Without -t, fdformat
+# uses the format of the device it is given: /dev/rfd0a formats a disk
+# as it is already formatted, or as "512" when it is blank.
+
+512|1155k|8 inch double sided double density, 15 sectors of 512 bytes:\
+	:nbps#512:ncyl#77:nspt#15:ntrk#2:stepspercyl#1:\
+	:gaplen#84:fillbyte#229:xfer_rate#500000:interleave#1:
+
+1024|1232k|8 inch double sided double density, 8 sectors of 1024 bytes:\
+	:nbps#1024:ncyl#77:nspt#8:ntrk#2:stepspercyl#1:\
+	:gaplen#116:fillbyte#229:xfer_rate#500000:interleave#1:
+
+256|1001k|dsdd|8 inch double sided double density, 26 sectors of 256 bytes:\
+	:nbps#256:ncyl#77:nspt#26:ntrk#2:stepspercyl#1:\
+	:gaplen#54:fillbyte#229:xfer_rate#500000:interleave#1:
+
+ssdd|500k|8 inch single sided double density, 26 sectors of 256 bytes:\
+	:nbps#256:ncyl#77:nspt#26:ntrk#1:stepspercyl#1:\
+	:gaplen#54:fillbyte#229:xfer_rate#500000:interleave#1:
+
+3740|250k|sssd|8 inch single sided single density (IBM 3740), 26 sectors of 128 bytes:\
+	:nbps#128:ncyl#77:nspt#26:ntrk#1:stepspercyl#1:\
+	:gaplen#27:fillbyte#229:xfer_rate#250000:interleave#1:
+
+1200k|5.25 inch high density through an adapter cable (untested):\
+	:nbps#512:ncyl#80:nspt#15:ntrk#2:stepspercyl#1:\
+	:gaplen#84:fillbyte#229:xfer_rate#500000:interleave#1:

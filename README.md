@@ -34,6 +34,10 @@ Everything below has been checked in the emulator.
   `chat` and `tip` to drive an AT modem; see "Networking" below.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
+- 8" floppy disks on the floppy controller card (`fd0`, `fd1`): the
+  usual single and double density formats, `fdformat`, and FFS file
+  systems that can be written; see "Floppy Disks" below. Checked
+  against an emulator model of the card only.
 - Floating point on the FPU card for programs linked with libfp882
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
@@ -43,15 +47,19 @@ Everything below has been checked in the emulator.
 - Multi-user boot to a login on the DUART console at 38400 baud.
   A second login runs on DUART channel B (`ttyd1`, enabled in
   `etc/etc.cmmc68/ttys`), also at 38400 baud.
-- Static crunched roots: the initrd (22 programs) and the rootfs (85,
+- Static crunched roots: the initrd (22 programs) and the rootfs (87,
   with make, Lua, mandoc and file transfer; see "Root File Systems"). Both are read-only, with tmpfs on `/tmp`,
   `/var` and `/dev`.
 
 **Not yet**
-- No storage hardware: the only disk is the read-only md root, and
-  there is no swap and no persistent writable file system. What a
-  program writes goes to tmpfs and is lost at reboot, unless it is sent
-  to another machine (`sz`, or the network).
+- No storage but the read-only md root and floppy disks: there is no
+  swap, and what a program writes goes to tmpfs and is lost at reboot
+  unless it is copied to a floppy disk or sent to another machine
+  (`sz`, or the network).
+- The floppy driver does not use the DMA card (its design is not
+  finished): data is moved by the CPU with interrupts off, one sector
+  at a time. Serial input is lost during a transfer, and formatting a
+  track stops the clock for up to a third of a second.
 - No network hardware other than the serial ports.
 - Exec is slow: starting a command from the shell costs ~4.6M cycles
   (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
@@ -123,7 +131,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000 (further serial cards 0xFD8000, 0xFDA000, 0xFDB000), PIT 0xFDC000 |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), floppy card 0xFD5000, FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000 (further serial cards 0xFD8000, 0xFDA000, 0xFDB000), PIT 0xFDC000 |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -417,7 +425,7 @@ from MRAM:
 - `distrib/cmmc68/initrd/`: a static crunchbin of 22 boot essentials
   (init, sh, getty, login, mount, mount_tmpfs, ls, ...). This is the
   rescue root.
-- `distrib/cmmc68/rootfs/`: a static crunchbin of 85 programs.
+- `distrib/cmmc68/rootfs/`: a static crunchbin of 87 programs.
   This is the default root. Beyond the initrd set and the usual
   utilities (cp, mv, ps, df, sed, awk, grep, find, diff, less, bc, ...)
   it has:
@@ -430,6 +438,7 @@ from MRAM:
   | Development | `make` (with `/usr/share/mk/sys.mk`), `patch`, `diff` |
   | Serial lines | `tip`/`cu`, `chat`, `rz`/`sz` and the X/YMODEM variants |
   | Network | `ifconfig`, `route`, `ping`, `traceroute`, `netstat`, `nc`, `slattach`, `pppd` |
+  | Floppy disks | `fdformat` (with `/etc/floppytab`), `newfs`; `mount`, `fsck_ffs` and `dd` do the rest |
   | Other | `top`, `rogue` |
 
   `rz`/`sz` (lrzsz) are not part of the NetBSD tree and their source
@@ -704,6 +713,89 @@ register and SRAM model of the card only: the driver, the mapping, the
 program's register and SRAM tests, and an NSF loaded from a file and
 compared with the model's SRAM. Nothing here has run on the real card.
 
+## Floppy Disks
+
+The floppy controller card (`hw/Floppy` and `docs/FLOPPY.md` in the
+hardware repository, revision D) is a WD2793 at 0xFD5000 with up to
+four 8" drives. `fdc0` (`cmmc68/fdc.c`) attaches if the card answers,
+and `fd0` and `fd1` if a drive answers a restore with TRACK 00; a
+drive that is not there costs 0.4 s of boot. The interrupt is level 3,
+vector 0x54.
+
+```
+fdc0 at mainbus0: WD2793 floppy disk controller
+fd0 at fdc0 drive 0: 8" floppy disk drive, 3 ms steps, head load 50 ms after drive select
+```
+
+The partition letter of the device is the disk's format. There are no
+disklabels on the disks, and every partition is the whole disk.
+
+| Partition | Format | Size | `fdformat -t` |
+|---|---|---|---|
+| `a`, `c` | what the disk has (found when the drive is opened) | | |
+| `b` | 8 x 1024, MFM, 2 sides | 1232 KB | `1024` |
+| `d` | 15 x 512, MFM, 2 sides | 1155 KB | `512` |
+| `e` | 26 x 256, MFM, 2 sides | 1001 KB | `256` |
+| `f` | 26 x 256, MFM, 1 side | 500 KB | `ssdd` |
+| `g` | 26 x 128, FM, 1 side (IBM 3740) | 250 KB | `3740` |
+| `h` | 15 x 512, MFM, 2 sides, 80 cylinders (5.25" drive) | 1200 KB | `1200k` |
+
+All have 77 cylinders but the last. `/dev` has `fd0a`, `fd0c`, `fd1a`,
+`fd1c` and their raw devices (block major 4, character major 16, minor
+unit * 8 + partition); the others are a `mknod /dev/rfd0b c 16 1` away.
+A disk with no format that the driver can find opens as `d`, so a new
+disk becomes a 15 x 512 one:
+
+```sh
+fdformat -f /dev/rfd0a            # formats and verifies, 4 minutes
+fdformat -t 1024 -f /dev/rfd0a    # or another format
+newfs /dev/rfd0a                  # about 1 MB for files
+mount /dev/fd0a /mnt
+```
+
+While one partition of a drive is open the others of a different
+format are busy. A disk must not be changed while it is mounted or
+open: the driver does not look at the drive's DISK CHANGE line.
+MS-DOS and CP/M file systems are not in the kernel.
+
+**Head load.** The card leaves head load timing to software. The
+driver keeps the WD2793's HLT input (CTRL bit 7) set and waits the
+drive's head load time itself, 50 ms unless the configuration says
+otherwise, before the first read or write after the head came down:
+after selecting the drive or, for a drive strapped to load its head
+from the HEAD LOAD line (`flags 0x04`), after the WD2793 raised HLD
+(STATUS bit 1). A seek runs during the wait. A change of side waits
+100 us, and after a write neither the side nor the selection changes
+for 600 us. The drive is deselected after 2 s without work. The `fd`
+flags in the kernel configuration:
+
+| Flags | Meaning |
+|---|---|
+| `0x03` | step rate: 0 to 3 for 3, 6, 10, 15 ms |
+| `0x04` | the drive loads its head from HEAD LOAD (pin 18), not from DRIVE SELECT |
+| `0xff00` | head load time in ms; 0 means 50 |
+
+`fdc0 flags 1` says that jumper J9 is set 2-3, and the driver then
+drives LOW CURRENT (from track 44 for writes, track 60 for reads).
+
+**Data transfer** is by the CPU, with interrupts off for one sector at
+a time (at most 19 ms, less than a clock tick), through the card's
+synchronous data port. A read or write of a whole track takes about
+three turns of the disk; the raw device reads 15 KB/s. Where the
+WD2793 pauses for more than the port's 20 us (the first byte of a
+command, the second byte written, and the byte after each CRC of a
+track being formatted, which FLOPPY.md does not mention), the driver
+tries the port again until the access gets through. The time between
+two tries, 8 us, is the longest a data request can wait, against the
+11.5 us the WD2793 allows for a write: that loop is in assembly so
+that it stays so. Formatting keeps interrupts off for a whole track.
+
+Checked in the emulator (`sys/arch/cmmc68/test/fdtest.py`): the model
+there has the disk's rotation, the WD2793's data request timing and
+lost data, the synchronous port, and the head load, side change and
+write recovery times the driver has to keep. Nothing here has run on
+the real card or with a real drive.
+
 ## Key Port Files
 
 ```
@@ -715,6 +807,7 @@ sys/arch/cmmc68/
     pmap.h            pmap + vm_page_md (PV list, ref/mod attrs)
     mmu.h             MMU registers and PTE bits
     duartreg.h        MC68681 registers and baud table
+    fdcreg.h          Floppy card and WD2793 registers
   cmmc68/
     locore.s          Reset entry, bootloader handoff, 68010 bus error stub,
                       interrupt stub (traps, rei, context switch and copyin/out
@@ -732,6 +825,7 @@ sys/arch/cmmc68/
                       config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
+    fdc.c             Floppy card (WD2793) and 8" drives: fdc0, fd0...
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)
@@ -755,7 +849,7 @@ distrib/cmmc68/pppd/  pppd without OpenSSL and libpcap
 distrib/cmmc68/rcinit/  What /etc/rc does at boot, as one program
 distrib/cmmc68/common/rc.test  The rootfs integrity test of a test boot
 distrib/cmmc68/common/
-    etc.rc, gettytab, master.passwd, remote, ppp.options, ...
+    etc.rc, gettytab, master.passwd, remote, ppp.options, floppytab, ...
 etc/etc.cmmc68/ttys   Console getty (std.38400)
 ```
 

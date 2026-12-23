@@ -33,6 +33,9 @@
 #include <machine/cpu.h>
 #include <machine/pitreg.h>
 #include <machine/duartreg.h>
+#include <machine/fdcreg.h>
+
+#include "fdc.h"
 
 /*
  * Dispatch interrupt
@@ -45,6 +48,7 @@
  *
  * Vector assignments:
  *   0x50       PIT timer
+ *   0x54       floppy disk controller
  *   0x58-0x5B  DUART units 0 to 3
  */
 void
@@ -52,6 +56,9 @@ intr_dispatch(struct clockframe *cf)
 {
 	extern void pit_timer_intr(struct clockframe *);
 	extern void duart_intr(int);
+#if NFDC > 0
+	extern void fdc_intr(void);
+#endif
 
 	int vecnum = (cf->cf_vo & 0x0FFF) >> 2;
 
@@ -59,6 +66,10 @@ intr_dispatch(struct clockframe *cf)
 		pit_timer_intr(cf);
 	} else if (vecnum >= DUART_VEC && vecnum < DUART_VEC + DUART_NUNITS) {
 		duart_intr(vecnum - DUART_VEC);
+#if NFDC > 0
+	} else if (vecnum == FDC_VEC) {
+		fdc_intr();
+#endif
 	}
 
 	/*

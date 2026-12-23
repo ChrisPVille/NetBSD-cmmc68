@@ -102,6 +102,18 @@ fpu0		at mainbus0
 # NES sound card (optional; probed)
 snd0		at mainbus0
 
+# Floppy disk controller card (optional; probed) and its 8" drives.
+# Each drive listed costs the boot up to 0.4 s when it is not there.
+# fdc flags 1: jumper J9 set 2-3 (LOW CURRENT from the driver).
+# fd flags: 0x03 step rate (0-3: 3, 6, 10 or 15 ms); 0x04 the drive loads
+# its head from HEAD LOAD (pin 18), not from DRIVE SELECT; 0xff00 head
+# load time in ms (0: 50 ms).  A Shugart SA800: flags 0x2302.
+fdc0		at mainbus0
+fd0		at fdc0 drive 0
+fd1		at fdc0 drive 1
+#fd2		at fdc0 drive 2
+#fd3		at fdc0 drive 3
+
 # Pseudo devices
 pseudo-device	md			# Memory disk device
 pseudo-device	loop		# Loopback network

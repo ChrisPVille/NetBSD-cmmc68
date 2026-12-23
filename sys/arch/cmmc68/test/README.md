@@ -21,6 +21,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `multiuser.py` | Multi-user load test on the full root image: logs in on both DUART channels and loads the machine until it reaches a limit (users running loops and pipelines, sleeping processes, memory), recording free kernel VA, free RAM and response time at each step, and checks that both logins answer afterwards. See "Load test" below |
 | `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
+| `fdtest.py` | Floppy disk test on the full root image, with the emulator's floppy card and disk images: formats, raw and file system data, and the timing the driver owes the drive. See "Floppy disk test" below |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
 | `spec` | mtree spec for the test root (`/dev/console`, `/dev/mem`, `/dev/kmem`, `/sbin/init`, optional `/sbin/fptest` and `/sbin/fptest882`) |
 
@@ -147,3 +148,35 @@ Notes:
   The bootloader detects that it is running from a copy outside MRAM and
   falls back to image base 0.
 - The emulator runs faster than real time unless given `-realtime`.
+
+## Floppy disk test
+
+```sh
+./fdtest.py /path/to/obj/image/cmmc68-mram.bin
+```
+
+`fdtest.py` needs the full root image and an emulator with the floppy
+card (`-fd0`). It makes its disk images in a temporary directory, boots
+twice and logs in on the console:
+
+| Step | What it checks |
+|---|---|
+| attach | `fdc0`, `fd0` and `fd1` are found |
+| fm-read | a single density disk (26 x 128, FM) in drive 1 is recognised and read |
+| format | `fdformat` of a blank disk in drive 0, 154 tracks, each verified |
+| raw | what was read from drive 1 is written to the raw device of drive 0 and read back; the script then finds it in the disk image, equal to what it put on the single density disk |
+| ffs | `newfs`, mount, copy 300 KB, unmount, `fsck_ffs`, mount, `diff` |
+| formats | partitions `b`, `e`, `f` and `g`: two cylinders formatted, written and read back, and read again through `a` |
+| timing | the emulator reports no command that came before the head load time was over, within 100 us of a change of side, or a change of side or drive within 590 us of a write |
+| protect | second boot: a write protected disk is read, and a write fails with EROFS and leaves the image alone |
+| empty | a drive without a disk fails with ENODEV |
+
+`FDARGS` in the environment adds emulator options. With
+`FDARGS="-fdload 80"` the drives need 80 ms of head load and the
+driver still waits 50: the test must then fail at "timing", which is
+how to check that the emulator is watching.
+
+All nine steps pass (2026-12-22). The test takes half a minute.
+One sector read in twenty is read twice (see `fdc.c`); the "timing"
+line says how many bytes that was.
+

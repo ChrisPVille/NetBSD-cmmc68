@@ -42,6 +42,7 @@ PROG	sbin/mknod
 PROG	sbin/mount
 PROG	sbin/mount_ffs	sbin/mount_ufs
 PROG	sbin/mount_tmpfs
+PROG	sbin/newfs
 PROG	sbin/rcinit
 SPECIAL	rcinit		srcdir	distrib/cmmc68/rcinit
 PROG	sbin/ping
@@ -60,6 +61,7 @@ PROG	usr/bin/cut
 PROG	usr/bin/diff
 PROG	usr/bin/du
 PROG	usr/bin/env
+PROG	usr/bin/fdformat
 PROG	usr/bin/find
 PROG	usr/bin/grep	usr/bin/egrep usr/bin/fgrep
 PROG	usr/bin/head
@@ -128,6 +130,8 @@ COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
 COPY	${CURDIR}/../common/motd				etc/motd
 COPY	${CURDIR}/../common/remote			etc/remote
 COPY	${CURDIR}/../common/ppp.options			etc/ppp/options
+# fdformat -t
+COPY	${CURDIR}/../common/floppytab			etc/floppytab
 # make(1) needs its system rules
 COPY	${NETBSDSRCDIR}/share/mk/sys.mk			usr/share/mk/sys.mk
 
