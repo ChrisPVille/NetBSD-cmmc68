@@ -1,0 +1,14 @@
+# /etc/ifconfig.le0: the Ethernet card's configuration at boot, one
+# line of ifconfig(8) arguments per line (see /etc/rc.net).  The root
+# file system is read-only: change this file in the source tree
+# (distrib/cmmc68/common) or replace it through rootfs/list.local, and
+# build the image again.  As it is, nothing is configured.
+#
+# The station address, if 02:43:4d:4d:43:01 is taken on your network:
+#link 02:43:4d:4d:43:02 active
+#
+# The address:
+#inet 192.168.1.68/24
+#
+# The default router goes into /etc/mygate, the host name into
+# /etc/myname, name servers into /etc/resolv.conf.

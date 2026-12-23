@@ -75,6 +75,8 @@
 #define	CMMC68_MMU_CTX_MASK	0x7F
 #define	CMMC68_MMU_PTW		0xFD2000	/* PTE window (current ctx) */
 #define	CMMC68_NCONTEXTS	128
+#define	CMMC68_LE_PA		0xF90000	/* Ethernet card, 64 KB (jumper J3) */
+#define	CMMC68_LE1_PA		0xFA0000	/* a second one */
 #define CMMC68_DMAC_PA		0xFD4000
 #define	CMMC68_FDC_PA		0xFD5000	/* floppy disk controller (jumper J3) */
 #define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */

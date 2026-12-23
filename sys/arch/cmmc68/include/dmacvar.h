@@ -95,6 +95,16 @@ struct dmac_channel_stat *dmac_alloc_channel(int /* channel */,
 int dmac_free_channel(struct dmac_channel_stat *);
 
 /*
+ * Memory to memory: a channel for it, and a copy of an even number of
+ * bytes between even physical addresses.  The copy is synchronous
+ * (the CPU does not run during it); callers keep the blocks short.
+ */
+struct dmac_channel_stat *dmac_alloc_copy_channel(int /* channel */,
+	const char * /* name */);
+int dmac_copy(struct dmac_channel_stat *, paddr_t /* src */,
+	paddr_t /* dst */, size_t);
+
+/*
  * Per transfer: dmac_prepare_xfer() (or dmac_alloc_xfer(), filling in
  * dx_ocr, dx_scr and dx_device, and dmac_load_xfer()), then
  * dmac_start_xfer() for the whole map or dmac_start_xfer_offset() for

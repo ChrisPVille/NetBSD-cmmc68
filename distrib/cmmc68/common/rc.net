@@ -1,0 +1,43 @@
+#	$NetBSD$
+#
+# Network configuration at boot.  rcinit(8) has a shell read this in
+# the background, after it has given lo0 its address, so the logins do
+# not wait for it.  Only shell built-ins unless there is something to
+# do: a program costs most of a second.
+#
+# The files are those of a full NetBSD, in $NETCONF (/etc):
+#
+#   ifconfig.<if>   one line of ifconfig(8) arguments for the interface
+#                   per line, in order; empty lines and lines that
+#                   start with # are skipped.  An interface that does
+#                   not exist (the card is not fitted) is skipped.
+#   mygate          the default router's address
+#   myname          the host name
+#
+# /etc/resolv.conf is read by the resolver itself.  There is no DHCP
+# client.
+
+: ${NETCONF:=/etc}
+
+if [ -s $NETCONF/myname ]; then
+	read _name < $NETCONF/myname && hostname "$_name"
+fi
+for _f in $NETCONF/ifconfig.*; do
+	[ -f "$_f" ] || continue
+	_if=${_f##*/ifconfig.}
+	_seen=
+	while read -r _line; do
+		case "$_line" in
+		''|'#'*) continue;;
+		esac
+		if [ -z "$_seen" ]; then
+			ifconfig "$_if" >/dev/null 2>&1 || break
+			_seen=1
+		fi
+		ifconfig "$_if" $_line
+	done < "$_f"
+done
+if [ -s $NETCONF/mygate ]; then
+	read _gate < $NETCONF/mygate && route -q add default "$_gate"
+fi
+unset _name _f _if _seen _line _gate

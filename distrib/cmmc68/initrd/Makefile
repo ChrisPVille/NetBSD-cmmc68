@@ -19,10 +19,12 @@ CRUNCHBIN=	initrdbin
 # The default strip removes .eh_frame, which collapses the inter-segment
 # padding and breaks page congruency.  Override via CRUNCHENV (command-line
 # variables beat Makefile assignments) to keep .eh_frame.
+# ../common/crunch.ldscript puts the variables that every program
+# touches at its start on one page; see there.
 CRUNCHGEN_FLAGS=	-V LDSTATIC=-static \
 	-V DBG="${DBG}" -V NOMAN= -V NOLIBCSANITIZER= \
 	-V NOSANITIZER= -V NOPIE= -V NOSSP= -V NOFORT= \
-	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000
+	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000,-T,${.CURDIR}/../common/crunch.ldscript
 CRUNCHENV+=	OBJCOPY_REMOVE_FLAGS="-R .eh_frame_hdr -R .note -R .ident -R .comment -R .copyright -R .note.netbsd.mcmodel"
 LISTS=		${.CURDIR}/list
 MTREECONF=	${.CURDIR}/mtree.cmmc68

@@ -18,6 +18,7 @@
 #include <machine/pitreg.h>
 #include <machine/duartreg.h>
 #include <machine/fdcreg.h>
+#include <machine/lereg.h>
 
 static int mainbus_match(device_t, cfdata_t, void *);
 static void mainbus_attach(device_t, device_t, void *);
@@ -46,6 +47,8 @@ static const struct {
 	{ "duart",	CMMC68_DUART3_PA,	DU_SRA },
 	{ "dmac",	CMMC68_DMAC_PA,		0 },		/* CSR */
 	{ "fdc",	CMMC68_FDC_PA,		FDC_STATUS },
+	{ "le",		CMMC68_LE_PA,		LE_CARD_STATUS },
+	{ "le",		CMMC68_LE1_PA,		LE_CARD_STATUS },
 	{ "fpu",	CMMC68_FPU_PA,		0 },
 	{ "snd",	CMMC68_SND_PA,		0x803 },	/* STATUS */
 };

@@ -36,7 +36,7 @@ PROG	bin/test	bin/[
 PROG	sbin/chown	sbin/chgrp
 PROG	sbin/dmesg
 PROG	sbin/fsck_ffs
-PROG	sbin/ifconfig
+# sbin/ifconfig is not crunched: see the Makefile
 PROG	sbin/init
 PROG	sbin/mknod
 PROG	sbin/mount
@@ -102,6 +102,7 @@ PROG	usr/bin/who
 PROG	usr/bin/xargs
 
 # /usr/sbin
+PROG	usr/sbin/arp
 PROG	usr/sbin/chat
 SPECIAL	chat		srcdir	external/bsd/ppp/usr.sbin/chat
 PROG	usr/sbin/dev_mkdb
@@ -120,9 +121,12 @@ ARGVLN	sh -sh
 LIBS	libhack.o -L${MANDOCLIBDIR} -lmandoc -llua -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
 
 # Configuration files
+COPY	${OBJDIR}/ifconfig.static			sbin/ifconfig	555
 COPY	${CURDIR}/../common/master.passwd			etc/master.passwd
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${CURDIR}/../common/etc.rc			etc/rc		555
+COPY	${CURDIR}/../common/rc.net			etc/rc.net
+COPY	${CURDIR}/../common/ifconfig.le0		etc/ifconfig.le0
 # The integrity test of a test boot; the Makefile writes etc/root.mtree
 COPY	${CURDIR}/../common/rc.test			etc/rc.test	555
 COPY	${CURDIR}/../common/gettytab			etc/gettytab

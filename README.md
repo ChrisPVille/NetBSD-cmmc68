@@ -34,6 +34,9 @@ Everything below has been checked in the emulator.
   `chat` and `tip` to drive an AT modem; see "Networking" below.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
+- Ethernet with the Am7990 card (`le0`), so far against the
+  emulator's model of the card only: see "Ethernet" under
+  "Networking" below.
 - 8" floppy disks on the floppy controller card (`fd0`, `fd1`): the
   usual single and double density formats, `fdformat`, and FFS file
   systems that can be written; see "Floppy Disks" below. The data
@@ -221,16 +224,19 @@ needs an address there. New contexts copy only the kernel PTEs in use
 | The rest of kernel_map | u-areas (8 KB per LWP, about 24 kernel threads), buffer cache pages (`BUFPAGES` = 32), pipe buffers |
 
 Kernel VA and RAM both limit the process count. Measured, a
-process costs about 16 KB of kmem (proc, lwp, vmspace, map entries, file
-table, sigacts) plus an 8 KB u-area, and walking the whole root file
+process costs about 12 KB of kmem (proc, lwp, vmspace, map entries, file
+table, sigacts) plus an 8 KB u-area, and at least 8 KB of user memory
+(see "Private pages" below), and walking the whole root file
 system grows the vnode caches by about 140 KB. When kernel VA runs out,
 allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
 memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 244 KB free and the kmem arena never less than 460 KB; that
+less than 200 KB free and the kmem arena never less than 368 KB; that
 room is meant for the buffer and vnode caches of a disk file system.
-RAM runs out at about the same process count as the table.
+Since the crunched binary's layout was changed (2026-12-23) the
+process table fills before RAM runs out when the processes are
+small; before, RAM was gone at 24 sleeping processes.
 
 **Out of memory.** NetBSD has no out-of-memory killer that picks a
 victim. When a process takes a page fault that needs a new page (a
@@ -462,7 +468,7 @@ from MRAM:
   | Calculation | `bc`, `awk`, `lua` |
   | Development | `make` (with `/usr/share/mk/sys.mk`), `patch`, `diff` |
   | Serial lines | `tip`/`cu`, `chat`, `rz`/`sz` and the X/YMODEM variants |
-  | Network | `ifconfig`, `route`, `ping`, `traceroute`, `netstat`, `nc`, `slattach`, `pppd` |
+  | Network | `ifconfig`, `route`, `arp`, `ping`, `traceroute`, `netstat`, `nc`, `slattach`, `pppd` |
   | Floppy disks | `fdformat` (with `/etc/floppytab`), `newfs`; `mount`, `fsck_ffs` and `dd` do the rest |
   | Other | `top`, `rogue` |
 
@@ -475,7 +481,7 @@ from MRAM:
   sources without the features that need OpenSSL or libpcap, which
   leaves PAP, CHAP-MD5 and EAP-MD5.
 
-  The crunchbin is 3.4 MB and the image has about 1.7 MB free.
+  The crunchbin is 3.6 MB, `ifconfig` (not crunched, see "Private pages") 0.4 MB, and the image has about 1.1 MB free.
 
 The userland is entirely static. Both images link their crunchbin
 against libhack, which replaces jemalloc (it doesn't work on this
@@ -486,6 +492,33 @@ dynamic exec measured about 10 times slower than a static one, because
 ld.elf_so spends ~3.4 s of CPU time relocating libc on every exec. A
 single crunchbin still shares its text between all processes through
 the page cache.
+
+**Private pages.** A crunched binary has one `.data` and one `.bss`
+for all its programs (80 KB and 690 KB in the rootfs), and every page
+of them that a process writes to, or of `.bss` that it reads, is 4 KB
+of RAM of its own. With the linker's default order the dozen
+variables that crt0 and the C library touch before `main()`
+(`__progname`, `environ`, `errno`, the atexit list, the stack guard,
+the TLS set-up) were on eight different pages, so a `sleep` had 13
+private pages. `distrib/cmmc68/common/crunch.ldscript`, used for both
+images, is the default script with those objects together at the end
+of `.data` and the start of `.bss`, followed by malloc, stdio and the
+rest of the C library: that alone took `sleep` to 5 private pages. The page with
+those variables is the one where `.data` ends, which the kernel
+copies for every exec anyway. Which code touches which page was
+found with a trace in the emulator's MMU (the last PC for every data
+address, per context); the script's comment lists the objects.
+
+Three of those 5 were `ifconfig`'s: it registers its address families
+and keywords from twelve constructors, and in a crunched binary
+those run at the start of every program. So `ifconfig` is the one
+program that is not crunched: the rootfs Makefile links it as a
+static binary of its own (`/sbin/ifconfig`, 423 KB, which is 372 KB
+more of the root file system than it took inside the crunched
+binary; running it needs about 290 KB, most of that its text in the
+page cache). A `sleep` now has 2 private pages, the one above and
+its stack, and 16 of them cost about 200 KB of user memory instead
+of 840 KB.
 
 Anything that needs to write goes to tmpfs (`/tmp`, `/var`). `/dev` is
 a tmpfs too (about 12 KB), so that login and pty users can change a
@@ -556,8 +589,9 @@ Line settings (`stty`, termios):
 
 ## Networking
 
-The kernel has IPv4 (TCP, UDP, ICMP), the loopback interface and the
-two serial-line interfaces, SLIP (`sl`) and PPP (`ppp`). There is no
+The kernel has IPv4 (TCP, UDP, ICMP), the loopback interface, the
+two serial-line interfaces, SLIP (`sl`) and PPP (`ppp`), and Ethernet
+with ARP for the Ethernet card (`le`, below). There is no
 IPv6, no packet filter, no bpf and no PPP compression other than Van
 Jacobson header compression. `/etc/rc` gives `lo0` its address in the
 background.
@@ -566,6 +600,9 @@ The cost, measured in the emulator: 140 KB of kernel text (in MRAM,
 but 176 KB of kernel address space), about 90 KB of RAM at idle, and
 2,800 cycles more per clock tick (15,017 instead of 12,222: 1.7% of
 the CPU), because the protocol timers now have TCP and IP to call.
+
+Ethernet (the driver, ARP and the Ethernet layer) is another 33 KB of
+kernel text and 4 KB of kernel data on top of that.
 
 **SLIP**, both ends configured by hand:
 
@@ -594,6 +631,92 @@ transfer files over a login on a serial line.
 
 `test/nettest.py` checks all of this against a simulated modem and
 peer; see `sys/arch/cmmc68/test/README.md`.
+
+### Ethernet
+
+**Tested in the emulator only**; the card has not been built. The
+test is `test/ethtest.py` (see the test README): ARP, ping in both
+directions up to full-size frames, UDP, 256 KB over TCP each way with
+the data compared, another station address, the address filter,
+down/up, the boot's configuration script, a boot with no cable and
+boots with two cards and with a card at the second address only.
+Measured with the emulator at the machine's speed: 42 KB/s over TCP
+in either direction with `nc` and a file in `/tmp` (75 KB/s in
+when `nc` writes to `/dev/null`), and a ping that takes 84 ms where one to `127.0.0.1`
+takes 68 ms (most of a ping is the machine itself).
+
+`le0` (`cmmc68/if_le.c`) attaches if the Ethernet card (Am7990 LANCE,
+10BASE-T; `docs/ETHERNET.md` in the hardware repository) answers at
+`0xF90000`. A second card is looked for in the next 64 KB,
+`0xFA0000` (for now: the probe scheme for cards is to change); the
+first card that answers is `le0`, whichever address it is at, and
+the other `le1`. The driver proper is NetBSD's machine-independent one
+(`sys/dev/ic/lance.c`, `am7990.c`), unchanged, as on the other m68k
+ports; `if_le.c` is what knows this card:
+
+- The LANCE has 64 KB of memory of its own and is never a master of
+  the system bus. The CPU sees 56 KB of that memory in the card's
+  window, and the initialization block, both rings and all buffers
+  are there: 32 receive buffers and 4 transmit buffers of 1518 bytes.
+  Addresses given to the LANCE are offsets into the window. Every
+  frame is copied once between the window and an mbuf, by the CPU.
+- CSR3 is BSWP only, as the card's document says.
+- The card's CTRL register holds the LANCE in reset until the driver
+  sets RUN, and gates its interrupt (INTEN); STATUS has the link
+  state, which `ifconfig le0` shows as `status: active` or `no
+  carrier`. With the cable out the driver says "no link" once, not
+  for every frame.
+- Interrupt vector `0x68` (`le1`: `0x69`), written to the card's
+  VECTOR register. Two cards can share an interrupt level.
+  The level (jumper, 4 as built) does not matter to the driver:
+  dispatch is by vector and `IPL_NET` masks up to level 5.
+- At attach the driver checks that the packet memory keeps a word at
+  both ends of what it uses and that the LANCE answers (CSR0 is STOP
+  after a reset, CSR1 keeps a value).
+
+The card has no address PROM. The station address is
+`02:43:4d:4d:43:01` (`le1`: `...:02`), the locally administered address the monitor's
+network boot uses as well; with more than one machine on a network
+give each its own:
+
+```
+ifconfig le0 link 02:43:4d:4d:43:02 active
+ifconfig le0 inet 192.168.1.68/24
+route add default 192.168.1.1
+```
+
+**At boot** `/etc/rc.net` configures the network in the background,
+from the files a full NetBSD uses: `/etc/ifconfig.le0` (a line of
+`ifconfig` arguments per line), `/etc/mygate` (default router) and
+`/etc/myname`; `/etc/resolv.conf` is the resolver's. An interface
+whose card is not fitted is skipped. The image's `ifconfig.le0` has
+only comments, so nothing is configured as built: the root file
+system is read-only, so put your lines into
+`distrib/cmmc68/common/ifconfig.le0` (or your own files through
+`rootfs/list.local`) and build the image again. There is no DHCP
+client (it would need bpf). `arp` is in the root file system.
+
+**Copies by the DMA card.** If `dmac0` works, the frames are copied
+between the window and the mbufs by the MC68450, memory to memory, a
+word in two bus cycles (channel 1; `le` flags `0x30` is the
+channel, `0x02` turns it off; two cards share the channel, since a
+copy is over before the driver goes on). This needs no cable: the card's own
+DMA port is not used. Pieces that are short (under 128 bytes), odd,
+or across a page are copied by the CPU, and a block is at most 512
+bytes, because nothing else gets the bus while the MC68450 has it:
+0.4 ms, where a serial port at 38400 bit/s has room for 0.8 ms of
+input. At attach the driver has the DMA card copy a pattern into the
+packet memory and back, and goes without it if that fails, as it
+does after any failed copy.
+
+It makes no measurable difference: 1 MB over TCP takes 13.0 to
+13.9 s in and 23.9 to 24.1 s out with it, 13.0 to 14.0 s and 24.2 to
+24.6 s without (emulator at the machine's speed, `nc` to and from
+`/dev/null` and `/dev/zero`). A profile says why: the kernel is busy
+all the time, but all of `memcpy` is 6% of it; the rest is spread
+over TCP, IP, the socket layer, the scheduler and the locks, about
+100,000 cycles a frame. (The emulator charges the DMA card 12
+clocks for a word moved to or from the window.)
 
 ## Clock and Performance
 
@@ -927,6 +1050,7 @@ sys/arch/cmmc68/
     mmu.h             MMU registers and PTE bits
     duartreg.h        MC68681 registers and baud table
     fdcreg.h          Floppy card and WD2793 registers
+    lereg.h           Ethernet card: window, CTRL/STATUS/VECTOR
     dmacvar.h         DMA card: the interface for drivers
   cmmc68/
     locore.s          Reset entry, bootloader handoff, 68010 bus error stub,
@@ -946,7 +1070,9 @@ sys/arch/cmmc68/
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
     fdc.c             Floppy card (WD2793) and 8" drives: fdc0, fd0...
-    dmac.c            DMA card (MC68450): dmac0, channels for other drivers
+    dmac.c            DMA card (MC68450): dmac0, channels for other drivers,
+                      memory-to-memory copies
+    if_le.c           Ethernet card (Am7990): le0, front end of dev/ic/am7990.c
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)

@@ -19,10 +19,12 @@ CRUNCHBIN=	rootfsbin
 
 # Link at VA 0x1000 (page 0 is the null guard); max-page-size matches the
 # 4 KB MMU page.  See ../initrd/Makefile for the OBJCOPY_REMOVE_FLAGS reason.
+# ../common/crunch.ldscript puts the variables that every program
+# touches at its start on one page; see there.
 CRUNCHGEN_FLAGS=	-V LDSTATIC=-static \
 	-V DBG="${DBG}" -V NOMAN= -V NOLIBCSANITIZER= \
 	-V NOSANITIZER= -V NOPIE= -V NOSSP= -V NOFORT= \
-	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000
+	-V LDFLAGS=-Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000,-T,${.CURDIR}/../common/crunch.ldscript
 CRUNCHENV+=	OBJCOPY_REMOVE_FLAGS="-R .eh_frame_hdr -R .note -R .ident -R .comment -R .copyright -R .note.netbsd.mcmodel"
 LISTS=		${.CURDIR}/list
 # Programs from outside the NetBSD tree, when their sources have been
@@ -46,6 +48,8 @@ IMAGEDEPENDS+=	${CRUNCHBIN} \
 		${.CURDIR}/../common/master.passwd \
 		${.CURDIR}/../common/etc.rc \
 		${.CURDIR}/../common/rc.test \
+		${.CURDIR}/../common/rc.net \
+		${.CURDIR}/../common/ifconfig.le0 \
 		${.CURDIR}/../common/gettytab \
 		${NETBSDSRCDIR}/etc/etc.cmmc68/ttys \
 		${.CURDIR}/../common/motd \
@@ -58,6 +62,26 @@ IMAGEDEPENDS+=	${CRUNCHBIN} \
 HACKSRC=	${DISTRIBDIR}/utils/libhack
 .include	"${HACKSRC}/Makefile.inc"
 ${CRUNCHBIN}:	libhack.o
+
+# ifconfig is a program of its own, not a part of the crunched binary:
+# it registers its address families and keywords from a dozen
+# constructors, which in the crunched binary would run at the start of
+# every program and cost each process three pages (12 KB) of its own.
+# Built from the tree's sources the way crunchgen builds a program,
+# with libhack for malloc and the same link flags.
+IFCONFIGSRC=	${NETBSDSRCDIR}/sbin/ifconfig
+IFCONFIGFLAGS=	LDSTATIC=-static DBG=${DBG:Q} NOMAN= NOLIBCSANITIZER= \
+		NOSANITIZER= NOPIE= NOSSP= NOFORT= MKIPSEC=no \
+		LDFLAGS="--sysroot=${DESTDIR} -Wl,-Ttext-segment=0x1000,-z,max-page-size=0x1000,-T,${.CURDIR}/../common/crunch.ldscript"
+ifconfig.static: libhack.o .PHONY
+	mkdir -p ifconfig.d
+	( cd ifconfig.d && printf '.PATH: ${IFCONFIGSRC}\n.CURDIR:= ${IFCONFIGSRC}\n.include "$${.CURDIR}/Makefile"\n' \
+	| LDADD=${.OBJDIR}/libhack.o ${MAKE} -f- ${IFCONFIGFLAGS} ifconfig )
+	[ -f ${.TARGET} -a ! ifconfig.d/ifconfig -nt ${.TARGET} ] || { \
+		cp ifconfig.d/ifconfig ${.TARGET}.tmp && \
+		${STRIP} ${.TARGET}.tmp && mv ${.TARGET}.tmp ${.TARGET}; }
+IMAGEDEPENDS+=	ifconfig.static
+CLEANFILES+=	ifconfig.static
 
 # libmandoc is not installed: it comes from the object directory of a
 # full build.

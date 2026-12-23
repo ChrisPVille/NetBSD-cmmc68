@@ -42,7 +42,8 @@ no options	COMPAT_UTILS		# No compat needed
 no options	VMSWAP_ENCRYPTION
 no options	VMSWAP_DEFAULT_PLAINTEXT
 
-# Networking: IPv4 over the serial ports (SLIP and PPP).  No IPv6, no
+# Networking: IPv4 over Ethernet (le) and the serial ports (SLIP and
+# PPP).  No IPv6, no
 # packet filter, no bpf, no PPP compression.
 options 	INET		# IP + TCP + UDP + ICMP
 
@@ -116,6 +117,15 @@ fd0		at fdc0 drive 0
 fd1		at fdc0 drive 1
 #fd2		at fdc0 drive 2
 #fd3		at fdc0 drive 3
+
+# Ethernet cards (optional; probed at 0xF90000 and 0xFA0000, the first
+# that answers is le0): Am7990 LANCE, 10BASE-T.  The station address is
+# 02:43:4d:4d:43:01 for le0 and ...:02 for le1 (the card has no PROM);
+# another one: ifconfig le0 link xx:xx:xx:xx:xx:xx active
+# le flags: 0x02 frames are copied by the CPU, not by the DMA card; 0x30
+# the channel of the DMA card that copies them (0 to 3; it needs no
+# cable, but must not be the floppy card's; the Ethernet cards share it).
+le*		at mainbus0 flags 0x10
 
 # Pseudo devices
 pseudo-device	md			# Memory disk device

@@ -75,6 +75,10 @@ device	fd: disk
 attach	fd at fdc
 file	arch/cmmc68/cmmc68/fdc.c		fdc needs-flag
 
+# Ethernet card (Am7990 LANCE with its own packet memory)
+attach	le at mainbus: le24
+file	arch/cmmc68/cmmc68/if_le.c		le needs-flag
+
 # Note: Console functions (cngetsn, cons_cdevsw) are provided by dev/cons.c
 # which is already included above
 

@@ -225,9 +225,14 @@ class Peer:
 
 
 class Machine:
-    def __init__(self, image):
+    def __init__(self, image, simargs=()):
+        """simargs: more options for the emulator (ethtest.py)."""
+        self.extra = {}         # file descriptor -> what to call when
+                                # it can be read
+        self.simout = b""       # what the emulator itself printed
+        self.ticks = []         # called every time round the loop
         self.p = subprocess.Popen(
-            [SIM, "-boot", "-pty", "-log", "none", image],
+            [SIM, "-boot", "-pty", "-log", "none", *simargs, image],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL)
         # Open every serial port as soon as the emulator announces it
@@ -260,7 +265,13 @@ class Machine:
 
     def pump(self, wait):
         r, _, _ = select.select(
-            [self.cons, self.peer.fd, self.p.stdout], [], [], wait)
+            [self.cons, self.peer.fd, self.p.stdout, *self.extra], [], [],
+            wait)
+        for fd in self.extra:
+            if fd in r:
+                self.extra[fd]()
+        for tick in self.ticks:
+            tick()
         if self.cons in r:
             c = os.read(self.cons, 4096)
             self.buf += c
@@ -269,7 +280,8 @@ class Machine:
         if self.peer.fd in r:
             self.peer.feed(os.read(self.peer.fd, 4096))
         if self.p.stdout in r:
-            os.read(self.p.stdout.fileno(), 65536)
+            self.simout = (self.simout +
+                           os.read(self.p.stdout.fileno(), 65536))[-65536:]
 
     def expect(self, pattern, secs):
         rx = re.compile(pattern)

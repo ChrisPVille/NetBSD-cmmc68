@@ -20,6 +20,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `perf.py` | Performance suite driver: `perf.py micro` runs perftest, `perf.py system` times shell workloads on the rootfs |
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `multiuser.py` | Multi-user load test on the full root image: logs in on both DUART channels and loads the machine until it reaches a limit (users running loops and pipelines, sleeping processes, memory), recording free kernel VA, free RAM and response time at each step, and checks that both logins answer afterwards. See "Load test" below |
+| `ethtest.py` | Ethernet test on the full root image: `le0` against a network that is the script. See "Ethernet test" below |
 | `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
 | `fdtest.py` | Floppy disk test on the full root image, with the emulator's floppy card and disk images: formats, raw and file system data, and the timing the driver owes the drive. See "Floppy disk test" below |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
@@ -97,24 +98,31 @@ killed in the "processes" phase.
 The emulator has 3 MB more RAM than the standard machine, so the test
 first pins 3 MB in a tmpfs (`BALLAST_KB`). The whole run takes about six
 minutes. Results with the 4 MB kernel VA, `NPROC=40`, networking in
-the kernel and the 3.6 MB crunchbin (2026-12-23, eight runs with the
-DMA card's driver; they differ in what the kernel kills first):
+the kernel, the 3.6 MB crunchbin with its startup variables on one
+page (`crunch.ldscript`) and `ifconfig` as a binary of its own
+(2026-12-23, two runs):
 
 | | Result |
 |---|---|
-| Idle, two logins | 500 KB kernel_map and 1048 KB kmem free; 1.2 MB of RAM free; probe 7 s |
-| users | 2 users (15 to 21 processes): probe 62 to 71 s. With 3 the probe takes 125 to 160 s and the phase stops at its 120 s limit, or a command cannot be run |
-| processes | fork fails at 34 to 42 sleeping processes (the kernel kills some meanwhile, which makes room in the table). RAM is gone before that: 20 to 40 KB free at 24, and at 32 the statistics could not be read |
-| memory | 20 to 27 holders ran; then a command could not be run or the kernel killed a process |
-| Kernel VA, lowest | 244 KB kernel_map, 460 KB kmem |
-| After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.2 MB at the start (the rest is page cache) |
+| Idle, two logins | 464 KB kernel_map and 1044 KB kmem free; 1.2 MB of RAM free; probe 6 s |
+| users | 3 users (22 to 25 processes): probe 97 to 104 s. With 4 (30 to 33 processes) the probe takes 160 to 176 s and the phase stops at its 120 s limit |
+| processes | fork fails at 34 sleeping processes, with the table full (39 processes) and 330 to 400 KB of RAM still free; the statistics can be read all the way |
+| memory | 32 holders were started; then the process table was full |
+| Kernel VA, lowest | 200 KB kernel_map, 368 KB kmem (with the Ethernet driver in the kernel, which took 36 KB of kernel_map) |
+| After each phase | both logins answer; free RAM returns to about 0.65 MB of the 1.2 MB at the start (the rest is page cache) |
+| Killed by the kernel | nothing |
 
-So with the standard 4.5 MB of RAM, memory runs out a little before
-the process table does, and kernel VA is never the limit. Running out
-of memory ends in commands that fail, or in the kernel killing
-processes, which can include a login shell (one to nine times in a
-run; getty brings the login back, and the test then kills the jobs
-that shell left behind); it did not hang or panic.
+So with the standard 4.5 MB of RAM and small processes the process
+table is now the limit, and kernel VA still is not. The "memory"
+phase does not get to its limit any more: a holder takes longer to
+fill its 128 KB than the test waits before it starts the next one,
+and the table is full first.
+
+Before the layout change (eight runs on 2026-12-23) RAM ran out
+first: 2 users, 20 KB free at 24 sleeping processes, the statistics
+unreadable from 32, and the kernel killed processes in every run,
+login shells among them one to nine times (it kills whatever faults
+next, see "Out of memory" in the top-level README).
 
 Before networking and the larger crunchbin (commit `e4fdbfa2c2b1`) the
 machine had 1.6 MB free at the start of this test, and 3 users ran
@@ -159,6 +167,47 @@ Notes:
   The bootloader detects that it is running from a copy outside MRAM and
   falls back to image base 0.
 - The emulator runs faster than real time unless given `-realtime`.
+
+## Ethernet test
+
+```
+./ethtest.py /path/to/obj/image/cmmc68-mram.bin
+```
+
+`ethtest.py` boots the full root image with the emulator's Ethernet
+card (`-ethnet <port>`: every frame is a UDP datagram to and from
+that port) and is the only other station on that network: it answers
+ARP and pings, pings the machine itself, echoes UDP, and has just
+enough TCP to send a file to `nc` on the machine and take it back.
+About two minutes.
+
+| Step | What must happen |
+|---|---|
+| attach | `le0` exists, with the station address and 10baseT |
+| rc.net | `/etc/rc.net`, the boot's network script, run on files the test wrote (`NETCONF=/tmp/net`): address, default route and host name are set, an interface that does not exist is skipped without a message; and the boot itself configured nothing |
+| arp | the machine resolves the script's address and gets 3 pings answered; `ifconfig` says `status: active` |
+| ping-in | the machine answers the script's ARP request and 12 pings of 0 to 1472 bytes (the largest frame), payload compared |
+| flood | 60 pings sent at once, more than the 32 receive buffers: at least 30 come back, none wrong, and the interface works afterwards |
+| udp | a datagram to the script's echo port comes back (`nc -u`) |
+| tcp-in, tcp-out | `TCP_KB` (256) of random data to a file on the machine and back; the script compares what returns with what it sent |
+| address | `ifconfig le0 link ... active`: frames carry the new address, the old one is not answered |
+| filter | a frame to another station and one to a multicast group nobody joined do not reach the driver |
+| downup | no answer while the interface is down; pings both ways after `up` |
+| dma | with a DMA card: more than 500 blocks were copied by it and more than 100 pieces by the CPU (`vmstat -e`). `SIMARGS="-dmac none"` runs the whole test with the CPU copying |
+| errors | no output errors, no kernel messages from `le0`, no frame under 60 bytes on the wire, and no `VIOLATION` from the emulator's model (things a real LANCE would not forgive: see `dev_eth.c`) |
+| nolink | a second boot with `-eth` (no cable): `status: no carrier`, a ping that fails without hanging, and "no link" in the kernel log once, not per frame |
+
+| two | a third boot with two cards (`-ethnet`, `-ethnet2`), each on a network of its own: `le0` and `le1` have their addresses, 16 pings sent to both at the same time all come back right, 96 KB goes each way over TCP on both at once, and no frame appears on the wrong network |
+| second | a fourth boot with a card at the second address only: it is `le0` and works |
+
+All pass (2026-12-23), with and without the DMA card. The emulator normally runs many times faster
+than the machine, so the times the test prints are only the
+machine's with `SIMARGS=-realtime`; then: 512 KB in 12 s in either
+direction (42 KB/s).
+
+The nolink step needs the emulator's model to report loss of carrier
+(LCAR) for a frame sent without a link, which it does since
+2026-12-23.
 
 ## Floppy disk test
 

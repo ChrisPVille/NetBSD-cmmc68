@@ -103,7 +103,8 @@ devices(void)
  * its first instruction, so that it only uses time the logins do not
  * want:
  *
- * - the loopback interface's address;
+ * - the loopback interface's address, and what /etc/rc.net finds to
+ *   configure (/etc/ifconfig.le0 and friends: see there);
  * - the device name database, a cache for devname(3) and ttyname(3).
  *   Without it they lstat every node in /dev, which costs ps(1) 0.4 s
  *   a process and login(1) 0.3 s.  Building it takes 2.5 to 6.6 s of
@@ -125,7 +126,9 @@ background(void)
 	case 0:
 		(void)setpriority(PRIO_PROCESS, 0, PRIO_MAX);
 		(void)execl("/bin/sh", "sh", "-c",
-		    "ifconfig lo0 127.0.0.1; dev_mkdb", (char *)NULL);
+		    "ifconfig lo0 127.0.0.1; "
+		    "if [ -f /etc/rc.net ]; then . /etc/rc.net; fi; "
+		    "dev_mkdb", (char *)NULL);
 		_exit(1);
 	}
 }

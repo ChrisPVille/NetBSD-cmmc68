@@ -338,6 +338,71 @@ dmac_alloc_channel(int ch, const char *name,
 	return chan;
 }
 
+/*
+ * A channel for memory-to-memory copies (dmac_copy()): no device, no
+ * port, no interrupt.  The MC68450 moves words as fast as the two
+ * memories allow, and the CPU does not get the bus until the block is
+ * done.
+ */
+struct dmac_channel_stat *
+dmac_alloc_copy_channel(int ch, const char *name)
+{
+	struct dmac_channel_stat *chan;
+
+	chan = dmac_alloc_channel(ch, name, NULL, NULL, NULL, NULL,
+	    DMAC_DCR_XRM_BURST | DMAC_DCR_OTYP_EASYNC | DMAC_DCR_OPS_16BIT,
+	    DMAC_OCR_SIZE_WORD | DMAC_OCR_REQG_MAXIMUM_RATE);
+	if (chan == NULL)
+		return NULL;
+	dmac_w1(chan, DMAC_REG_OCR, DMAC_OCR_DIR_MTD | chan->ch_ocr |
+	    DMAC_OCR_CHAIN_DISABLED);
+	dmac_w1(chan, DMAC_REG_SCR,
+	    DMAC_SCR_MAC_COUNT_UP | DMAC_SCR_DAC_COUNT_UP);
+	/* behind the channels that have a device waiting */
+	dmac_w1(chan, DMAC_REG_CPR, 3);
+	return chan;
+}
+
+/*
+ * Copy len bytes of physical memory from src to dst.  Both addresses
+ * and the length must be even, and len at most DMAC_MAXSEGSZ.  The
+ * copy is over when this returns: 0, or EIO if the MC68450 stopped
+ * with an error (a bus error at one of the addresses), in which case
+ * nothing is known about the destination.
+ */
+int
+dmac_copy(struct dmac_channel_stat *chan, paddr_t src, paddr_t dst,
+    size_t len)
+{
+	uint8_t csr;
+	int i;
+
+	KASSERT(((src | dst | len) & 1) == 0 && len <= DMAC_MAXSEGSZ);
+	if (len == 0)
+		return 0;
+	dmac_w4(chan, DMAC_REG_MAR, src);
+	dmac_w4(chan, DMAC_REG_DAR, dst);
+	dmac_w2(chan, DMAC_REG_MTCR, len / 2);
+	dmac_w1(chan, DMAC_REG_CCR, DMAC_CCR_STR);
+	/*
+	 * The CPU is off the bus from the start to the end of the
+	 * block, so the first look should do.
+	 */
+	for (i = 0; i < 1000; i++) {
+		csr = dmac_r1(chan, DMAC_REG_CSR);
+		if ((csr & DMAC_CSR_COC) != 0)
+			break;
+	}
+	if ((csr & (DMAC_CSR_COC | DMAC_CSR_ERR)) != DMAC_CSR_COC) {
+		chan->ch_cer = dmac_r1(chan, DMAC_REG_CER);
+		dmac_w1(chan, DMAC_REG_CCR, DMAC_CCR_SAB);
+		dmac_w1(chan, DMAC_REG_CSR, 0xff);
+		return EIO;
+	}
+	dmac_w1(chan, DMAC_REG_CSR, 0xff);
+	return 0;
+}
+
 int
 dmac_free_channel(struct dmac_channel_stat *chan)
 {
