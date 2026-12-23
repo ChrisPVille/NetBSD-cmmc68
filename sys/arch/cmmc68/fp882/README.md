@@ -98,7 +98,7 @@ runs the self-test.
 ```sh
 cd /path/to/cmmc-68/examples/fpu_test
 make                                   # fpu_test.bin and .srec
-../../emu/cmmc-68/build/sim -boot -log none fpu_test.bin
+../../emu/cmmc-68/build/sim -log none fpu_test.bin
 ```
 
 Load it on the hardware as any other example (`lo` and the `.srec`
@@ -107,7 +107,7 @@ file, or `send_srec.py`).
 Bare-metal rules:
 
 - The 68882's registers must be reachable at `FP882_BASE`. The
-  monitor's loader and the simulator's `-boot` turn the MMU on and map
+  monitor's loader and the simulator turn the MMU on and map
   only the ranges in the bootloader header, and the common header does
   not list the FPU card. So the example maps the page itself, with one
   write to the MMU's page table before `fp882_init()`; do the same, or

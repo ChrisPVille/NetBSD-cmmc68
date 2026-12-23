@@ -11,7 +11,7 @@ for a in sys.argv[3:]:
     script.append((pat, send.encode().decode("unicode_escape")))
 
 sim = os.environ.get("SIM") or os.path.expanduser("~/git/cmmc-68/emu/cmmc-68/build/sim")
-p = subprocess.Popen([sim, "-boot", "-pty", "-log", os.environ.get("EMULOG", "serial"), img],
+p = subprocess.Popen([sim, "-pty", "-log", os.environ.get("EMULOG", "serial"), img],
                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                      stdin=subprocess.DEVNULL)
 buf = b""

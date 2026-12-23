@@ -48,7 +48,7 @@ KERNEL_NOISE = re.compile(
 class Machine:
     def __init__(self, image):
         self.p = subprocess.Popen(
-            [SIM, "-boot", "-pty", "-log", "none", image],
+            [SIM, "-pty", "-log", "none", image],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL)
         buf = b""

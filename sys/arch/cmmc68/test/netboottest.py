@@ -34,7 +34,7 @@ def main():
     srv = subprocess.Popen([sys.executable, SERVER, PORT, image],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     sim = subprocess.Popen(
-        [SIM, "-pty", "-log", "none", "-mmu", "-ethnet", PORT, MONITOR],
+        [SIM, "-pty", "-log", "none", "-ethnet", PORT, MONITOR],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL)
     results = []

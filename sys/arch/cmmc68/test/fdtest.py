@@ -59,7 +59,7 @@ class Machine:
     def __init__(self, image, fdargs, log):
         self.log = log
         self.p = subprocess.Popen(
-            [SIM, "-boot", "-pty", "-log", "fdc+dmac"] + fdargs
+            [SIM, "-pty", "-log", "fdc+dmac"] + fdargs
             + os.environ.get("FDARGS", "").split() + [image],
             stdout=subprocess.DEVNULL, stderr=open(log, "wb"),
             stdin=subprocess.DEVNULL)

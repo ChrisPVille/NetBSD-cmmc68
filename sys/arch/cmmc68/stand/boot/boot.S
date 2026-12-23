@@ -140,7 +140,8 @@ img_name:
     .long   0                               /* BH_KERN_SUM */
     .long   0                               /* BH_INITRD_SUM */
 
-    /* 0x164-0x1FF: Reserved, zero-padded */
+    /* 0x164-0x1EF: free.  0x1F0-0x1FF: magic, header version and the
+     * image and header checksums, written by mkmram.py (BH_MAGIC...) */
     .space  0x200 - 0x164
 
 /* ======================================================================

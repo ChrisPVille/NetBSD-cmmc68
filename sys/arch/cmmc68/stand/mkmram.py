@@ -18,11 +18,19 @@
 #
 # Outputs (in --out):
 #   cmmc68-mram.bin   whole image from MRAM offset 0 (first download, and
-#                     the simulator's -boot)
+#                     what the simulator runs)
 #   mram-boot.bin     header page          -> image base + MRAM_BOOT_OFF
 #   mram-kernel.bin   kernel slot contents -> image base + MRAM_KERN_OFF
 #   mram-initrd.bin   initrd slot contents -> image base + MRAM_INITRD_OFF
 #   mram-rootfs.bin   rootfs slot contents -> image base + MRAM_ROOTFS_OFF
+#
+# The header is sealed as docs/bootloader_image_format.md in the hardware
+# repository asks: magic, header version, a checksum of the image behind
+# the header and a checksum of the header.  The monitor and the simulator
+# refuse an image without them.  mram-boot.bin carries the checksum of the
+# whole image as built here; written to MRAM next to slots from an earlier
+# build, its header is still good (which is all that is checked when an
+# image in memory is started) but the image checksum is not.
 #
 # Usage:
 #   mkmram.py --boot boot.bin --kernel netbsd --kernel-bin netbsd.bin
@@ -32,6 +40,7 @@
 #
 
 import argparse
+import itertools
 import os
 import re
 import struct
@@ -46,6 +55,14 @@ PAGE = 0x1000
 def die(msg):
     sys.stderr.write("mkmram: %s\n" % msg)
     sys.exit(1)
+
+
+def fletcher32(blob):
+    """Sums of big-endian 16-bit words, both modulo 65535; even length."""
+    words = struct.unpack(">%dH" % (len(blob) // 2), blob)
+    a = sum(words) % 65535
+    b = sum(itertools.accumulate(words)) % 65535
+    return b << 16 | a
 
 
 def parse_header(path):
@@ -133,7 +150,8 @@ def main():
             "CMMC68_MRAM_MAGIC", "BH_KERN_SIZE", "BH_RAMDISK_SIZE",
             "BH_BAUD", "BH_IMAGE_SIZE", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
             "BH_INITRD_SIZE", "BH_ROOTFS_SIZE", "BH_FLAGS", "BH_KERN_SUM",
-            "BH_INITRD_SUM"]
+            "BH_INITRD_SUM", "BH_MAGIC", "BH_VERSION", "BH_IMAGE_SUM",
+            "BH_HEADER_SUM", "CMMC68_BOOT_MAGIC", "CMMC68_BOOT_VERSION"]
     missing = [n for n in need if n not in d]
     if missing:
         die("%s: missing %s" % (a.header, ", ".join(missing)))
@@ -245,9 +263,20 @@ def main():
     if rootfs:
         parts.append((d["MRAM_ROOTFS_OFF"], rootfs))
     total = max(off + len(b) for off, b in parts)
+    total += total & 1          # the checksums are over 16-bit words
     # The header says how long the image is: a loader that reads it
     # from a disk has nothing else to go by.
     be32(hdr, d["BH_IMAGE_SIZE"], total)
+
+    # ---- Seal: nothing in the image changes after this ----
+    img = bytearray(total)
+    for off, b in parts:
+        img[off:off + len(b)] = b
+    be32(hdr, d["BH_MAGIC"], d["CMMC68_BOOT_MAGIC"])
+    be32(hdr, d["BH_VERSION"], d["CMMC68_BOOT_VERSION"] << 16)
+    be32(hdr, d["BH_IMAGE_SUM"], fletcher32(bytes(img[0x200:])))
+    be32(hdr, d["BH_HEADER_SUM"], fletcher32(bytes(hdr[:d["BH_HEADER_SUM"]])))
+    img[d["MRAM_BOOT_OFF"]:d["MRAM_BOOT_OFF"] + len(hdr)] = hdr
 
     # ---- Write ----
     os.makedirs(a.out, exist_ok=True)
@@ -263,9 +292,6 @@ def main():
     if rootfs:
         wr("mram-rootfs.bin", rootfs)
 
-    img = bytearray(total)
-    for off, b in parts:
-        img[off:off + len(b)] = b
     wr("cmmc68-mram.bin", img)
 
     # ---- Report ----
@@ -288,7 +314,7 @@ def main():
     print("  default root: %s%s, console %d baud"
           % (a.default_root, ", single user" if a.single else "",
              d["CMMC68_CONS_BAUD"]))
-    print("  whole image: %d bytes" % total)
+    print("  whole image: %d bytes, sealed" % total)
 
 
 if __name__ == "__main__":

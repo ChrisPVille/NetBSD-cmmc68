@@ -7,7 +7,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 
 | File | Purpose |
 |------|---------|
-| `emu_run.py` | Boots an image in `sim -boot -pty`, prints console output from channel A, and can send scripted input. `BOOTKEY=t` (or `i`, `s`) in the environment sends a key for the bootloader's menu before the menu is up, which is the only way to hit it: the emulator runs faster than real time |
+| `emu_run.py` | Boots an image in `sim -pty`, prints console output from channel A, and can send scripted input. `BOOTKEY=t` (or `i`, `s`) in the environment sends a key for the bootloader's menu before the menu is up, which is the only way to hit it: the emulator runs faster than real time |
 | `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build, and `/sbin/fptest882`, linked with libfp882 (`../fp882`, built with GNU make) ahead of them. A test that includes `fp882.h` is linked with libfp882 and its self-test |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |

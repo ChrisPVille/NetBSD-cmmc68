@@ -232,7 +232,7 @@ class Machine:
         self.simout = b""       # what the emulator itself printed
         self.ticks = []         # called every time round the loop
         self.p = subprocess.Popen(
-            [SIM, "-boot", "-pty", "-log", "none", *simargs, image],
+            [SIM, "-pty", "-log", "none", *simargs, image],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL)
         # Open every serial port as soon as the emulator announces it

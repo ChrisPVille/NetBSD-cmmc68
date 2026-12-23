@@ -122,7 +122,7 @@ don't fit their slot. Useful options:
 
 With the wrapper, pass them through `MKMRAM_FLAGS="..."`.
 
-To run in the emulator: `sim -boot -log system cmmc68-mram.bin`. The
+To run in the emulator: `sim -log system cmmc68-mram.bin`. The
 console is on the PTY that the emulator reports as `DUART Channel A`.
 
 **Constants live in one place:** `sys/arch/cmmc68/include/cmmc68_mem.h`.
