@@ -84,26 +84,37 @@ load is stopped and both logins must answer; that is the pass
 criterion. When the kernel kills a login shell for lack of memory, the
 test logs in again and counts it.
 
+The load of that shell is then without a parent, in no shell's job
+table, and may hold all the memory there is, so that `ps` cannot be
+run to find it. The test therefore keeps the process ID the shell
+printed for every job it started (each job is a process group) and
+stops the load with the shell's builtin `kill` on those, from the
+second login. Until 2026-12-23 it looked for the orphans with
+`ps | awk`, which the kernel killed in turn, and the test failed about
+every other run: whenever a login shell had been among the processes
+killed in the "processes" phase.
+
 The emulator has 3 MB more RAM than the standard machine, so the test
 first pins 3 MB in a tmpfs (`BALLAST_KB`). The whole run takes about six
 minutes. Results with the 4 MB kernel VA, `NPROC=40`, networking in
-the kernel and the 3.6 MB crunchbin (2026-12-22):
+the kernel and the 3.6 MB crunchbin (2026-12-23, eight runs with the
+DMA card's driver; they differ in what the kernel kills first):
 
 | | Result |
 |---|---|
-| Idle, two logins | 516 KB kernel_map and 1060 KB kmem free; 1.3 MB of RAM free; probe 7 s |
-| users | 2 users (23 processes): 404 KB of RAM free, probe 68 s. With 3 (26 processes) the probe takes 140 s and the phase stops at its 120 s limit |
-| processes | fork fails at 38 sleeping processes. RAM is gone before that: 20 KB free at 24, and at 32 the statistics could not be read |
-| memory | 20 holders ran; at 22 a command could not be run |
-| Kernel VA, lowest | 276 KB kernel_map, 508 KB kmem |
-| After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.3 MB at the start (the rest is page cache) |
+| Idle, two logins | 500 KB kernel_map and 1048 KB kmem free; 1.2 MB of RAM free; probe 7 s |
+| users | 2 users (15 to 21 processes): probe 62 to 71 s. With 3 the probe takes 125 to 160 s and the phase stops at its 120 s limit, or a command cannot be run |
+| processes | fork fails at 34 to 42 sleeping processes (the kernel kills some meanwhile, which makes room in the table). RAM is gone before that: 20 to 40 KB free at 24, and at 32 the statistics could not be read |
+| memory | 20 to 27 holders ran; then a command could not be run or the kernel killed a process |
+| Kernel VA, lowest | 244 KB kernel_map, 460 KB kmem |
+| After each phase | both logins answer; free RAM returns to about 0.9 MB of the 1.2 MB at the start (the rest is page cache) |
 
 So with the standard 4.5 MB of RAM, memory runs out a little before
 the process table does, and kernel VA is never the limit. Running out
 of memory ends in commands that fail, or in the kernel killing
-processes, which can include a login shell (once in this run; getty
-brings the login back, and the test then kills the jobs that shell
-left behind); it did not hang or panic.
+processes, which can include a login shell (one to nine times in a
+run; getty brings the login back, and the test then kills the jobs
+that shell left behind); it did not hang or panic.
 
 Before networking and the larger crunchbin (commit `e4fdbfa2c2b1`) the
 machine had 1.6 MB free at the start of this test, and 3 users ran

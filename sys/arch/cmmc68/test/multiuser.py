@@ -73,6 +73,7 @@ class Machine:
         self.seq = 0
         self.kernel = []        # kernel messages seen on the console
         self.relogins = 0       # times a login shell was lost
+        self.jobs = set()       # process groups of the load started
 
     def pump(self, wait):
         """Read whatever both channels have; True if anything came."""
@@ -131,6 +132,12 @@ class Machine:
         self.send(ch, '%s%s echo "@@"%d"@@"$?\r' % (cmd, sep, self.seq))
         m = self.expect(ch, (mark + r"(\d+)").encode(), secs,
                         rb"Cannot v?fork|login: $")
+        if cmd.rstrip().endswith("&"):
+            # "[3] 192": the shell names each job's process, which leads
+            # the job's process group
+            text = (self.last if m else self.buf[ch]).decode(errors="replace")
+            self.jobs.update(int(p) for p in
+                             re.findall(r"\[\d+\] +(\d+)\s*$", text, re.M))
         if not m:
             out = self.buf[ch].decode(errors="replace")
             if self.buf[ch].endswith(b"login: "):
@@ -213,10 +220,21 @@ class Test:
         for ch in "AB":
             self.m.run(ch, "kill %s 2>/dev/null; wait 2>/dev/null; :" % jobs, 600)
         # When the kernel killed a login shell, its jobs lost their
-        # parent and no shell has them in its job table.  They are the
-        # processes that belong to init without leading a session;
-        # their own children become such when they are gone, hence
-        # twice.
+        # parent and no shell has them in its job table, and they may
+        # hold all the memory there is, so that nothing can be run to
+        # look for them.  The shell said which processes they were
+        # when it started them: kill those, with the builtin again.
+        pids = sorted(self.m.jobs)
+        self.m.jobs = set()
+        for i in range(0, len(pids), 20):
+            part = pids[i:i + 20]
+            self.m.run("B", "kill -- %s 2>/dev/null; :"
+                       % " ".join("-%d" % p for p in part), 300)
+            self.m.run("B", "kill %s 2>/dev/null; :"
+                       % " ".join("%d" % p for p in part), 300)
+        # What is left of such jobs belongs to init without leading a
+        # session; their own children become such when they are gone,
+        # hence twice.
         for _ in range(2):
             self.m.run("B", "kill $(ps -ax -o pid,ppid,stat | awk "
                             "'$2 == 1 && $3 !~ /s/ { print $1 }') "

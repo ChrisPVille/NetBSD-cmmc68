@@ -228,10 +228,30 @@ allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
 memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 276 KB free and the kmem arena never less than 508 KB; that
+less than 244 KB free and the kmem arena never less than 460 KB; that
 room is meant for the buffer and vnode caches of a disk file system.
-RAM runs out at about the same process count as the table. What is
-free can be read at any time:
+RAM runs out at about the same process count as the table.
+
+**Out of memory.** NetBSD has no out-of-memory killer that picks a
+victim. When a process takes a page fault that needs a new page (a
+first touch of data or stack, or a write to a page still shared after
+a fork), no page is free, there is no swap to make room and too few
+file pages are left to be worth waiting for (`uvm_reclaimable()`),
+`uvm_fault()` returns ENOMEM and the trap handler kills that process:
+`UVM: pid 51 (sh), uid 0 killed: out of swap`. So what dies is
+whatever runs and touches memory next, not what holds the memory. A
+process that sleeps on its memory never faults and is never killed;
+the shell somebody types at forks for every command and writes to
+its stack right after, so it is among the first. In the load test
+the kernel killed login shells, children of `init` on their way to
+becoming `getty`, and the commands that were to show what was going
+on, while the sleeping processes that held the memory stayed. `init`
+starts a new `getty`, and the machine is usable again once the
+memory is given back, which may take a `kill` typed at a shell that
+can still run its builtins. There is no swap to add here; what would
+help is to refuse the fork instead (a limit on processes that goes
+by free memory), which the port does not do. What is free can be
+read at any time:
 
 ```
 # sysctl machdep
