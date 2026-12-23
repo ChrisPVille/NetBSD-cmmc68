@@ -75,19 +75,32 @@
 #define	CMMC68_MMU_CTX_MASK	0x7F
 #define	CMMC68_MMU_PTW		0xFD2000	/* PTE window (current ctx) */
 #define	CMMC68_NCONTEXTS	128
-#define	CMMC68_LE_PA		0xF90000	/* Ethernet card, 64 KB (jumper J3) */
-#define	CMMC68_LE1_PA		0xFA0000	/* a second one */
-#define CMMC68_DMAC_PA		0xFD4000
-#define	CMMC68_FDC_PA		0xFD5000	/* floppy disk controller (jumper J3) */
+/*
+ * Card slots: a card is in any slot of the pool of its size, where its
+ * jumpers put it, and says what it is in the last byte of the slot
+ * (cmmc68/mainbus.c).  Slots are numbered by rising address.
+ */
+#define	CMMC68_SLOT_64K_PA	0xF80000
+#define	CMMC68_NSLOTS_64K	4
+#define	CMMC68_SLOT_4K_PA	0xFD4000
+#define	CMMC68_NSLOTS_4K	12
+#define	CMMC68_NSLOTS		(CMMC68_NSLOTS_64K + CMMC68_NSLOTS_4K)
+#define	CMMC68_ID_SERIAL	0x01	/* MC68681 */
+#define	CMMC68_ID_PIT		0x02	/* MC68230 */
+#define	CMMC68_ID_FPU		0x03	/* MC68881 or MC68882 */
+#define	CMMC68_ID_SOUND		0x04
+#define	CMMC68_ID_DMA		0x05	/* MC68450 */
+#define	CMMC68_ID_FLOPPY	0x06	/* 8" floppy, WD2793 */
+#define	CMMC68_ID_SCSI		0x07	/* 53C90A */
+#define	CMMC68_ID_ETHERNET	0x08	/* Am7990 */
+#define	CMMC68_ID_RTC		0x09
+/*
+ * The three cards that have no identifier yet, at the one address each
+ * is looked for.  One serial card only until it has one.
+ */
 #define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */
 #define	CMMC68_FPU_VPN		0xFD6
-#define	CMMC68_SND_PA		0xFD7000	/* NES sound card, one page */
 #define	CMMC68_DUART_PA		0xFD9000
-/*
- * One serial card only: a further one will be found by its card
- * identifier, not by trying addresses that other cards (SCSI, PI/T)
- * also use.
- */
 #define	CMMC68_PIT_PA		0xFDA000	/* docs/card_map.ods */
 
 /* ------------------------------------------------------------------ */

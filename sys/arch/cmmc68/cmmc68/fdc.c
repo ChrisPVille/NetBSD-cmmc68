@@ -813,7 +813,7 @@ fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 	xf = dmac_prepare_xfer(sc->sc_dmachan, t, sc->sc_dmamap,
 	    writing ? DMAC_OCR_DIR_MTD : DMAC_OCR_DIR_DTM,
 	    DMAC_SCR_MAC_COUNT_UP | DMAC_SCR_DAC_NO_COUNT,
-	    (void *)(CMMC68_FDC_PA + FDC_WDDATA));
+	    __UNVOLATILE(sc->sc_regs + FDC_WDDATA));
 
 	mutex_spin_enter(&sc->sc_mtx);
 	sc->sc_done = false;

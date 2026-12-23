@@ -7,7 +7,7 @@
  * its revision D, which has no head load timer on the card.
  *
  * An 8-bit device on D0-D7, so every register is at an odd address.
- * Offsets are from the card's base (CMMC68_FDC_PA).
+ * Offsets are from the card's base, which mainbus finds.
  */
 
 #ifndef _CMMC68_FDCREG_H_

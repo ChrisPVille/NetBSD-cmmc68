@@ -118,8 +118,8 @@ fd1		at fdc0 drive 1
 #fd2		at fdc0 drive 2
 #fd3		at fdc0 drive 3
 
-# Ethernet cards (optional; probed at 0xF90000 and 0xFA0000, the first
-# that answers is le0): Am7990 LANCE, 10BASE-T.  The station address is
+# Ethernet cards (optional; found by identifier in the 64 KB slots, the
+# one at the lowest address is le0): Am7990 LANCE, 10BASE-T.  The station address is
 # 02:43:4d:4d:43:01 for le0 and ...:02 for le1 (the card has no PROM);
 # another one: ifconfig le0 link xx:xx:xx:xx:xx:xx active
 # le flags: 0x02 frames are copied by the CPU, not by the DMA card; 0x30

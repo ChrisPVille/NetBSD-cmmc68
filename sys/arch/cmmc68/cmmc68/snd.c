@@ -2,7 +2,8 @@
 
 /*
  * NES sound card (FPGA bridge to a 2A03, FDS and VRC6 with 512 KB of
- * SRAM for the 6502) at 0xFD7000.
+ * SRAM for the 6502), in whichever 4 KB slot mainbus finds its
+ * identifier (the card as built is strapped for 0xFD7000).
  *
  * The card is a chiptune player that one program drives directly, so
  * this driver only finds it and hands out its register page:
@@ -26,7 +27,11 @@
 static int snd_match(device_t, cfdata_t, void *);
 static void snd_attach(device_t, device_t, void *);
 
-CFATTACH_DECL_NEW(snd, 0,
+struct snd_softc {
+	paddr_t sc_pa;		/* the card's slot */
+};
+
+CFATTACH_DECL_NEW(snd, sizeof(struct snd_softc),
     snd_match, snd_attach, NULL, NULL);
 
 extern struct cfdriver snd_cd;
@@ -59,7 +64,11 @@ snd_match(device_t parent, cfdata_t cf, void *aux)
 static void
 snd_attach(device_t parent, device_t self, void *aux)
 {
-	aprint_normal(": NES sound card, mmap at %#x\n", CMMC68_SND_PA);
+	struct snd_softc *sc = device_private(self);
+	struct mainbus_attach_args *ma = aux;
+
+	sc->sc_pa = ma->ma_pa;
+	aprint_normal(": NES sound card, mmap at %#lx\n", (u_long)sc->sc_pa);
 	mainbus_note(self);
 }
 
@@ -80,7 +89,9 @@ sndclose(dev_t dev, int flags, int mode, struct lwp *l)
 static paddr_t
 sndmmap(dev_t dev, off_t off, int prot)
 {
-	if (off != 0)
+	struct snd_softc *sc = device_lookup_private(&snd_cd, minor(dev));
+
+	if (sc == NULL || off != 0)
 		return -1;
-	return m68k_btop(CMMC68_SND_PA);
+	return m68k_btop(sc->sc_pa);
 }

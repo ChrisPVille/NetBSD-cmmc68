@@ -138,7 +138,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window), DMA card 0xFD4000, floppy card 0xFD5000, FPU card 0xFD6000, sound card 0xFD7000, DUART 0xFD9000, PIT 0xFDA000 |
+| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window); twelve 4 KB card slots from 0xFD4000. FPU card 0xFD6000, DUART 0xFD9000 and PIT 0xFDA000 are looked for at those addresses; the DMA, floppy and sound cards are found in any slot by the identifier byte at the end of it (defaults 0xFD4000, 0xFD5000, 0xFD7000). Ethernet cards likewise in the four 64 KB slots at 0xF80000-0xFBFFFF. See `cmmc68/mainbus.c` |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -644,11 +644,10 @@ when `nc` writes to `/dev/null`), and a ping that takes 84 ms where one to `127.
 takes 68 ms (most of a ping is the machine itself).
 
 `le0` (`cmmc68/if_le.c`) attaches if the Ethernet card (Am7990 LANCE,
-10BASE-T; `docs/ETHERNET.md` in the hardware repository) answers at
-`0xF90000`. A second card is looked for in the next 64 KB,
-`0xFA0000` (for now: the probe scheme for cards is to change); the
-first card that answers is `le0`, whichever address it is at, and
-the other `le1`. The driver proper is NetBSD's machine-independent one
+10BASE-T; `docs/ETHERNET.md` in the hardware repository) is in any
+of the four 64 KB slots at `0xF80000`-`0xFBFFFF`, where mainbus finds
+it by its identifier byte (`0xF90000` is the default). Of two cards
+the one at the lower address is `le0` and the other `le1`. The driver proper is NetBSD's machine-independent one
 (`sys/dev/ic/lance.c`, `am7990.c`), unchanged, as on the other m68k
 ports; `if_le.c` is what knows this card:
 
