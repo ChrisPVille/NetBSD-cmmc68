@@ -127,7 +127,10 @@ img_name:
     .long   0                               /* BH_RAMDISK_SIZE */
     .long   CMMC68_CONS_BAUD                /* BH_BAUD */
 
-    /* 0x140: NetBSD MRAM descriptor (patched by mkmram.sh) */
+    /* 0x140: size of the whole image (patched by mkmram.py) */
+    .long   0                               /* BH_IMAGE_SIZE */
+
+    /* 0x144: NetBSD MRAM descriptor (patched by mkmram.py) */
     .long   0                               /* BH_MRAM_MAGIC */
     .long   0                               /* BH_DATA_OFF */
     .long   0                               /* BH_KERN_MEMSZ */
@@ -137,8 +140,8 @@ img_name:
     .long   0                               /* BH_KERN_SUM */
     .long   0                               /* BH_INITRD_SUM */
 
-    /* 0x160-0x1FF: Reserved, zero-padded */
-    .space  0x200 - 0x160
+    /* 0x164-0x1FF: Reserved, zero-padded */
+    .space  0x200 - 0x164
 
 /* ======================================================================
  * CODE — 0x200 to 0xFFF

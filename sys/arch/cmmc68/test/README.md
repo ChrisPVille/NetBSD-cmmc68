@@ -21,6 +21,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `PERFORMANCE.md` | How the suite measures cycles, the baseline, and the history of results |
 | `multiuser.py` | Multi-user load test on the full root image: logs in on both DUART channels and loads the machine until it reaches a limit (users running loops and pipelines, sleeping processes, memory), recording free kernel VA, free RAM and response time at each step, and checks that both logins answer afterwards. See "Load test" below |
 | `ethtest.py` | Ethernet test on the full root image: `le0` against a network that is the script. See "Ethernet test" below |
+| `netboottest.py` | The monitor's `boot net` loads the image by BOOTP and TFTP and NetBSD comes up. See "Network boot test" below |
 | `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
 | `fdtest.py` | Floppy disk test on the full root image, with the emulator's floppy card and disk images: formats, raw and file system data, and the timing the driver owes the drive. See "Floppy disk test" below |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
@@ -208,6 +209,35 @@ direction (42 KB/s).
 The nolink step needs the emulator's model to report loss of carrier
 (LCAR) for a frame sent without a link, which it does since
 2026-12-23.
+
+## Network boot test
+
+```
+./netboottest.py /path/to/obj/image/cmmc68-mram.bin
+```
+
+Runs the monitor ROM (`MONITOR`, by default `monitor/bin/monitor.bin`
+of the hardware repository) in the emulator with the MMU and the
+Ethernet card, and the emulator's `tools/netboot_server.py` as the
+BOOTP and TFTP server with the image as its boot file. It types
+`boot net` at the monitor (on the MFP's line) and watches NetBSD's
+console (DUART channel A). About 20 seconds.
+
+| Step | What must happen |
+|---|---|
+| load | the monitor loads the file and prints the image size from the header (offset 0x140), which must be the file's length |
+| loader | our bootloader finds the kernel and the initrd intact (checksums) |
+| boot | the login prompt |
+| system | `le0` attached with its link up, after the monitor had the card, and root is the image's root file system |
+| model | no `VIOLATION` from the emulator's Ethernet model |
+
+Passes (2026-12-23). The image is 7.5 MB, all of which goes over
+TFTP in 512-byte blocks to address 0, where it runs; the monitor
+needed a fix for that address (it took 0 for "no image").
+
+The image size field is what the monitor's `boot fd` and `boot scsi`
+load by; `mkmram.py` writes it. Those two have not been tried with
+this image: it is 7.5 MB, a floppy disk holds 1 MB.
 
 ## Floppy disk test
 

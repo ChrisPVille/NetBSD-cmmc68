@@ -131,7 +131,7 @@ def main():
             "CMMC68_CONS_BAUD",
             "CMMC68_BOOT_ROOT_INITRD", "CMMC68_BOOT_SINGLE",
             "CMMC68_MRAM_MAGIC", "BH_KERN_SIZE", "BH_RAMDISK_SIZE",
-            "BH_BAUD", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
+            "BH_BAUD", "BH_IMAGE_SIZE", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
             "BH_INITRD_SIZE", "BH_ROOTFS_SIZE", "BH_FLAGS", "BH_KERN_SUM",
             "BH_INITRD_SUM"]
     missing = [n for n in need if n not in d]
@@ -238,6 +238,17 @@ def main():
     isum = sum32(initrd)
     be32(hdr, d["BH_INITRD_SUM"], isum)
 
+    # Whole image: up to the end of the last populated slot
+    parts = [(d["MRAM_BOOT_OFF"], hdr), (d["MRAM_KERN_OFF"], kbin)]
+    if initrd:
+        parts.append((d["MRAM_INITRD_OFF"], initrd))
+    if rootfs:
+        parts.append((d["MRAM_ROOTFS_OFF"], rootfs))
+    total = max(off + len(b) for off, b in parts)
+    # The header says how long the image is: a loader that reads it
+    # from a disk has nothing else to go by.
+    be32(hdr, d["BH_IMAGE_SIZE"], total)
+
     # ---- Write ----
     os.makedirs(a.out, exist_ok=True)
 
@@ -252,13 +263,6 @@ def main():
     if rootfs:
         wr("mram-rootfs.bin", rootfs)
 
-    # Whole image: up to the end of the last populated slot
-    parts = [(d["MRAM_BOOT_OFF"], hdr), (d["MRAM_KERN_OFF"], kbin)]
-    if initrd:
-        parts.append((d["MRAM_INITRD_OFF"], initrd))
-    if rootfs:
-        parts.append((d["MRAM_ROOTFS_OFF"], rootfs))
-    total = max(off + len(b) for off, b in parts)
     img = bytearray(total)
     for off, b in parts:
         img[off:off + len(b)] = b

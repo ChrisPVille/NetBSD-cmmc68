@@ -180,20 +180,23 @@
 /* ------------------------------------------------------------------ */
 /*
  * Boot header (docs/bootloader_image_format.md in the hardware repo).
- * Offsets 0x134-0x13F are the standard NetBSD fields; 0x140-0x15F is
- * the NetBSD MRAM descriptor, filled in by stand/mkmram.sh.
+ * Offsets 0x134-0x13F are the standard NetBSD fields and 0x140 the
+ * size of the whole image, which a loader that reads the image from a
+ * disk needs (the monitor's "boot fd" and "boot scsi"); 0x144-0x163 is
+ * the NetBSD MRAM descriptor.  All are filled in by stand/mkmram.py.
  */
 #define	BH_KERN_SIZE		0x134	/* bytes of netbsd.bin in the kernel slot */
 #define	BH_RAMDISK_SIZE		0x138	/* bytes of initrd.fs (legacy field) */
 #define	BH_BAUD			0x13C	/* console baud rate */
-#define	BH_MRAM_MAGIC		0x140	/* CMMC68_MRAM_MAGIC when the descriptor is valid */
-#define	BH_DATA_OFF		0x144	/* __data_start - KERNBASE (page aligned) */
-#define	BH_KERN_MEMSZ		0x148	/* _end - KERNBASE (includes .bss) */
-#define	BH_INITRD_SIZE		0x14C	/* bytes of initrd.fs (0 = slot empty) */
-#define	BH_ROOTFS_SIZE		0x150	/* bytes of rootfs.fs (0 = slot empty) */
-#define	BH_FLAGS		0x154	/* default CMMC68_BOOT_* flags */
-#define	BH_KERN_SUM		0x158	/* 32-bit sum of netbsd.bin longwords (0 = skip) */
-#define	BH_INITRD_SUM		0x15C	/* same for initrd.fs */
+#define	BH_IMAGE_SIZE		0x140	/* bytes of the whole image, from offset 0 */
+#define	BH_MRAM_MAGIC		0x144	/* CMMC68_MRAM_MAGIC when the descriptor is valid */
+#define	BH_DATA_OFF		0x148	/* __data_start - KERNBASE (page aligned) */
+#define	BH_KERN_MEMSZ		0x14C	/* _end - KERNBASE (includes .bss) */
+#define	BH_INITRD_SIZE		0x150	/* bytes of initrd.fs (0 = slot empty) */
+#define	BH_ROOTFS_SIZE		0x154	/* bytes of rootfs.fs (0 = slot empty) */
+#define	BH_FLAGS		0x158	/* default CMMC68_BOOT_* flags */
+#define	BH_KERN_SUM		0x15C	/* 32-bit sum of netbsd.bin longwords (0 = skip) */
+#define	BH_INITRD_SUM		0x160	/* same for initrd.fs */
 #define	CMMC68_MRAM_MAGIC	0x4E424D52	/* "NBMR" */
 
 #endif /* _CMMC68_MEM_H_ */

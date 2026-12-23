@@ -158,7 +158,7 @@ The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 `cmmc68_mem.h`:
 
 ```
-+0x000000  boot      4 KB    header (0x134-0x15B) + PIC bootloader
++0x000000  boot      4 KB    header (0x134-0x163) + PIC bootloader
 +0x001000  kernel    1.25 MB netbsd.bin: text+rodata run in place (RO),
                              followed by the .data image
 +0x140000  initrd    1.25 MB static crunchbin root (rescue)
