@@ -230,6 +230,145 @@ instructions costs ~300–450 cycles per FPU instruction with a lean
 assembly handler, or ~4K through `trap()`, and needs a hard-float
 userland build.
 
+## Device data with and without the DMA card (2026-12-23)
+
+The DMA card is optional. Every driver that uses it works without it:
+the floppy and SCSI cards move their data by the CPU (programmed
+I/O), the Ethernet cards copy their frames by the CPU. Checked in the
+emulator with `-dmac none`: `scsitest.py` (every step, with
+`SIMARGS="-dmac none"`), `ethtest.py` (the same way; its `dma` step
+then has nothing to check) and `fdtest.py`, whose `pio:` steps are
+that machine. The same tests pass with the card. A DMA card that is
+there with a device card's link (J10) not cabled to it is covered
+too: the floppy and the SCSI driver each notice at the first transfer
+that the channel does not answer, say so and go on by the CPU (the
+`nocable` step of `fdtest.py` and of `scsitest.py`).
+
+**These figures are estimates.** No card of the four exists yet. They
+come from the emulator, whose devices answer at once: a disk has no
+seek and no rotation there, a tape no tape, and only the floppy drive
+keeps real time. So for SCSI they are the machine's side alone, the
+most it could do with a device that is never the limit. The emulator
+also moves DMA data in no time; the column "on the bus" adds the
+MC68450's bus cycles from the data sheets (0.5 us a byte single
+address, 1.0 us dual address, at 8 MHz with no wait states; in burst
+mode the CPU stands still that long). Measure on hardware when there
+is some, with the tool below, and replace this table.
+
+Measured with `iobench` (below): raw device, 4 MB for the SCSI disk
+and CD-ROM, 2 MB for the tape, 0.5 MB for the floppy disk. KB is 1024
+bytes. "CPU left" is the idle share of the run.
+
+| Transfer | Without the DMA card | CPU left | With it, emulator | With it, on the bus | CPU left |
+|---|---:|---:|---:|---:|---:|
+| SCSI disk, read, 16 KB a command | 62 KB/s | 0% | 266 KB/s | 234 KB/s | 0% |
+| SCSI disk, write, 16 KB | 54 KB/s | 0% | 172 KB/s | 146 KB/s | 0% |
+| SCSI disk, read, 512 bytes | 11.2 KB/s | 0% | 12.6 KB/s | 12.5 KB/s | 0% |
+| SCSI disk, write, 512 bytes | 10.8 KB/s | 0% | 12.0 KB/s | 11.9 KB/s | 0% |
+| SCSI CD-ROM, read, 16 KB | 63 KB/s | 0% | 266 KB/s | 234 KB/s | 0% |
+| SCSI tape, write, 10 KB records | 49 KB/s | 0% | 126 KB/s | 112 KB/s | 0% |
+| SCSI tape, read, 10 KB records | 57 KB/s | 0% | 185 KB/s | 169 KB/s | 0% |
+| Floppy disk (8" DSDD, 26 x 256), read, a track a call | 12.9 KB/s | 0% | 19.5 KB/s | 19.5 KB/s | 91% (about 88%) |
+| Floppy disk, write, a track a call | 12.9 KB/s | 0% | 19.5 KB/s | 19.5 KB/s | 88% (about 82%) |
+| Floppy disk, read, one sector a call | 1.4 KB/s | 0% | 1.4 KB/s | 1.4 KB/s | 86% |
+| Ethernet, TCP in (700 KB) | 46 KB/s | | 46 KB/s | 46 KB/s | |
+| Ethernet, TCP out | 46 KB/s | | 46 KB/s | 46 KB/s | |
+
+What the table says:
+
+- **SCSI, large transfers: four times the rate.** By the CPU a byte
+  costs a loop of about 100 clocks (read STATUS, test, move, count);
+  by DMA nothing, or one or two bus cycles. What is left with DMA is
+  the cost of a command, about 20 ms whatever it moves (five
+  interrupts and the SCSI layer), and the 16 KB limit of one command
+  (`MAXPHYS`): 16 KB in 62 ms. Writes are slower than reads by the
+  second bus cycle (dual address until the memory cards are fixed,
+  `hw/TODO.md` SYS-8; single address would give about 158 KB/s) and
+  by the copy into the kernel.
+- **SCSI, single sectors: no difference worth having.** 512 bytes are
+  4 ms by the CPU against 80 ms for the command.
+- **SCSI never leaves the CPU idle in the emulator**, with or without
+  DMA, because the device is never waited for. With a real disk the
+  DMA card's transfers are bursts of 16 KB at most (8 ms single
+  address, 16 ms dual address) and the time the disk takes is idle
+  either way. By the CPU the data phase runs with disk interrupts
+  off, 0.2 s for 16 KB.
+- **Floppy disk: half as fast again and the CPU back.** The disk
+  sets the pace (500 kbit/s, six turns a second, 40 KB/s under the
+  head). With DMA a track is one command and one turn, and another
+  turn goes on finding the start; by the CPU it is two passes over
+  the track, every other sector, three turns. The larger gain is the
+  CPU: by the CPU it waits for every byte with interrupts off, so
+  nothing else runs and serial input is lost; with DMA the process
+  sleeps and nine tenths of the machine are free. (The figures in
+  brackets take the MC68450's cycles off: 0.5 us of every 16 us a
+  byte for a read, 1.0 us for a write.)
+- **Ethernet: none.** TCP at this rate is the protocol code and the
+  checksum, not the copy between the card's window and the mbufs:
+  a 1500 byte frame is about 1 ms by the CPU and 0.75 ms by the DMA
+  card, against 30 ms a frame for everything else. (The peer here is
+  a script on the host; "Ethernet test" in `README.md` has what that
+  does to the figures.)
+
+### On a real machine: `iobench`
+
+`/usr/bin/iobench` is in the root image (`distrib/cmmc68/common/iobench`,
+a shell script around `dd`, `nc` and `sysctl kern.cp_time`). It first
+says how the drivers on this machine move their data (what `dmac0`,
+`esp0`, `fdc0` and `le0` said when they attached), then gives one
+line a measurement: amount, seconds, KB/s, and the CPU's time over the
+run as user, system, interrupt and idle shares, less what the
+measuring itself costs (starting `dd` is seconds of CPU here; a run
+that moves nothing is taken off).
+
+```sh
+iobench /dev/rsd0c                  # read 256 KB in 16 KB blocks
+iobench -k 4096 /dev/rsd0c          # 4 MB: a run should last 10 s or more
+iobench -k 512 -b 512 /dev/rsd0c    # single sectors
+iobench -w -k 4096 /dev/rsd0c       # WRITES ZEROS from the start of the disk
+iobench -k 4096 /dev/rcd0c          # CD-ROM
+iobench -w -k 2000 -b 10k /dev/rst0 # tape, then read it back:
+iobench -k 2000 -b 10k /dev/rst0
+iobench -k 512 -b 6656 /dev/rfd0a   # floppy disk, a track a call (26 x 256)
+iobench -w -k 512 -b 6656 /dev/rfd0a
+iobench -k 128 -b 256 /dev/rfd0a    # a sector a call
+
+# Ethernet, against a faster machine at 192.168.1.1:
+#   there: nc -l 5001 > /dev/null
+iobench -s 192.168.1.1 5001 -k 1024
+#   there: dd if=/dev/zero bs=1k count=1024 | nc -N -l 5001
+iobench -r 192.168.1.1 5001
+```
+
+To fill in the table, run the list twice: as the machine is, and
+without the DMA card. Without it means the card out of the backplane,
+or for the SCSI and floppy cards alone the DMA link cable (J10) off
+(both drivers notice a channel that does not answer and go on by the
+CPU), or the kernel configuration flags `esp0 flags 0x01`, `fdc0 flags 0x02`,
+`le* flags 0x02`, which need a kernel build. The first lines of the
+output say which machine it was. Also worth a run each: a disk that
+agrees to synchronous transfers against one that does not (`dmesg`
+says `sync` or `async` per device; the emulator shows no difference
+because it has no bus), and block sizes between 512 bytes and 16 KB,
+to see where the cost of a command stops mattering.
+
+On real hardware the kernel's seconds are seconds only at 8 MHz (see
+"How cycles are measured"): at another clock the KB/s figures scale
+with it, the CPU shares do not.
+
+In the emulator the same runs are
+
+```sh
+sim -pty -scsi0 disk.img -scsi3 cd.img,cdrom -scsi4 tape.tap,tape \
+    -fd0 floppy.img [-dmac none] cmmc68-mram.bin
+```
+
+with a 20 MB disk image, any file of 4 MB or more as the CD-ROM, an
+empty file as the tape and a file of 1,025,024 zero bytes as the
+floppy disk; the Ethernet figures are `ethtest.py` with
+`STEPS=tcp-in,tcp-out TCP_KB=700`, with and without
+`SIMARGS="-dmac none"`.
+
 ## MC68881/MC68882 library
 
 Done 2026-12-18: libfp882 (`sys/arch/cmmc68/fp882`, with its own

@@ -1,0 +1,166 @@
+#!/bin/sh
+#
+# iobench: how fast a device moves data, and what it costs the CPU.
+#
+#	iobench [-w] [-k KB] [-b blocksize] rawdevice ...
+#	iobench -s host port [-k KB]		send to a listener over TCP
+#	iobench -r host port			receive from one
+#
+# For a raw device (/dev/rsd0c, /dev/rfd0a, /dev/rst0, /dev/rcd0c) it
+# reads KB kilobytes (default 256) in blocks of blocksize (default 16k,
+# the most one transfer carries) and says how long that took, the rate,
+# and where the CPU's time went meanwhile.  -w writes instead of reading:
+# zeros, FROM THE START OF THE DEVICE, so only where nothing is to be
+# kept.
+#
+# Over the network the other end is anything that listens or sends on a
+# TCP port, on a faster machine:
+#	nc -l 5001 > /dev/null		for iobench -s host 5001
+#	dd if=/dev/zero bs=1k count=256 | nc -N -l 5001	for iobench -r host 5001
+# (the sender has to close the connection when it is through: -N, or -q 0
+# with other netcats)
+#
+# The CPU columns are kern.cp_time over the run, as shares of the run,
+# less what the measuring itself costs (taken from a run that moves
+# nothing): idle is what the machine had left for other work.  With the DMA card a
+# transfer that takes as long as before but leaves more idle has gained
+# just that.  A tick is 20 ms, so a run should take 10 s or more to be
+# worth reading: raise -k until it does.
+#
+# To compare with and without the DMA card, run this once as the machine
+# is and once with the DMA card out of the backplane (or with the device
+# card's DMA link cable off: SCSI and floppy notice and go on by CPU).
+# The first lines of the output say which way the drivers are working.
+# See sys/arch/cmmc68/test/PERFORMANCE.md, "Device data with and without
+# the DMA card", for the figures expected.
+
+kb=256
+bs=16k
+mode=read
+host=
+port=
+
+usage()
+{
+	echo "usage: iobench [-w] [-k KB] [-b blocksize] rawdevice ..." >&2
+	echo "       iobench -s host port [-k KB]" >&2
+	echo "       iobench -r host port" >&2
+	exit 1
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-w)	mode=write; shift;;
+	-k)	[ $# -ge 2 ] || usage; kb=$2; shift 2;;
+	-b)	[ $# -ge 2 ] || usage; bs=$2; shift 2;;
+	-s)	[ $# -ge 3 ] || usage; mode=send; host=$2; port=$3; shift 3;;
+	-r)	[ $# -ge 3 ] || usage; mode=recv; host=$2; port=$3; shift 3;;
+	-*)	usage;;
+	*)	break;;
+	esac
+done
+
+# the block size in bytes, and how many make up the amount
+case "$bs" in
+*k)	bsb=$((${bs%k} * 1024));;
+*)	bsb=$bs;;
+esac
+count=$((kb * 1024 / bsb))
+[ "$count" -ge 1 ] || count=1
+
+cptime()
+{
+	sysctl -n kern.cp_time | awk '{
+		n = 0
+		for (i = 1; i <= NF; i++)
+			if ($i ~ /^[0-9]+,?$/) { sub(",", "", $i); v[n++] = $i }
+		print v[0], v[1], v[2], v[3], v[4]
+	}'
+}
+
+# What starting and ending a measurement costs by itself (the programs
+# it runs take seconds of CPU here): the ticks of one that moves nothing,
+# taken off every result.
+before=$(cptime)
+line=$(dd if=/dev/zero of=/dev/null bs=1k count=1 2>&1 | tail -1)
+after=$(cptime)
+cal="$before $after"
+
+# report <name> <cp_time before> <cp_time after> <dd's last line>
+report()
+{
+	echo "$cal $2 $3 $4" | awk -v name="$1" '{
+		cu = $6 - $1 + $7 - $2; cs = $8 - $3; ci = $9 - $4; cd = $10 - $5
+		for (k = 1; k <= NF - 10; k++)
+			$k = $(k + 10)
+		u = $6 - $1 + $7 - $2 - cu; s = $8 - $3 - cs
+		i = $9 - $4 - ci; d = $10 - $5 - cd
+		if (u < 0) u = 0
+		if (s < 0) s = 0
+		if (i < 0) i = 0
+		if (d < 0) d = 0
+		t = u + s + i + d
+		bytes = $11; secs = $15
+		if (t < 1) t = 1
+		if (secs <= 0) secs = 0.001
+		printf "%-22s %7d KB %8.2f s %7.1f KB/s   user %2d%% sys %2d%% intr %2d%% idle %2d%%  (%d ticks)\n",
+		    name, bytes / 1024, secs, bytes / 1024 / secs,
+		    100 * u / t, 100 * s / t, 100 * i / t, 100 * d / t, t
+	}'
+}
+
+# run <name> <dd arguments...>: the dd, timed
+run()
+{
+	name=$1; shift
+	before=$(cptime)
+	line=$(dd "$@" 2>&1 | tail -1)
+	after=$(cptime)
+	case "$line" in
+	*"bytes transferred"*)	report "$name" "$before" "$after" "$line";;
+	*)	echo "$name: $line";;
+	esac
+}
+
+echo "How the drivers move data on this machine:"
+dmesg | grep -e '^dmac0' -e 'data by' -e 'frames copied' -e ': sync' \
+    -e ': async' | sed 's/^/  /'
+[ -n "$(dmesg | grep '^dmac0')" ] || echo "  (no DMA card)"
+echo
+
+case "$mode" in
+send)
+	before=$(cptime)
+	line=$( (dd if=/dev/zero bs=1k count="$kb" | nc -N "$host" "$port") \
+	    2>&1 | tail -1)
+	after=$(cptime)
+	case "$line" in
+	*"bytes transferred"*)	report "tcp send" "$before" "$after" "$line";;
+	*)	echo "tcp send: $line";;
+	esac
+	;;
+recv)
+	before=$(cptime)
+	line=$( (nc -d "$host" "$port" | dd of=/dev/null bs=1k) \
+	    2>&1 | tail -1)
+	after=$(cptime)
+	case "$line" in
+	*"bytes transferred"*)	report "tcp receive" "$before" "$after" "$line";;
+	*)	echo "tcp receive: $line";;
+	esac
+	;;
+read)
+	[ $# -ge 1 ] || usage
+	for dev; do
+		run "${dev#/dev/} read $bs" if="$dev" of=/dev/null bs="$bs" \
+		    count="$count"
+	done
+	;;
+write)
+	[ $# -ge 1 ] || usage
+	for dev; do
+		run "${dev#/dev/} write $bs" if=/dev/zero of="$dev" bs="$bs" \
+		    count="$count"
+	done
+	;;
+esac

@@ -138,6 +138,7 @@ COPY	${CURDIR}/../common/rc.net			etc/rc.net
 COPY	${CURDIR}/../common/ifconfig.le0		etc/ifconfig.le0
 # The integrity test of a test boot; the Makefile writes etc/root.mtree
 COPY	${CURDIR}/../common/rc.test			etc/rc.test	555
+COPY	${CURDIR}/../common/iobench			usr/bin/iobench	555
 COPY	${CURDIR}/../common/gettytab			etc/gettytab
 COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
 COPY	${CURDIR}/../common/motd				etc/motd

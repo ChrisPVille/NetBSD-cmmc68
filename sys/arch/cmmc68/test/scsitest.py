@@ -25,6 +25,13 @@ bus, which are files here (the emulator's -scsi<id> options):
             and the other disk still works
   pio       without a DMA card the bytes go by the CPU: raw and ffs
             again
+  nocable   the DMA card present and the SCSI card's DMA link not cabled
+            to it: the driver notices at the first transfer, says so
+            and goes on by the CPU; raw again
+  linkfail  the DMA link comes off in the middle of a read (the
+            emulator's -scsidmafail): the driver finishes that read by
+            the CPU from where the DMA card stopped, says so, and no
+            command fails or times out; raw again
   disc      two disks that disconnect before their data and again in
             the middle of it, and reselect 2 ms later: raw, then both
             read at once (the emulator must have seen reselections,
@@ -57,6 +64,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nettest                                  # noqa: E402
 
 STEPS = os.environ.get("STEPS")
+# more options for the emulator in every boot ("-dmac none")
+SIMARGS = os.environ.get("SIMARGS", "").split()
 DISK_MB = 24
 LABEL = """type: SCSI
 disk: test
@@ -134,7 +143,7 @@ def tape_files(path):
 
 
 def boot(image, simargs):
-    m = nettest.Machine(image, simargs)
+    m = nettest.Machine(image, list(simargs) + SIMARGS)
     if not m.login():
         m.p.kill()
         sys.exit("no login prompt")
@@ -185,10 +194,13 @@ def main():
         with open(disk, "r+b") as f:
             f.seek(4 << 20)
             f.write(pat)
-        # block 9000 on, odd sizes: 3 KB blocks, then 20 KB ones
+        # block 9000 on, odd sizes: 3 KB blocks, then 20 KB ones.
+        # (ibs and obs, not bs: a pipe is a socket pair in this kernel
+        # and a read from it may bring part of a block, which dd then
+        # puts together; with bs it would write the part as a block)
         st, out = m.run(
             "dd if=/dev/rsd0c bs=512 skip=8192 count=96 2>/dev/null | "
-            "dd of=/dev/rsd0c bs=512 seek=9000 conv=sync 2>/dev/null; "
+            "dd of=/dev/rsd0c ibs=512 obs=512 seek=9000 2>/dev/null; "
             "dd if=/dev/rsd0c bs=3072 skip=1500 count=16 2>/dev/null | "
             "dd of=/dev/rsd0c ibs=3072 obs=20480 seek=250 2>/dev/null; "
             "dd if=/dev/rsd0c bs=512 skip=9000 count=96 2>/dev/null | "
@@ -237,8 +249,10 @@ def main():
         ok = ("esp0 at mainbus0" in out and "sd0 at scsibus0 target 0 lun 0"
               in out and "cd0 at scsibus0 target 3 lun 0" in out and
               "sd1" not in out and "cd1" not in out and
-              "data by DMA" in out)
-        step("attach", ok, "esp0, sd0 at ID 0, cd0 at ID 3, data by DMA"
+              ("data by programmed I/O" if "none" in SIMARGS else "data by DMA")
+              in out)
+        step("attach", ok, "esp0, sd0 at ID 0, cd0 at ID 3, data by %s" %
+             ("the CPU" if "none" in SIMARGS else "DMA")
              if ok else out[-400:])
 
         if want("raw"):
@@ -331,6 +345,52 @@ def main():
             ok3, note3 = ffs(m)
             step("pio", ok1 and ok2 and ok3, "by the CPU: %s; %s" %
                  (note2, note3) if ok1 else out[-200:])
+        finally:
+            stop(m)
+
+    # ---- the DMA card is there, the link to it is not ----
+    if want("nocable") and "none" not in SIMARGS:
+        m = boot(image, ["-scsi0", disk, "-scsidma", "none"])
+        try:
+            st, out = m.run("dmesg | grep -e '^esp0: ' -e '^sd0 at' "
+                            "-e 'timed out'")
+            ok1 = ("does not get this card's requests" in out and
+                   "sd0 at scsibus0" in out and "timed out" not in out)
+            ok2, note2 = raw(m, b"nocable")
+            st, ev = m.run("vmstat -e | grep 'esp0 transfers'")
+            ok3 = "by CPU" in ev and "by DMA" not in ev
+            step("nocable", ok1 and ok2 and ok3,
+                 "the driver noticed and went on by the CPU, no time-out; "
+                 + note2 if ok1 and ok3 else (out + ev)[-400:])
+        finally:
+            stop(m)
+
+    # ---- the link comes off in the middle of a read ----
+    if want("linkfail") and "none" not in SIMARGS:
+        pat = pattern(48 * 1024, b"linkfail")
+        with open(disk, "r+b") as f:
+            f.seek(4 << 20)
+            f.write(pat)
+        m = boot(image, ["-scsi0", disk, "-scsidmafail", "20000"])
+        try:
+            # three reads of 16 KB by DMA; the second is cut at about
+            # its fourth KB (the boot's own reads are in the 20000)
+            st, out = m.run("dd if=/dev/rsd0c of=/dev/rsd0c bs=16k skip=256 "
+                            "seek=400 count=3 2>&1 | tail -1; sync", 300)
+            m.pump(0.5)
+            with open(disk, "rb") as f:
+                f.seek(400 * 16384)
+                same = f.read(len(pat)) == pat
+            st, dm = m.run("dmesg | grep -e '^esp0: DMA' -e 'timed out'")
+            st, ev = m.run("vmstat -e | grep 'esp0 transfers'")
+            ok = (same and "49152 bytes" in out and
+                  "does not get this card's requests" in dm and
+                  "timed out" not in dm and "by DMA" in ev and "by CPU" in ev)
+            ok2, note2 = raw(m, b"after")
+            step("linkfail", ok and ok2,
+                 "the read it happened in is complete and the same, no "
+                 "time-out, the rest by the CPU; " + note2
+                 if ok else "%s / %s / %s / same %s" % (out, dm, ev, same))
         finally:
             stop(m)
 

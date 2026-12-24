@@ -21,7 +21,11 @@
  *   A buffer whose pages are not adjacent in memory is a table of
  *   blocks for the MC68450 (array chaining), up to ESP_NSEGS of them;
  *   a transfer of more is cut there, and the chip driver asks again
- *   for the rest.
+ *   for the rest.  If the DMA card does not answer the card's request
+ *   (the link is not cabled, or has come off), the driver says so,
+ *   finishes the transfer by the CPU and stays with the CPU: at once
+ *   when the request is there as the transfer starts, else within
+ *   two seconds (esp_watch()).
  *
  * - By the CPU, a byte at a time through the same port, when DREQ in
  *   the card's STATUS says the chip wants one, until the chip's
@@ -44,6 +48,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/systm.h>
 #include <sys/device.h>
 #include <sys/buf.h>
+#include <sys/callout.h>
 #include <sys/evcnt.h>
 
 #include <uvm/uvm_extern.h>
@@ -74,6 +79,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 /* Blocks of memory in one transfer by DMA (at most DMAC_MAPSIZE) */
 #define	ESP_NSEGS	16
 
+/* When a transfer by the DMA card is looked at: ticks after its start */
+#define	ESP_WATCH	(2 * hz)
+
 /* How long the CPU waits for a byte before it gives a transfer up */
 #define	ESP_PIO_WAIT	400000		/* loops; seconds at 8 MHz */
 
@@ -92,6 +100,8 @@ struct esp_softc {
 	bool		sc_dmaerr;
 
 	struct dmac_channel_stat *sc_dmachan;	/* NULL: by the CPU */
+	bool		sc_nolink;	/* it does not get DREQ: by the CPU */
+	struct callout	sc_watch;	/* looks at a transfer that takes long */
 	bus_dmamap_t	sc_dmamap;
 	bool		sc_loaded;
 	bool		sc_bydma;	/* this transfer */
@@ -106,6 +116,8 @@ struct esp_softc {
 static int	esp_match(device_t, cfdata_t, void *);
 static void	esp_attach(device_t, device_t, void *);
 static void	esp_dma_attach(device_t);
+static void	esp_pio(struct esp_softc *, size_t);
+static void	esp_watch(void *);
 
 CFATTACH_DECL_NEW(esp, sizeof(struct esp_softc),
     esp_match, esp_attach, NULL, NULL);
@@ -221,6 +233,8 @@ esp_attach(device_t parent, device_t self, void *aux)
 
 	evcnt_attach_dynamic(&sc->sc_intrcnt, EVCNT_TYPE_INTR, NULL,
 	    device_xname(self), "intr");
+	callout_init(&esc->sc_watch, 0);
+	callout_setfunc(&esc->sc_watch, esp_watch, esc);
 	evcnt_attach_dynamic(&esc->sc_ev_dma, EVCNT_TYPE_MISC, NULL,
 	    device_xname(self), "transfers by DMA");
 	evcnt_attach_dynamic(&esc->sc_ev_pio, EVCNT_TYPE_MISC, NULL,
@@ -347,6 +361,7 @@ esp_dma_halt(struct esp_softc *esc)
 	if (esc->sc_bydma) {
 		struct dmac_channel_stat *chan = esc->sc_dmachan;
 
+		callout_stop(&esc->sc_watch);
 		esp_ctrl(esc, 0, ESP_CTRL_DMAEN);
 		if (dmac_xfer_active(&chan->ch_xfer))
 			resid = dmac_abort_xfer(chan->ch_softc,
@@ -363,6 +378,93 @@ esp_dma_halt(struct esp_softc *esc)
 	}
 #endif
 	return resid;
+}
+
+/*
+ * Is the DMA card not answering?  With its channel started and DMAEN
+ * set it takes the bus within a few clocks of DREQ and keeps it while
+ * DREQ is up (burst mode), so the CPU does not get to see DREQ up for
+ * long: 200 looks running, a millisecond, are a request that the DMA
+ * card does not get.
+ */
+static bool
+esp_dma_stuck(struct esp_softc *esc)
+{
+#if NDMAC > 0
+	volatile uint8_t * const stat = esc->sc_regs + ESP_CARD_STATUS;
+	u_int n;
+
+	if (!esc->sc_bydma || !dmac_xfer_active(&esc->sc_dmachan->ch_xfer))
+		return false;
+	for (n = 0; n < 200; n++) {
+		if ((*stat & (ESP_STAT_DREQ | ESP_STAT_INT)) != ESP_STAT_DREQ)
+			return false;
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+/*
+ * The DMA card does not answer this card's DREQ: the link (J10) is not
+ * cabled to the channel, or to another one than the configuration
+ * says, or has come off.  The transfer under way and all later ones
+ * go by the CPU.  Returns how much of this transfer the DMA card had
+ * moved: the 53C90A knows, its counter is of the bytes it has still
+ * to exchange with the DMA port (data in: less what waits in the
+ * FIFO).
+ */
+static size_t
+esp_dma_nolink(struct esp_softc *esc)
+{
+	struct ncr53c9x_softc *sc = &esc->sc_ncr53c9x;
+	size_t left;
+
+	if ((NCR_READ_REG(sc, NCR_STAT) & NCRSTAT_TC) != 0)
+		left = 0;
+	else {
+		left = NCR_READ_REG(sc, NCR_TCL) |
+		    (NCR_READ_REG(sc, NCR_TCM) << 8);
+		if (left == 0 && esc->sc_dmasize == 65536)
+			left = 65536;
+	}
+	if (esc->sc_datain)
+		left += NCR_READ_REG(sc, NCR_FFLAG) & NCRFIFO_FF;
+	if (left > esc->sc_dmasize)
+		left = esc->sc_dmasize;
+
+	(void)esp_dma_halt(esc);
+	esc->sc_nolink = true;
+#if NDMAC > 0
+	printf("%s: DMA channel %d does not get this card's requests "
+	    "(J10 not cabled to it?); using programmed I/O\n",
+	    device_xname(sc->sc_dev), esc->sc_dmachan->ch_channel);
+#endif
+	return esc->sc_dmasize - left;
+}
+
+/*
+ * A transfer by the DMA card has been under way for ESP_WATCH ticks.
+ * Nothing wrong with that (a tape drive takes its time), unless the
+ * DMA card has stopped answering: then nothing would end the transfer
+ * but the SCSI layer's time-out, a minute on, and the same again for
+ * every retry.
+ */
+static void
+esp_watch(void *arg)
+{
+	struct esp_softc *esc = arg;
+	struct ncr53c9x_softc *sc = &esc->sc_ncr53c9x;
+
+	mutex_enter(&sc->sc_lock);
+	if (esc->sc_active && esc->sc_bydma) {
+		if (esp_dma_stuck(esc))
+			esp_pio(esc, esp_dma_nolink(esc));
+		else
+			callout_schedule(&esc->sc_watch, ESP_WATCH);
+	}
+	mutex_exit(&sc->sc_lock);
 }
 
 static void
@@ -402,7 +504,7 @@ esp_dma_setup(struct ncr53c9x_softc *sc, uint8_t **addr, size_t *len,
 	esc->sc_bydma = false;
 
 #if NDMAC > 0
-	if (esc->sc_dmachan != NULL && *dmasize > 0) {
+	if (esc->sc_dmachan != NULL && !esc->sc_nolink && *dmasize > 0) {
 		const int flags = device_cfdata(sc->sc_dev)->cf_flags;
 		struct dmac_channel_stat *chan = esc->sc_dmachan;
 		const bus_dma_tag_t t = &cmmc68_bus_dma_tag;
@@ -449,31 +551,52 @@ static void
 esp_dma_go(struct ncr53c9x_softc *sc)
 {
 	struct esp_softc *esc = (struct esp_softc *)sc;
+	size_t moved = 0;
+
+#if NDMAC > 0
+	if (esc->sc_bydma) {
+		struct dmac_channel_stat *chan = esc->sc_dmachan;
+
+		/* the channel first: DREQ is a level, and may be up */
+		dmac_start_xfer(chan->ch_softc, &chan->ch_xfer);
+		esp_ctrl(esc, ESP_CTRL_DMAEN, 0);
+		/*
+		 * See that the DMA card answers: it takes the bus
+		 * within a few clocks of DREQ.  If the request comes
+		 * later (data in from a device that takes its time),
+		 * esp_watch() looks again.
+		 */
+		if (esp_dma_stuck(esc))
+			moved = esp_dma_nolink(esc);
+		if (esc->sc_bydma) {
+			esc->sc_ev_dma.ev_count++;
+			callout_schedule(&esc->sc_watch, ESP_WATCH);
+			return;
+		}
+		/* by the CPU after all */
+	}
+#endif
+	esp_pio(esc, moved);
+}
+
+/*
+ * The data of a transfer by the CPU, from byte "done" on (what the DMA
+ * card moved before it stopped answering; 0 as a rule).  STATUS bit 7
+ * is the 53C90A's interrupt (the transfer is over, however it ended)
+ * and bit 6 its DREQ.
+ */
+static void
+esp_pio(struct esp_softc *esc, size_t done)
+{
 	volatile uint8_t * const stat = esc->sc_regs + ESP_CARD_STATUS;
 	volatile uint8_t * const port = esc->sc_regs + ESP_CARD_DMA;
 	uint8_t *p, st;
 	size_t n;
 	u_int wait;
 
-#if NDMAC > 0
-	if (esc->sc_bydma) {
-		struct dmac_channel_stat *chan = esc->sc_dmachan;
-
-		esc->sc_ev_dma.ev_count++;
-		/* the channel first: DREQ is a level, and may be up */
-		dmac_start_xfer(chan->ch_softc, &chan->ch_xfer);
-		esp_ctrl(esc, ESP_CTRL_DMAEN, 0);
-		return;
-	}
-#endif
-
-	/*
-	 * By the CPU.  STATUS bit 7 is the 53C90A's interrupt (the
-	 * transfer is over, however it ended) and bit 6 its DREQ.
-	 */
 	esc->sc_ev_pio.ev_count++;
-	p = *esc->sc_dmaaddr;
-	n = esc->sc_dmasize;
+	p = *esc->sc_dmaaddr + done;
+	n = esc->sc_dmasize - done;
 	wait = ESP_PIO_WAIT;
 	if (esc->sc_datain) {
 		for (;;) {

@@ -740,11 +740,15 @@ day, `clock_gettime()` and process run times have 4 us resolution:
 `pit_get_timecount()` adds the counter's position in the current tick
 to the ticks counted so far, and uses the zero detect bit to tell
 whether a tick is still waiting to be counted. That holds while the
-tick interrupt is kept waiting for up to a whole tick, which a line
-of console output from the kernel nearly does (it is sent with
-interrupts off, at 0.26 ms a character): until 2026-12-23 it held
-for half a tick, and the kernel said `timecounter went backwards`
-when a disk announced itself late in the boot. Sleeps and timeouts
+tick interrupt is kept waiting for up to a whole tick. A line of
+console output from the kernel can keep it waiting longer (it is sent
+with interrupts off, at 0.26 ms a character: 78 characters are a
+tick, and `cd0 at scsibus0 ...` is 80). The interrupt is then one
+for two reloads of the counter and `hardclock()` loses a tick, but
+the time does not: a count that would be behind the last one given
+out has a tick added to it for good. Without that the kernel said
+`timecounter went backwards` and `negative runtime` in a boot with a
+CD-ROM or tape drive. Sleeps and timeouts
 (`nanosleep`, `select`, `poll`, callouts) are still counted in ticks,
 20 ms. Reading the counter adds about 500 cycles to each time read.
 
@@ -1036,6 +1040,16 @@ card:
   chaining), 16 at most. The 53C90A counts the bytes itself and its
   interrupt ends the transfer; the MC68450's own "block done" is
   ignored.
+- A DMA card that does not answer the card's request (J10 not cabled
+  to the port, or come off since) is noticed without a command
+  failing: the driver says `esp0: DMA channel 1 does not get this
+  card's requests`, finishes the transfer by the CPU from where the
+  DMA card stopped, and moves all data by the CPU until the next
+  boot. It looks as each transfer starts (a working DMA card takes
+  the bus within a few clocks of the request), and again every two
+  seconds while a transfer lasts, for a request that came later. Not
+  covered: a link whose request arrives and whose acknowledge does
+  not (the data would be wrong, not missing).
 - **Data by the CPU** without a DMA card, or with `flags 0x01`: a
   byte at a time through the port at 0x21 when STATUS shows DREQ,
   until STATUS shows the interrupt. This is done where the chip
@@ -1077,7 +1091,11 @@ config's `CPPFLAGS`) looks at the interrupt line that many times
 instead.
 
 `test/scsitest.py` tests all of this in the emulator; see
-`test/README.md`.
+`test/README.md`. `/usr/bin/iobench` in the root image measures the
+rate and the CPU's share of a transfer on any raw device or over TCP;
+`test/PERFORMANCE.md` ("Device data with and without the DMA card")
+has the figures from the emulator and how to take them on a real
+machine.
 
 ## DMA
 

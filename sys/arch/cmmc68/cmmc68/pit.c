@@ -39,6 +39,7 @@ static u_int pit_get_timecount(struct timecounter *);
 
 static uint32_t pit_period;	/* counts per tick, preload + 1 */
 static uint32_t pit_base;	/* counts in the ticks taken so far */
+static uint32_t pit_last;	/* what pit_get_timecount() last returned */
 
 static struct timecounter pit_timecounter = {
 	.tc_get_timecount = pit_get_timecount,
@@ -163,6 +164,24 @@ pit_get_timecount(struct timecounter *tc)
 			count += pit_period;
 	} else if (left == 0)
 		count -= pit_period;
+
+	/*
+	 * Kept waiting for more than a whole tick, the interrupt is one
+	 * interrupt for two reloads: zero detect was set already when
+	 * the counter came to zero again.  A line of 78 characters or
+	 * more on the console does that (the kernel sends it with
+	 * interrupts off, 0.26 ms a character).  hardclock() never
+	 * hears of that tick, and the count here would be a tick short
+	 * from the second reload on: 20 ms back.  The timecounter code
+	 * takes a step back for nearly 2^32 counts forward and makes a
+	 * random part of a second of it.  A count behind the last one
+	 * given out is such a tick: put it in.
+	 */
+	if ((int32_t)(count - pit_last) < 0) {
+		pit_base += pit_period;
+		count += pit_period;
+	}
+	pit_last = count;
 
 	splx(s);
 	return count;

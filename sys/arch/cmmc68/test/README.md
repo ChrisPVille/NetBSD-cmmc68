@@ -252,7 +252,9 @@ this image: it is 6.5 MB, a floppy disk holds 1 MB.
 host; without one the `cdrom` step is skipped) and an empty tape. The
 root stays in MRAM throughout. It ends with `RESULT: PASS` or `FAIL`
 and takes about 25 minutes. `STEPS=raw,tape` runs a selection, `KEEP=1`
-keeps the images, `SIM=` names another emulator.
+keeps the images, `SIM=` names another emulator, and
+`SIMARGS="-dmac none"` runs every step on a machine without the DMA
+card (all data by the CPU).
 
 | Step | Checks |
 |------|--------|
@@ -265,10 +267,18 @@ keeps the images, `SIM=` names another emulator.
 | tools | `scsictl identify`, `scsictl scan` |
 | errors | a disk with an unreadable block gives an I/O error there and works before it; a device that takes the bus and says nothing times out and is reset away, and the other devices attach |
 | pio | `raw` and `ffs` again without a DMA card: data by the CPU |
+| nocable | the DMA card present and the SCSI card's DMA link not cabled to it (`-scsidma none`): the driver notices at the first transfer, without a time-out, says so and goes on by the CPU; `raw` |
+| linkfail | the link comes off in the middle of a 16 KB read (`-scsidmafail 20000`): the driver finishes that read by the CPU from where the DMA card stopped, the data is the same, nothing times out; `raw` |
 | disc | two disks that disconnect before their data and in the middle of it: `raw`, then both read at once (over 400 disconnections and reselections) |
 | sync | a disk that agrees to synchronous transfers is given them (offset 8, 4 MB/s) and one that doesn't is not; `raw` |
 | tape | two `tar` archives on one tape, the second found with `mt fsf`; the script reads the emulator's tape file (SIMH `.tap`) and finds both archives and a file's contents; 100 KB in fixed 512 byte blocks, which the tape file must show as 200 records; `dump` of the file system `ffs` made and `restore -t` |
 | model | the emulator reported no violation of the chip's rules (a command with the wrong number of bytes, a data phase with a synchronous offset the device did not agree to, selecting a device that is disconnected) |
+
+The emulator's devices have their data ready at once, so these two
+steps go through the check at the start of a transfer. The check two
+seconds into one (for a request that comes later) was run once by
+hand, with the first check compiled out: both cases recovered the
+same way.
 
 Not covered: a selection that loses to a reselection (the emulator
 does it, the test's timing has not produced one), parity errors, and
