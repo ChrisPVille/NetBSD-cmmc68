@@ -277,6 +277,15 @@ physio(void (*strategy)(struct buf *), struct buf *obp, dev_t dev, int flags,
 				goto done_locked;
 			}
 			physio_wait(ps, sync ? 0 : concurrency);
+			/*
+			 * What was waited for may have ended short: a tape
+			 * record shorter than the piece, when the request
+			 * is longer than MAXPHYS.  The next piece would be
+			 * the next record.
+			 */
+			if (ps->ps_failed != 0) {
+				goto done_locked;
+			}
 			mutex_exit(&ps->ps_lock);
 			if (obp != NULL) {
 				/*

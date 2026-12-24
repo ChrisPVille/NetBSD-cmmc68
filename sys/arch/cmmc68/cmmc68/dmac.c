@@ -403,6 +403,17 @@ dmac_copy(struct dmac_channel_stat *chan, paddr_t src, paddr_t dst,
 	return 0;
 }
 
+/* Another description of the channel's device, for the next transfer */
+void
+dmac_set_dcr(struct dmac_channel_stat *chan, uint8_t dcr)
+{
+
+	if (chan->ch_dcr != dcr) {
+		chan->ch_dcr = dcr;
+		dmac_w1(chan, DMAC_REG_DCR, dcr);
+	}
+}
+
 int
 dmac_free_channel(struct dmac_channel_stat *chan)
 {

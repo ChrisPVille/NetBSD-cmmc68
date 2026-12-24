@@ -122,6 +122,7 @@ pit_get_timecount(struct timecounter *tc)
 	volatile uint8_t *pit = PIT_REGS;
 	uint32_t count, left;
 	uint8_t mid, low;
+	bool zds;
 	int s;
 
 	s = splhigh();
@@ -130,26 +131,35 @@ pit_get_timecount(struct timecounter *tc)
 	 * The counter is not latched for reading and one count is only
 	 * 32 CPU clocks, so the low byte can borrow from the middle one
 	 * between the two reads.  Take the pair again when it did.
+	 *
+	 * Zero detect is set when the counter reaches zero, one count
+	 * before it reloads, and stays set until the tick interrupt has
+	 * run and added the tick to pit_base.  It is read before the
+	 * counter and again after it; when it came on in between, there
+	 * is no telling which side of the reload the counter was read
+	 * on, and everything is read again.
 	 */
 	do {
-		mid = pit[PIT_CNTM];
-		low = pit[PIT_CNTL];
-	} while (mid != pit[PIT_CNTM]);
+		zds = (pit[PIT_TSR] & TSR_ZDS) != 0;
+		do {
+			mid = pit[PIT_CNTM];
+			low = pit[PIT_CNTL];
+		} while (mid != pit[PIT_CNTM]);
+	} while (!zds && (pit[PIT_TSR] & TSR_ZDS) != 0);
 	left = (mid << 8) | low;
 	count = pit_base + pit_period - 1 - left;
 
 	/*
-	 * Zero detect is set when the counter reaches zero, one count
-	 * before it reloads, and stays set until the tick interrupt has
-	 * run and added the tick to pit_base.  So while it is set, a
-	 * counter in the first half of its run has reloaded and pit_base
-	 * is one tick behind; one near the end has not.  A counter still
-	 * at zero with zero detect clear is the other way round: the
-	 * interrupt was faster than the reload and pit_base is a tick
-	 * ahead.
+	 * Zero detect set: the counter has reloaded and pit_base is one
+	 * tick behind, unless the counter is still at zero.  This holds
+	 * however long the interrupt has been kept waiting, up to a
+	 * whole tick (a line of console output with interrupts off is
+	 * most of one).  A counter at zero with zero detect clear is
+	 * the other way round: the interrupt was faster than the reload
+	 * and pit_base is a tick ahead.
 	 */
-	if ((pit[PIT_TSR] & TSR_ZDS) != 0) {
-		if (left > pit_period / 2)
+	if (zds) {
+		if (left != 0)
 			count += pit_period;
 	} else if (left == 0)
 		count -= pit_period;

@@ -93,6 +93,7 @@ struct dmac_channel_stat *dmac_alloc_channel(int /* channel */,
 	dmac_intr_handler_t, void *,	/* error handler */
 	uint8_t /* dcr */, uint8_t /* ocr */);
 int dmac_free_channel(struct dmac_channel_stat *);
+void dmac_set_dcr(struct dmac_channel_stat *, uint8_t /* dcr */);
 
 /*
  * Memory to memory: a channel for it, and a copy of an even number of

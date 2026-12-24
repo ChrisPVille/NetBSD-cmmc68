@@ -75,6 +75,14 @@ device	fd: disk
 attach	fd at fdc
 file	arch/cmmc68/cmmc68/fdc.c		fdc needs-flag
 
+# SCSI card: NCR 53C90A (MI driver dev/ic/ncr53c9x.c)
+attach	esp at mainbus
+file	arch/cmmc68/cmmc68/esp.c		esp needs-flag
+
+include "dev/scsipi/files.scsipi"
+
+file	arch/cmmc68/cmmc68/disksubr.c		disk
+
 # Ethernet card (Am7990 LANCE with its own packet memory)
 attach	le at mainbus: le24
 file	arch/cmmc68/cmmc68/if_le.c		le needs-flag

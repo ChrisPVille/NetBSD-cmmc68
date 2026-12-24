@@ -22,6 +22,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `multiuser.py` | Multi-user load test on the full root image: logs in on both DUART channels and loads the machine until it reaches a limit (users running loops and pipelines, sleeping processes, memory), recording free kernel VA, free RAM and response time at each step, and checks that both logins answer afterwards. See "Load test" below |
 | `ethtest.py` | Ethernet test on the full root image: `le0` against a network that is the script. See "Ethernet test" below |
 | `netboottest.py` | The monitor's `boot net` loads the image by BOOTP and TFTP and NetBSD comes up. See "Network boot test" below |
+| `scsitest.py` | SCSI test on the full root image, with the emulator's SCSI card, disks, a CD-ROM drive and a tape drive. See "SCSI test" below |
 | `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
 | `fdtest.py` | Floppy disk test on the full root image, with the emulator's floppy card and disk images: formats, raw and file system data, and the timing the driver owes the drive. See "Floppy disk test" below |
 | `contest.c` | Console tty write and read. Exit = the first character typed |
@@ -226,7 +227,7 @@ console (DUART channel A). About 20 seconds.
 | Step | What must happen |
 |---|---|
 | load | the monitor loads the file and prints the image size from the header (offset 0x140), which must be the file's length |
-| loader | our bootloader finds the kernel and the initrd intact (checksums) |
+| loader | our bootloader finds the kernel intact (checksum) |
 | boot | the login prompt |
 | system | `le0` attached with its link up, after the monitor had the card, and root is the image's root file system |
 | model | no `VIOLATION` from the emulator's Ethernet model |
@@ -237,7 +238,42 @@ needed a fix for that address (it took 0 for "no image").
 
 The image size field is what the monitor's `boot fd` and `boot scsi`
 load by; `mkmram.py` writes it. Those two have not been tried with
-this image: it is 7.5 MB, a floppy disk holds 1 MB.
+this image: it is 6.5 MB, a floppy disk holds 1 MB.
+
+## SCSI test
+
+```sh
+./scsitest.py /path/to/obj/image/cmmc68-mram.bin
+```
+
+`scsitest.py` boots the full root image with the emulator's SCSI card
+(`-scsi<id> <file>[,options]`) and makes its own disk images, an ISO
+9660 image (it needs `mkisofs`, `genisoimage` or `xorriso` on the
+host; without one the `cdrom` step is skipped) and an empty tape. The
+root stays in MRAM throughout. It ends with `RESULT: PASS` or `FAIL`
+and takes about 25 minutes. `STEPS=raw,tape` runs a selection, `KEEP=1`
+keeps the images, `SIM=` names another emulator.
+
+| Step | Checks |
+|------|--------|
+| attach | `esp0`, `sd0` and `cd0` attach, one logical unit each, data by DMA |
+| raw | 48 KB written to the raw disk in 512 byte, 3 KB and 20 KB blocks (more than `MAXPHYS`), compared in the image file; written by the script, read back in the guest |
+| label | `disklabel` writes a label with a file system and a swap partition; the kernel reads it back |
+| ffs | `newfs`, files copied, unmount, `fsck_ffs`, mount again, files the same |
+| swap | `swapctl -a /dev/sd0b` |
+| cdrom | an ISO 9660 image with Rock Ridge names: a text file and 300 KB of data by checksum |
+| tools | `scsictl identify`, `scsictl scan` |
+| errors | a disk with an unreadable block gives an I/O error there and works before it; a device that takes the bus and says nothing times out and is reset away, and the other devices attach |
+| pio | `raw` and `ffs` again without a DMA card: data by the CPU |
+| disc | two disks that disconnect before their data and in the middle of it: `raw`, then both read at once (over 400 disconnections and reselections) |
+| sync | a disk that agrees to synchronous transfers is given them (offset 8, 4 MB/s) and one that doesn't is not; `raw` |
+| tape | two `tar` archives on one tape, the second found with `mt fsf`; the script reads the emulator's tape file (SIMH `.tap`) and finds both archives and a file's contents; 100 KB in fixed 512 byte blocks, which the tape file must show as 200 records; `dump` of the file system `ffs` made and `restore -t` |
+| model | the emulator reported no violation of the chip's rules (a command with the wrong number of bytes, a data phase with a synchronous offset the device did not agree to, selecting a device that is disconnected) |
+
+Not covered: a selection that loses to a reselection (the emulator
+does it, the test's timing has not produced one), parity errors, and
+a real bus: the emulator's devices answer at once and never negotiate
+on their own.
 
 ## Floppy disk test
 

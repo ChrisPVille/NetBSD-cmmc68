@@ -93,8 +93,9 @@ def main():
         size = int(m.group(1)) if m else -1
         step("load", size == os.path.getsize(image),
              "the monitor loaded the image; its header says %d bytes" % size)
-        ok = expect("cons", rb"(?s)checksum ok.*checksum ok", 60) is not None
-        step("loader", ok, "our bootloader found kernel and initrd intact")
+        # (one checksum: the image has no initrd while that is shelved)
+        ok = expect("cons", rb"Kernel: checksum ok", 60) is not None
+        step("loader", ok, "our bootloader found the kernel intact")
         ok = expect("cons", rb"login: ", 600) is not None
         step("boot", ok, "login prompt")
         if ok:

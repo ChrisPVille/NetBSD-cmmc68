@@ -16,8 +16,9 @@ from there. Nothing is downloaded at boot.
 Everything below has been checked in the emulator.
 
 **Works**
-- Boot from MRAM: the bootloader checks the checksums of the kernel
-  and the initrd and offers a root choice (initrd/rootfs/single). The
+- Boot from MRAM: the bootloader checks the checksum of the kernel
+  (and of the initrd, when the image has one: it is shelved for now,
+  see "Physical Memory") and offers a root choice. The
   kernel runs in place, with text read-only in MRAM.
 - Test boot (`t` at the bootloader's prompt): the kernel runs its
   crypto self-tests and the rootfs checks itself with `fsck_ffs` and
@@ -159,13 +160,22 @@ The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 
 ```
 +0x000000  boot      4 KB    header (0x134-0x163) + PIC bootloader
-+0x001000  kernel    1.25 MB netbsd.bin: text+rodata run in place (RO),
++0x001000  kernel    1.5 MB  netbsd.bin: text+rodata run in place (RO),
                              followed by the .data image
-+0x140000  initrd    1.25 MB static crunchbin root (rescue)
-+0x280000  rootfs    5 MB    static crunchbin root (default)
++0x180000  initrd    0       static crunchbin root (rescue): shelved
++0x180000  rootfs    6 MB    static crunchbin root (default)
 +0x780000  free      512 KB  given to UVM as ordinary pages
                              (CMMC68_MRAM_FREE_TO_UVM)
 ```
+
+The initrd is shelved (2026-12-23) while the root is in MRAM and the
+kernel grows by the SCSI driver: its slot has no room, `mkmram.py` is
+run without `--initrd`, and the bootloader's `i` key finds an empty
+slot and boots the rootfs. Nothing was removed: `distrib/cmmc68/initrd`
+still builds, and giving `MRAM_INITRD_SIZE` room again brings it back.
+The kernel is 1.27 MB of its 1.5 MB slot, the rootfs image 5 MB of its
+6 MB; raise `IMAGESIZE` in `distrib/cmmc68/rootfs/Makefile` when it
+fills.
 
 Mapping is per page, so any MRAM page can back any VA. Text and the root
 images are read-only in MRAM, which is safest while there is no other
@@ -695,7 +705,8 @@ client (it would need bpf). `arp` is in the root file system.
 
 **Copies by the DMA card.** If `dmac0` works, the frames are copied
 between the window and the mbufs by the MC68450, memory to memory, a
-word in two bus cycles (channel 1; `le` flags `0x30` is the
+word in two bus cycles (channel 2 in the stock configuration, since
+channel 1 is the SCSI card's; `le` flags `0x30` is the
 channel, `0x02` turns it off; two cards share the channel, since a
 copy is over before the driver goes on). This needs no cable: the card's own
 DMA port is not used. Pieces that are short (under 128 bytes), odd,
@@ -728,7 +739,12 @@ The same counter is the timecounter (`pit`, 250 kHz), so the time of
 day, `clock_gettime()` and process run times have 4 us resolution:
 `pit_get_timecount()` adds the counter's position in the current tick
 to the ticks counted so far, and uses the zero detect bit to tell
-whether a tick is still waiting to be counted. Sleeps and timeouts
+whether a tick is still waiting to be counted. That holds while the
+tick interrupt is kept waiting for up to a whole tick, which a line
+of console output from the kernel nearly does (it is sent with
+interrupts off, at 0.26 ms a character): until 2026-12-23 it held
+for half a tick, and the kernel said `timecounter went backwards`
+when a disk announced itself late in the boot. Sleeps and timeouts
 (`nanosleep`, `select`, `poll`, callouts) are still counted in ticks,
 20 ms. Reading the counter adds about 500 cycles to each time read.
 
@@ -927,10 +943,17 @@ The `fdc` flags:
 |---|---|
 | `0x01` | jumper J9 is set 2-3: the driver drives LOW CURRENT (from track 44 for writes, track 60 for reads) |
 | `0x02` | do not use the DMA card |
+| `0x04` | disk reads by dual-address DMA too, for a DMA link that carries the request only (no ACK) |
 | `0x30` | the port of the DMA card that the DMA link J10 is cabled to, 0 to 3 |
 
 **Data transfer by DMA.** If `dmac0` works and its channel is free,
-the card says `data by DMA` when it attaches. For a read, write or
+the card says `data by DMA` when it attaches. A disk read is a
+single-address transfer, one bus cycle a byte (card revision F: MODE
+bit DMARD, set after the command is written and cleared before the
+CPU touches the WD2793 again; the WD2793 cannot report a lost byte
+then, the channel's count does). A disk write is dual address, two
+cycles through the data register, until the memory cards drive one
+byte lane in a read (`hw/TODO.md`, SYS-8). For a read, write or
 format the driver starts the channel on the card's buffer (which is
 one piece of physical memory for that), sets MODE DMAEN, gives the
 WD2793 its command and sleeps; the MC68450 answers each data request
@@ -981,6 +1004,80 @@ WD2793's data request timing and lost data, the synchronous port, the
 DMA link, and the head load, side change and write recovery times the
 driver has to keep. Nothing here has run on the real card or with a
 real drive.
+
+## SCSI
+
+`esp0` (`cmmc68/esp.c`) is the SCSI card (`docs/SCSI.md` in the
+hardware repository, revision C): an NCR 53C90A on a single-ended
+SCSI-2 bus, the card being ID 7. mainbus finds the card by its
+identifier (7) in any 4 KB slot. The driver proper is NetBSD's
+machine-independent one for this family of chips
+(`sys/dev/ic/ncr53c9x.c`, which calls the 53C90A an "ESP100A"), as on
+the Sun, NeXT and Macintosh ports: selection with ATN, disconnection
+and reselection, synchronous transfers (up to 4 MB/s with the card's
+20 MHz oscillator), parity, request sense after a check condition,
+time-outs with abort and bus reset. No tagged queueing: the 53C90A
+cannot send the tag with the selection. `esp.c` is what knows this
+card:
+
+- **Registers**: 53C90A register n at offset 2n + 1, and the card's
+  CTRL/STATUS (0x41) and VECTOR (0x43). RUN in CTRL takes the chip out
+  of reset; STATUS shows the chip's interrupt and DREQ without a read
+  of the chip's own registers, whose reads have side effects.
+- **Interrupt**: level 3, vector 0x6a.
+- **Data by the DMA card** when `dmac0` works and its port 1 is free
+  (the card's J10 is cabled there; `flags 0x02` and bits 4-5 name
+  another). Data in is a single-address transfer, one bus cycle a
+  byte. Data out is dual address through the card's port at 0x21, two
+  cycles a byte, because the memory cards drive both byte lanes in a
+  read (`hw/TODO.md`, SYS-8); `flags 0x04` makes data out single
+  address for memory cards without the fault. A buffer whose pages
+  are not adjacent in memory goes as a table of blocks (array
+  chaining), 16 at most. The 53C90A counts the bytes itself and its
+  interrupt ends the transfer; the MC68450's own "block done" is
+  ignored.
+- **Data by the CPU** without a DMA card, or with `flags 0x01`: a
+  byte at a time through the port at 0x21 when STATUS shows DREQ,
+  until STATUS shows the interrupt. This is done where the chip
+  driver starts the transfer, with disk interrupts off.
+- The Ethernet cards' copies moved from DMA port 1 to port 2
+  (`le* ... flags 0x20`): port 1 is the SCSI card's.
+
+`sd` (disks), `cd` (CD-ROM drives, with the ISO 9660 file system) and
+`st` (tapes) are the stock drivers. A tape record is 16 KB at most
+(`MAXPHYS`): `tar`'s and `dump`'s default of 10 KB is fine, a tape
+written elsewhere in 32 KB or 64 KB records cannot be read. Disks have a NetBSD disklabel in
+sector 2 (`cmmc68/disksubr.c`; `<machine/disklabel.h>`), partition `c`
+is the whole disk, and a disk without a label is that partition alone.
+Device nodes in the image: `sd0` and `sd1` (`a`, `c`, and `b` of
+`sd0`), `cd0a`, `rst0`/`nrst0`, `scsibus0`; the rootfs has
+`disklabel`, `newfs`, `fsck_ffs`, `swapctl`, `scsictl`, `mount_cd9660`,
+`eject`, `mt`, `pax` (`tar`, `cpio`), `dump` and `restore`.
+
+The root stays in MRAM for now; a disk is for data and swap:
+
+```
+disklabel -i -r sd0             # or -R -r sd0 <file>
+newfs /dev/rsd0a && mount /dev/sd0a /mnt
+swapctl -a /dev/sd0b
+mount -t cd9660 -r /dev/cd0a /mnt
+```
+
+Measured in the emulator, whose devices answer at once (so this is
+the machine's own cost): a command costs about 20 ms of CPU time
+whatever it moves, and `MAXPHYS` is 16 KB, so the raw disk reads at
+about 300 KB/s and writes at about 190 KB/s in 16 KB pieces. The
+kernel grew by 103 KB (53C90A driver, SCSI layer, `sd`, `st`, `cd`,
+ISO 9660).
+
+One change to the shared chip driver: at the end of its interrupt
+routine it waits a few microseconds for the next interrupt by reading
+the clock twice (`microtime()`); `NCR53C9X_POLL_COUNT` (set in the
+config's `CPPFLAGS`) looks at the interrupt line that many times
+instead.
+
+`test/scsitest.py` tests all of this in the emulator; see
+`test/README.md`.
 
 ## DMA
 
@@ -1048,6 +1145,7 @@ sys/arch/cmmc68/
     duartreg.h        MC68681 registers and baud table
     fdcreg.h          Floppy card and WD2793 registers
     lereg.h           Ethernet card: window, CTRL/STATUS/VECTOR
+    espreg.h          SCSI card: 53C90A register offsets, CTRL/STATUS/VECTOR
     dmacvar.h         DMA card: the interface for drivers
   cmmc68/
     locore.s          Reset entry, bootloader handoff, 68010 bus error stub,
@@ -1070,6 +1168,8 @@ sys/arch/cmmc68/
     dmac.c            DMA card (MC68450): dmac0, channels for other drivers,
                       memory-to-memory copies
     if_le.c           Ethernet card (Am7990): le0, front end of dev/ic/am7990.c
+    esp.c             SCSI card (53C90A): esp0, front end of dev/ic/ncr53c9x.c
+    disksubr.c        Disk labels (sd)
     mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)
@@ -1190,6 +1290,8 @@ small and unlikely to conflict.
 | `sys/arch/m68k/m68k/copy.s` | `copyin` and `copyout` are left out under `__HAVE_M68K_MD_COPYINOUT` (two preprocessor lines), which the port defines in its `<machine/asm.h>` to supply its own (`cmmc68/copy_cmmc68.s`). The shared ones use `moves` through a data register; on this MMU a plain supervisor move gets the same checks except the user bit, which a range check replaces. | Optional (speed): `pread_4k` 83.1K → 67.0K cycles in the emulator, `cat` and `cp` 9% and 6% faster; more on a real 68010, which runs the new loop in loop mode. |
 | `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c`, `sys/crypto/blake2/blake2s.c` | Under `SELFTEST_ON_REQUEST` (set in the config's `CPPFLAGS`), the three boot-time self-tests run only when the port has set `selftest_requested`, and are named on the console as they run. The bootloader's `[t]est` key sets it. | Optional (speed): the tests take 10.4 s of every boot at 8 MHz. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
+| `sys/dev/ic/ncr53c9x.c` | `NCR53C9X_POLL_COUNT` (set in the config's `CPPFLAGS`): at the end of the interrupt routine, look at the interrupt line that many times for the next interrupt, in place of a wait timed with two `microtime()` calls. | Optional; `microtime()` is a 64-bit multiplication in software here. Measured: no difference in the emulator, where the next interrupt is always there already. |
+| `sys/kern/kern_physio.c` | `physio()` looks again for a piece that ended short after it has waited for the pieces under way, before it starts the next. | A raw read longer than `MAXPHYS` goes in pieces. From a tape, a record shorter than the first piece ended that piece short, and the next piece was started all the same and read the next record into the same `read()`: `tar` reads 32256 bytes to find a tape's record length, 16 KB is `MAXPHYS` here, and it took two 10 KB records for one of 20 KB and lost its place. With 64 KB of `MAXPHYS` no program asks for more than one piece, which is why other ports don't see it. |
 | `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
 | `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |
 

@@ -61,6 +61,7 @@ static const struct {
 	{ "snd",	CMMC68_ID_SOUND },
 	{ "dmac",	CMMC68_ID_DMA },
 	{ "fdc",	CMMC68_ID_FLOPPY },
+	{ "esp",	CMMC68_ID_SCSI },
 	{ "le",		CMMC68_ID_ETHERNET },
 };
 

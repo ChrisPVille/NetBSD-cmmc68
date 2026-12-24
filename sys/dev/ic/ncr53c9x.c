@@ -2845,6 +2845,22 @@ shortcut:
 	 * The delay is a heuristic. It is 2 when at 20MHz, 2 at 25MHz and 1
 	 * at 40MHz. This needs testing.
 	 */
+#ifdef NCR53C9X_POLL_COUNT
+	/*
+	 * A machine where reading the clock twice costs more than the
+	 * interrupt this is meant to save (cmmc68: an 8 MHz MC68010,
+	 * where microtime() is a 64-bit multiplication in software):
+	 * look at the interrupt line that many times instead.
+	 */
+	{
+		int n;
+
+		for (n = NCR53C9X_POLL_COUNT; n > 0; n--) {
+			if (NCRDMA_ISINTR(sc))
+				goto again;
+		}
+	}
+#else
 	{
 		struct timeval wait, cur;
 
@@ -2860,6 +2876,7 @@ shortcut:
 			microtime(&cur);
 		} while (timercmp(&cur, &wait, <=));
 	}
+#endif
 	goto out;
 }
 

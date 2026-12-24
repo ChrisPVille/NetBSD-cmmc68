@@ -124,11 +124,17 @@
 #define	MRAM_BOOT_OFF		0x000000	/* 4 KB header + bootloader */
 #define	MRAM_BOOT_SIZE		0x001000
 #define	MRAM_KERN_OFF		0x001000	/* netbsd.bin (text/rodata XIP + .data image) */
-#define	MRAM_KERN_SIZE		0x13F000
-#define	MRAM_INITRD_OFF		0x140000	/* initrd.fs (static rescue root) */
-#define	MRAM_INITRD_SIZE	0x140000
-#define	MRAM_ROOTFS_OFF		0x280000	/* rootfs.fs (normal root) */
-#define	MRAM_ROOTFS_SIZE	0x500000
+#define	MRAM_KERN_SIZE		0x17F000
+/*
+ * The initrd (a static rescue root) is shelved while the root is in
+ * MRAM and the kernel grows by SCSI: its slot has no room.  The
+ * bootloader and the kernel still know about it; give it room here
+ * and pass --initrd to mkmram.py to have it back.
+ */
+#define	MRAM_INITRD_OFF		0x180000	/* initrd.fs (static rescue root) */
+#define	MRAM_INITRD_SIZE	0x000000
+#define	MRAM_ROOTFS_OFF		0x180000	/* rootfs.fs (normal root) */
+#define	MRAM_ROOTFS_SIZE	0x600000
 #define	MRAM_FREE_OFF		0x780000	/* residual MRAM, to end of MRAM */
 
 /* Give residual MRAM (MRAM_FREE_OFF .. end of MRAM) to UVM as page memory */

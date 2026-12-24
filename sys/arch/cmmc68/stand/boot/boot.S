@@ -7,8 +7,9 @@
  *   MRAM image (offsets from image base, see include/cmmc68_mem.h)
  *     0x000000  this page: header + bootloader
  *     0x001000  kernel slot: netbsd.bin (text+rodata run in place, RO)
- *     0x140000  initrd slot: initrd.fs (static rescue root)
- *     0x280000  rootfs slot: rootfs.fs (normal root)
+ *     0x180000  initrd slot: initrd.fs (static rescue root); shelved,
+ *               the slot has no room and the header says no initrd
+ *     0x180000  rootfs slot: rootfs.fs (normal root)
  *     0x780000  residual MRAM (given to UVM by the kernel)
  *
  * Boot steps:

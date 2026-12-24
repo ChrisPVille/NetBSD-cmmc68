@@ -15,7 +15,7 @@ ident		CMMC68
 # subr_cprng.c, blake2s.c) take 10 seconds at 8 MHz, so they run only
 # when the bootloader's [t]est key was pressed (selftest_requested in
 # machdep.c), and are named on the console as they run.
-makeoptions	CPPFLAGS="-DCMMC68 -DKLOG_NOTIMESTAMP -DSELFTEST_ON_REQUEST"
+makeoptions	CPPFLAGS="-DCMMC68 -DKLOG_NOTIMESTAMP -DSELFTEST_ON_REQUEST -DNCR53C9X_POLL_COUNT=4"
 makeoptions	COPTS="-Os"		# Optimize for size
 makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 					# crash-dump debugging (not loaded)
@@ -82,6 +82,7 @@ options		MEMORY_DISK_PHYS
 file-system	FFS		# Fast filesystem
 options 	FFS_NO_SNAPSHOT	# the root is read-only (17 KB)
 file-system	TMPFS		# /tmp and /var (root is read-only)
+file-system	CD9660		# CD-ROMs (ISO 9660, Rock Ridge)
 # file-system	MSDOSFS		# MS-DOS/FAT filesystem - disabled to reduce kernel size
 # file-system	PUFFS		# Userspace filesystems (FUSE equivalent) - disabled
 
@@ -124,8 +125,22 @@ fd1		at fdc0 drive 1
 # another one: ifconfig le0 link xx:xx:xx:xx:xx:xx active
 # le flags: 0x02 frames are copied by the CPU, not by the DMA card; 0x30
 # the channel of the DMA card that copies them (0 to 3; it needs no
-# cable, but must not be the floppy card's; the Ethernet cards share it).
-le*		at mainbus0 flags 0x10
+# cable, but must not be the floppy card's or the SCSI card's; the
+# Ethernet cards share it).
+le*		at mainbus0 flags 0x20
+
+# SCSI card (optional): NCR 53C90A, single-ended SCSI-2, the card is ID 7.
+# esp flags, low byte: 0x01 every byte by the CPU, not by the DMA card;
+# 0x02 the card's DMA link (J10) is cabled to the port of the DMA card
+# in bits 4-5, not to port 1; 0x04 data out by single-address DMA (only
+# with memory cards that drive one byte lane in a byte read).  The rest
+# is the chip driver's: 0x0000ff00 no synchronous transfers with the
+# target of that bit, 0x00ff0000 no disconnection.
+esp0		at mainbus0
+scsibus0	at esp0
+sd*		at scsibus? target ? lun ?	# disks
+st*		at scsibus? target ? lun ?	# tapes
+cd*		at scsibus? target ? lun ?	# CD-ROM drives
 
 # Pseudo devices
 pseudo-device	md			# Memory disk device

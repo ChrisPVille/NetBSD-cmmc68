@@ -21,7 +21,9 @@ PROG	bin/kill
 PROG	bin/ln
 PROG	bin/ls
 PROG	bin/mkdir
+PROG	bin/mt
 PROG	bin/mv
+PROG	bin/pax		usr/bin/tar usr/bin/cpio
 PROG	bin/ps
 PROG	bin/pwd
 PROG	bin/rm
@@ -34,12 +36,15 @@ PROG	bin/test	bin/[
 
 # /sbin
 PROG	sbin/chown	sbin/chgrp
+PROG	sbin/disklabel
 PROG	sbin/dmesg
+PROG	sbin/dump	sbin/rdump
 PROG	sbin/fsck_ffs
 # sbin/ifconfig is not crunched: see the Makefile
 PROG	sbin/init
 PROG	sbin/mknod
 PROG	sbin/mount
+PROG	sbin/mount_cd9660
 PROG	sbin/mount_ffs	sbin/mount_ufs
 PROG	sbin/mount_tmpfs
 PROG	sbin/newfs
@@ -47,8 +52,11 @@ PROG	sbin/rcinit
 SPECIAL	rcinit		srcdir	distrib/cmmc68/rcinit
 PROG	sbin/ping
 PROG	sbin/reboot	sbin/halt
+PROG	sbin/restore	sbin/rrestore
 PROG	sbin/route
+PROG	sbin/scsictl
 PROG	sbin/slattach
+PROG	sbin/swapctl	sbin/swapon
 PROG	sbin/sysctl
 PROG	sbin/umount
 
@@ -60,6 +68,7 @@ SPECIAL	bc		srcdir	external/bsd/bc/bin
 PROG	usr/bin/cut
 PROG	usr/bin/diff
 PROG	usr/bin/du
+PROG	usr/bin/eject
 PROG	usr/bin/env
 PROG	usr/bin/fdformat
 PROG	usr/bin/find
@@ -118,7 +127,7 @@ PROG	libexec/getty
 ARGVLN	sh -sh
 
 # libhack.o is built by the Makefile (Makefile.inc)
-LIBS	libhack.o -L${MANDOCLIBDIR} -lmandoc -llua -ledit -lcurses -lterminfo -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
+LIBS	libhack.o -L${MANDOCLIBDIR} -lmandoc -llua -ledit -lcurses -lterminfo -lrmt -lutil -lcrypt -lkvm -ll -lm -lprop -lz -lbz2
 
 # Configuration files
 COPY	${OBJDIR}/ifconfig.static			sbin/ifconfig	555

@@ -49,6 +49,11 @@
 #define	FDCM_MINI	0x04	/* 5.25" data rates (250/125 kbit/s) */
 #define	FDCM_PCOMP	0x08	/* precompensation (only with J5 set 2-3) */
 #define	FDCM_DMAEN	0x10	/* DRQ to the DMA link */
+#define	FDCM_DMARD	0x20	/* single-address DMA disk read (revision F):
+				 * the card reads the WD2793 at each DRQ and
+				 * a DMA acknowledge puts that byte on the
+				 * bus.  While it is set the CPU must keep
+				 * off the WD2793's registers. */
 #define	FDCM_INTEN	0x80	/* INTRQ raises the interrupt */
 
 /* STATUS.  Reading it has no side effects. */

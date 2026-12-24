@@ -36,10 +36,12 @@
 #include <machine/dmacvar.h>
 #include <machine/fdcreg.h>
 #include <machine/lereg.h>
+#include <machine/espreg.h>
 
 #include "dmac.h"
 #include "fdc.h"
 #include "le.h"
+#include "esp.h"
 
 /*
  * Dispatch interrupt
@@ -77,6 +79,10 @@ intr_dispatch(struct clockframe *cf)
 #if NDMAC > 0
 	} else if (vecnum >= DMAC_VEC && vecnum < DMAC_VEC + 2 * DMAC_NCHAN) {
 		dmac_intr(vecnum - DMAC_VEC);
+#endif
+#if NESP > 0
+	} else if (vecnum == ESP_VEC) {
+		esp_intr();
 #endif
 #if NLE > 0
 	} else if (vecnum >= LE_VEC && vecnum < LE_VEC + LE_NUNITS) {

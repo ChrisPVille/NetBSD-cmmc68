@@ -23,3 +23,6 @@ device-major	ksyms		char 13			ksyms
 device-major	duart		char 14			duart
 device-major	snd		char 15			snd
 device-major	fd		char 16  block 4	fd
+device-major	st		char 17  block 5	st
+device-major	cd		char 18  block 6	cd
+device-major	scsibus		char 19			scsibus
