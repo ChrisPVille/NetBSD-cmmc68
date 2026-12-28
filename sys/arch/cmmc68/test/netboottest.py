@@ -10,8 +10,8 @@ TFTP), types "boot net" at the monitor and waits for NetBSD's login
 prompt on the console.  Then: le0 has attached (the monitor used the
 card before the kernel did) and root is the image's root file system.
 
-This also checks the boot header: the monitor shows the image size it
-reads at offset 0x140, which must be the file's.
+This also checks the boot header: the monitor shows the body size it
+reads at offset 0x030, which must be the file's less the 512-byte header.
 
 Environment: SIM (emulator binary), MONITOR (monitor.bin), VERBOSE=1.
 About 20 seconds.
@@ -89,10 +89,10 @@ def main():
         if not expect("mon", rb"> $", 60):
             sys.exit("no monitor prompt")
         send("mon", "boot net\r")
-        m = expect("mon", rb"Image Size: (\d+)\s", 600)
+        m = expect("mon", rb"Body: +(\d+) bytes", 600)
         size = int(m.group(1)) if m else -1
-        step("load", size == os.path.getsize(image),
-             "the monitor loaded the image; its header says %d bytes" % size)
+        step("load", size == os.path.getsize(image) - 512,
+             "the monitor loaded the image; its header says a body of %d bytes" % size)
         # (one checksum: the image has no initrd while that is shelved)
         ok = expect("cons", rb"Kernel: checksum ok", 60) is not None
         step("loader", ok, "our bootloader found the kernel intact")

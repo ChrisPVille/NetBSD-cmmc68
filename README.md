@@ -159,7 +159,7 @@ The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 `cmmc68_mem.h`:
 
 ```
-+0x000000  boot      4 KB    header (0x134-0x163) + PIC bootloader
++0x000000  boot      4 KB    512-byte header (version 2) + PIC bootloader
 +0x001000  kernel    1.5 MB  netbsd.bin: text+rodata run in place (RO),
                              followed by the .data image
 +0x180000  initrd    0       static crunchbin root (rescue): shelved
@@ -167,6 +167,21 @@ The MRAM image is laid out in slots. Offsets are `MRAM_*` in
 +0x780000  free      512 KB  given to UVM as ordinary pages
                              (CMMC68_MRAM_FREE_TO_UVM)
 ```
+
+The header is version 2 of `docs/bootloader_image_format.md` in the
+hardware repository (`BH_*` in `cmmc68_mem.h`, the values in
+`stand/boot/boot.S`): a description of the image that a loader reads,
+not part of what it loads. The body is everything behind the header; its
+load address and entry are `0x200`, so an image that is already in MRAM
+is started where it is. The header asks for two cards by identifier, the
+serial card and the PI/T, and four address ranges (MRAM, SRAM, MMU,
+monitor card); the monitor does not start the image if one is missing.
+The loader passes the header's address in `%a0`. When that is not the
+start of the image (the monitor fetched the image from the network or a
+disk and put only the body in place), the bootloader copies the header
+to the image base first, so that the image is whole in MRAM and is found
+there at the next start. A monitor or simulator from before version 2
+refuses this image.
 
 The initrd is shelved (2026-12-23) while the root is in MRAM and the
 kernel grows by the SCSI driver: its slot has no room, `mkmram.py` is

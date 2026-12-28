@@ -199,21 +199,30 @@
 
 /* ------------------------------------------------------------------ */
 /*
- * Boot header (docs/bootloader_image_format.md in the hardware repo).
- * Offsets 0x134-0x13F are the standard NetBSD fields and 0x140 the
- * size of the whole image, which a loader that reads the image from a
- * disk needs (the monitor's "boot fd" and "boot scsi"); 0x144-0x163 is
- * the NetBSD MRAM descriptor.  0x1F0-0x1FF is what makes the file a
- * boot image to the monitor and the simulator: a magic, the header
- * version and two Fletcher-32 checksums.  A loader refuses an image
- * without them, checks the header before it uses any field in it, and
- * checks the image after loading it from a disk or the network.  All
- * are filled in by stand/mkmram.py.
+ * Boot header, version 2 (docs/bootloader_image_format.md in the
+ * hardware repo): a 512-byte description of the image, which is not
+ * part of what is loaded.  The body, everything behind it, goes to
+ * BH_LOAD and is started at the PC in the header with the header's
+ * address in %a0.  0x034 is the table of cards the image needs, by
+ * identifier, and 0x054 the address ranges it needs; a loader does not
+ * start the image if one is missing.  0x098-0x1EF is the body's own:
+ * 0x134-0x163 is the NetBSD MRAM descriptor.  0x1F0-0x1FF is what makes
+ * the file a boot image to the monitor and the simulator: a magic, the
+ * header version and two Fletcher-32 checksums.  A loader refuses an
+ * image without them, checks the header before it uses any field in
+ * it, and checks the body after loading it from a disk or the network.
+ * Sizes, descriptor and checksums are filled in by stand/mkmram.py.
  */
+#define	BH_LOAD			0x028	/* where the body goes */
+#define	BH_BODY_OFF		0x02C	/* where the body is, from the header's start: 0x200 */
+#define	BH_BODY_SIZE		0x030	/* bytes of body: the image less the header */
+#define	BH_CARDS		0x034	/* 32 card identifiers, a byte each */
+#define	BH_CARD_SERIAL		0x01
+#define	BH_CARD_PIT		0x02
+#define	BH_RANGES		0x054	/* 8 address ranges: start, end */
+#define	BH_BAUD			0x094	/* console baud rate, for a loader to show */
 #define	BH_KERN_SIZE		0x134	/* bytes of netbsd.bin in the kernel slot */
 #define	BH_RAMDISK_SIZE		0x138	/* bytes of initrd.fs (legacy field) */
-#define	BH_BAUD			0x13C	/* console baud rate */
-#define	BH_IMAGE_SIZE		0x140	/* bytes of the whole image, from offset 0 */
 #define	BH_MRAM_MAGIC		0x144	/* CMMC68_MRAM_MAGIC when the descriptor is valid */
 #define	BH_DATA_OFF		0x148	/* __data_start - KERNBASE (page aligned) */
 #define	BH_KERN_MEMSZ		0x14C	/* _end - KERNBASE (includes .bss) */
@@ -225,9 +234,9 @@
 #define	CMMC68_MRAM_MAGIC	0x4E424D52	/* "NBMR" */
 #define	BH_MAGIC		0x1F0	/* CMMC68_BOOT_MAGIC: this is a boot image */
 #define	BH_VERSION		0x1F4	/* header version (16 bits), then 16 zero bits */
-#define	BH_IMAGE_SUM		0x1F8	/* Fletcher-32 of 0x200 to the end of the image */
+#define	BH_BODY_SUM		0x1F8	/* Fletcher-32 of the body */
 #define	BH_HEADER_SUM		0x1FC	/* Fletcher-32 of 0x000-0x1FB */
 #define	CMMC68_BOOT_MAGIC	0x434D4D43	/* "CMMC" */
-#define	CMMC68_BOOT_VERSION	1
+#define	CMMC68_BOOT_VERSION	2
 
 #endif /* _CMMC68_MEM_H_ */

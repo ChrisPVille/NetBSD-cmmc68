@@ -25,8 +25,9 @@
 #   mram-rootfs.bin   rootfs slot contents -> image base + MRAM_ROOTFS_OFF
 #
 # The header is sealed as docs/bootloader_image_format.md in the hardware
-# repository asks: magic, header version, a checksum of the image behind
-# the header and a checksum of the header.  The monitor and the simulator
+# repository asks (header version 2): the body's offset (0x200, it
+# follows the header) and size, magic, header version, a checksum of the
+# body and a checksum of the header.  The monitor and the simulator
 # refuse an image without them.  mram-boot.bin carries the checksum of the
 # whole image as built here; written to MRAM next to slots from an earlier
 # build, its header is still good (which is all that is checked when an
@@ -148,9 +149,9 @@ def main():
             "CMMC68_CONS_BAUD",
             "CMMC68_BOOT_ROOT_INITRD", "CMMC68_BOOT_SINGLE",
             "CMMC68_MRAM_MAGIC", "BH_KERN_SIZE", "BH_RAMDISK_SIZE",
-            "BH_BAUD", "BH_IMAGE_SIZE", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
+            "BH_BAUD", "BH_BODY_OFF", "BH_BODY_SIZE", "BH_MRAM_MAGIC", "BH_DATA_OFF", "BH_KERN_MEMSZ",
             "BH_INITRD_SIZE", "BH_ROOTFS_SIZE", "BH_FLAGS", "BH_KERN_SUM",
-            "BH_INITRD_SUM", "BH_MAGIC", "BH_VERSION", "BH_IMAGE_SUM",
+            "BH_INITRD_SUM", "BH_MAGIC", "BH_VERSION", "BH_BODY_SUM",
             "BH_HEADER_SUM", "CMMC68_BOOT_MAGIC", "CMMC68_BOOT_VERSION"]
     missing = [n for n in need if n not in d]
     if missing:
@@ -266,7 +267,8 @@ def main():
     total += total & 1          # the checksums are over 16-bit words
     # The header says how long the image is: a loader that reads it
     # from a disk has nothing else to go by.
-    be32(hdr, d["BH_IMAGE_SIZE"], total)
+    be32(hdr, d["BH_BODY_OFF"], 0x200)      # directly behind the header
+    be32(hdr, d["BH_BODY_SIZE"], total - 0x200)
 
     # ---- Seal: nothing in the image changes after this ----
     img = bytearray(total)
@@ -274,7 +276,7 @@ def main():
         img[off:off + len(b)] = b
     be32(hdr, d["BH_MAGIC"], d["CMMC68_BOOT_MAGIC"])
     be32(hdr, d["BH_VERSION"], d["CMMC68_BOOT_VERSION"] << 16)
-    be32(hdr, d["BH_IMAGE_SUM"], fletcher32(bytes(img[0x200:])))
+    be32(hdr, d["BH_BODY_SUM"], fletcher32(bytes(img[0x200:])))
     be32(hdr, d["BH_HEADER_SUM"], fletcher32(bytes(hdr[:d["BH_HEADER_SUM"]])))
     img[d["MRAM_BOOT_OFF"]:d["MRAM_BOOT_OFF"] + len(hdr)] = hdr
 

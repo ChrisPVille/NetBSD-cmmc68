@@ -95,41 +95,45 @@
  * ====================================================================== */
 .section .header, "a"
 _start:
-    /* 0x000: MC68010 reset vectors (SSP: top of SRAM; PC: image at PA 0) */
+    /* 0x000: where the body starts (SSP: top of SRAM; PC: code_start,
+     * the image at PA 0) */
     .long   CMMC68_RAM_END - 2
-    .long   MRAM_BOOT_OFF + 0x200
+    .long   CMMC68_MRAM_PA + MRAM_BOOT_OFF + 0x200
 
     /* 0x008: Image name (32 bytes, null-padded) */
 img_name:
     .ascii  "NetBSD/cmmc68 MRAM\0"
     .space  13                          /* pad to 32 bytes total */
 
-    /* 0x028: Total memory required: MRAM + SRAM */
-    .long   CMMC68_RAM_END
+    /* 0x028: Load address of the body: everything behind this header.
+     * The image lives in MRAM from PA 0, so in place nothing is moved. */
+    .long   CMMC68_MRAM_PA + MRAM_BOOT_OFF + 0x200  /* BH_LOAD */
+    /* 0x02C: Body offset and size (the size is patched by mkmram.py) */
+    .long   0x200                           /* BH_BODY_OFF */
+    .long   0                               /* BH_BODY_SIZE */
 
-    /* 0x02C: Physical load address: the MRAM image lives at PA 0 */
-    .long   CMMC68_MRAM_PA
+    /* 0x034: Card requirement table (32 identifiers, a byte each, 0 =
+     * none): what the kernel cannot start without.  The console is on
+     * the serial card and the clock is the PI/T. */
+    .byte   BH_CARD_SERIAL, BH_CARD_PIT
+    .space  30
 
-    /* 0x030: Entry offset: kernel slot follows this page */
-    .long   MRAM_KERN_OFF
-
-    /* 0x034: Physical range table (32 entries x 8 bytes = 256 bytes).
-     * Entry 0 is also the load address `sim -boot` uses. */
+    /* 0x054: Address range table (8 entries x 8 bytes): memory and the
+     * devices that are not cards in slots. */
     .long   CMMC68_MRAM_PA, CMMC68_MRAM_PA + CMMC68_MRAM_SIZE - 1
     .long   CMMC68_SRAM_PA, CMMC68_SRAM_PA + CMMC68_SRAM_SIZE - 1
     .long   0x00FD0000, 0x00FD3FFF          /* MMU */
-    .long   CMMC68_DUART_PA, CMMC68_DUART_PA + 0xFFF
-    .long   CMMC68_PIT_PA, CMMC68_PIT_PA + 0xFFF
     .long   0x00FE0000, 0x00FFFFFF          /* ROM/SRAM/MFP */
-    .space  208                             /* 26 unused entries */
+    .space  32                              /* 4 unused entries */
 
-    /* 0x134: standard NetBSD fields (patched by mkmram.sh) */
-    .long   0                               /* BH_KERN_SIZE */
-    .long   0                               /* BH_RAMDISK_SIZE */
+    /* 0x094: Suggested baud rate, for a loader to show */
     .long   CMMC68_CONS_BAUD                /* BH_BAUD */
 
-    /* 0x140: size of the whole image (patched by mkmram.py) */
-    .long   0                               /* BH_IMAGE_SIZE */
+    /* 0x098-0x1EF is the body's own.  Ours, patched by mkmram.py: */
+    .space  BH_KERN_SIZE - 0x098
+    .long   0                               /* BH_KERN_SIZE */
+    .long   0                               /* BH_RAMDISK_SIZE */
+    .space  BH_MRAM_MAGIC - 0x13C
 
     /* 0x144: NetBSD MRAM descriptor (patched by mkmram.py) */
     .long   0                               /* BH_MRAM_MAGIC */
@@ -157,6 +161,34 @@ code_start:
     move.w  #0x2700, %sr
     move.b  #0x00, CMMC68_MMU_CTRL         /* MMU off, context 0 */
 
+    /*
+     * Image base = address of the header page (position independent).
+     * If we are executing from a copy outside MRAM (e.g. the simulator
+     * maps the boot page as ROM at 0xFE0000), the image is at the MRAM
+     * base.
+     */
+    lea     _start(%pc), %a6
+    cmp.l   #CMMC68_MRAM_PA+CMMC68_MRAM_SIZE, %a6
+    blo.s   1f
+    move.l  #CMMC68_MRAM_PA, %a6
+1:
+    /*
+     * The loader passes the header in %a0.  It is in front of us if the
+     * image was found in MRAM; a loader that fetched the image from a
+     * disk or the network put only the body in place and has the header
+     * somewhere of its own.  Everything below, and the next start from
+     * MRAM, wants it at the image base: copy it there.
+     */
+    cmpa.l  %a6, %a0
+    beq.s   2f
+    cmp.l   #CMMC68_BOOT_MAGIC, BH_MAGIC(%a0)
+    bne.s   2f
+    movea.l %a6, %a1
+    move.w  #0x200/4-1, %d0
+1:  move.l  (%a0)+, (%a1)+
+    dbra    %d0, 1b
+2:
+
     /* DUART channel A: 38400 8N1, polled */
     move.b  #0x10, DU_CRA                   /* reset MR pointer */
     move.b  #0x20, DU_CRA                   /* reset receiver */
@@ -172,17 +204,6 @@ code_start:
 
     lea     str_banner(%pc), %a0
     bsr     puts
-
-    /*
-     * Image base = address of this page (position independent).  If we
-     * are executing from a copy outside MRAM (e.g. the simulator maps
-     * the boot page as ROM at 0xFE0000), the image is at the MRAM base.
-     */
-    lea     _start(%pc), %a6
-    cmp.l   #CMMC68_MRAM_PA+CMMC68_MRAM_SIZE, %a6
-    blo.s   1f
-    move.l  #CMMC68_MRAM_PA, %a6
-1:
 
     /* ---- Validate descriptor ---- */
     cmp.l   #CMMC68_MRAM_MAGIC, BH_MRAM_MAGIC(%a6)
