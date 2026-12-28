@@ -173,8 +173,8 @@ hardware repository (`BH_*` in `cmmc68_mem.h`, the values in
 `stand/boot/boot.S`): a description of the image that a loader reads,
 not part of what it loads. The body is everything behind the header; its
 load address and entry are `0x200`, so an image that is already in MRAM
-is started where it is. The header asks for two cards by identifier, the
-serial card and the PI/T, and four address ranges (MRAM, SRAM, MMU,
+is started where it is. The header asks for one card by identifier, the
+serial card (the PI/T is used when it is there and not needed), and four address ranges (MRAM, SRAM, MMU,
 monitor card); the monitor does not start the image if one is missing.
 The loader passes the header's address in `%a0`. When that is not the
 start of the image (the monitor fetched the image from the network or a
@@ -743,6 +743,10 @@ clocks for a word moved to or from the window.)
 
 ## Clock and Performance
 
+The clock is the PI/T card's timer when that card is fitted, and the
+counter/timer of the first serial card's MC68681 when it is not
+(`cpu_initclocks()` in `clock.c`; "Without the PI/T card" below).
+
 The PI/T interrupts at `hz`, 50 by default (`options HZ` in the
 config; `PIT_PRELOAD(hz)` in `pitreg.h`, one less than the count per
 tick because the counter takes a count to reload). The timer control
@@ -766,6 +770,38 @@ out has a tick added to it for good. Without that the kernel said
 CD-ROM or tape drive. Sleeps and timeouts
 (`nanosleep`, `select`, `poll`, callouts) are still counted in ticks,
 20 ms. Reading the counter adds about 500 cycles to each time read.
+
+**Without the PI/T card** `duart0` gives the tick (`duart_clock_start()`
+in `duart.c`): its counter/timer in timer mode from the 3.6864 MHz
+crystal divided by 16, preload 2304, which is 50 Hz exactly. The boot
+says so:
+
+```
+clock: no PI/T, 50 Hz from duart0's timer; time of day in 20 ms steps
+```
+
+What is different on that machine:
+
+- **The time of day moves a tick at a time** (timecounter `duart`,
+  20 ms). The chip's counter cannot be used for more: it runs down
+  twice in a tick, once for each half of the square wave, and nothing
+  that can be read says which half it is in.
+- **The tick is at the serial card's interrupt level**, 5, which is
+  the level `IPL_VM` masks; the PI/T's is 6. Whatever keeps level 5
+  off for longer than a tick loses ticks, and with them time. One
+  thing does: the SCSI driver moving data by the CPU (no DMA card),
+  16 KB in ten ticks. Its loops therefore look at the timer every 256
+  bytes on this machine (`duart_clock_poll()`) and count the ticks that
+  came due, for the time of day; `hardclock()` does not hear of them,
+  so time-outs and the scheduler's clock stand still for the length of
+  such a transfer. The look costs about a tenth of the rate (55 KB/s
+  against 64 KB/s for 16 KB reads in the emulator); the machine with
+  a PI/T does not pay it.
+- `tctest.c` does not pass: it asks for steps far shorter than a tick.
+
+Everything else is the same; the device tests pass on the emulator
+with `-pit none` (`test/README.md`). The cost of a tick is the same
+within the suite's resolution (`clock_tick` 15,519 against 15,588).
 
 The timecounter update (`tc_windup()`, ~6K cycles) runs every fifth
 tick (`options TC_TICK=5`). The precise time does not depend on it;
@@ -1115,13 +1151,14 @@ machine.
 ## DMA
 
 The DMA controller card (`docs/DMA.md` in the hardware repository,
-revision A) is an MC68450 at 0xFD4000 with four channels. `dmac0`
+revision J; the driver also runs revision C, the card without the
+page map) is an MC68450 at 0xFD4000 with four channels. `dmac0`
 (`cmmc68/dmac.c`, a port of the x68k port's `intio_dmac.c`) attaches
 if the chip answers, and then tries it: channel 0 copies sixteen
 words from one place in memory to another, as a chain of two blocks.
 
 ```
-dmac0 at mainbus0: MC68450 DMA controller, 4 channels
+dmac0 at mainbus0: MC68450 DMA controller, 4 channels, page map
 ```
 
 With the CPU card as it is drawn no bus grant reaches the backplane
@@ -1152,18 +1189,53 @@ x68k interface:
 | `dmac_free_channel(chan)` | give the channel back |
 
 The maps come from `cmmc68_bus_dma_tag`, which is the shared m68k
-`bus_dma` (`m68k/m68k/bus_dma.c`): the MC68450 is on the backplane
-side of the MMU, so the addresses it gets are physical ones, and that
-is what a map's segments hold. A buffer that is to be one segment is
-allocated with `bus_dmamem_alloc()` (the floppy card's is); any other
-kernel buffer can be loaded and is moved segment by segment with
-array chaining, the table for which the driver keeps for each
-channel (16 segments). The MC68450 is given function code 5,
-supervisor data, for all its cycles.
+`bus_dma` (`m68k/m68k/bus_dma.c`): a map's segments hold physical
+addresses, and `dmac.c` turns them into what the MC68450 is given.
 
-Not done: single-address transfers with ACK (the card's ports have
-the lines, the floppy card does not use them), and a channel for
-anything but the floppy card.
+**The page map** (DMA.md sections 5 and 6). On the card of revision I
+and later the MC68450's 16 MB is a space of its own: 4096 pages, each
+pointed by the card's table at any page of the 256 MB of physical
+memory, and each with a flag word for every function code that says
+whether a cycle is refused (DENY) or a write is (WP). The table and
+the flags hold anything after power-up. The driver's layout is the
+one DMA.md suggests:
+
+| DMA pages | Use |
+|---|---|
+| 0x000-0x0FF | a window of 64 pages (256 KB) for each channel |
+| 0x100-0xEFF | not used: every cycle refused |
+| 0xF00-0xFFF | mapped to itself: device registers and the Ethernet cards' memory keep their addresses |
+
+- **At attach** every entry and all eight flag words of each are
+  written (36,864 writes): DENY everywhere, then the last megabyte
+  opened for function code 5.
+- **A transfer** has its pages written into the channel's window one
+  after the other and goes to the MC68450 as one block at the window's
+  address, wherever the pages are in memory: no array chain, no
+  memory that has to be below 16 MB. A window has two halves, so the
+  block that follows one in progress (continue mode) has room. A
+  transfer out of memory opens its pages to reads only.
+- **When the transfer is over**, done, failed or aborted, its pages
+  are closed again, so that a channel programmed wrongly later cannot
+  reach the buffer. This costs about 3% of the rate of 16 KB SCSI
+  reads (255 KB/s against 263 KB/s in the emulator).
+- **`dmac_copy()`** (the Ethernet driver) reaches the card's memory
+  through the last megabyte and the mbuf through one page of its
+  channel's window, which stays as it was left: a run of copies to one
+  page writes the map once.
+- An entry and its flags are written with interrupts off: the index
+  register is shared.
+- All channels use function code 5. DMA.md opens the last megabyte
+  for codes 4 to 6 and suggests a code for each owner; here the kernel
+  is the only owner, so codes 4 and 6 are refused as well.
+
+A card without the map (revision C) answers at the same address with
+the same identifier; the driver writes two entries and reads them
+back to tell. There the MC68450 gets the physical addresses
+themselves, 24 bits, and a buffer whose pages are not adjacent is an
+array chain, the table for which the driver keeps for each channel
+(16 segments).
+
 
 ## Key Port Files
 

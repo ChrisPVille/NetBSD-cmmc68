@@ -6,6 +6,10 @@
  * the x68k port's HD63450 driver (arch/x68k/dev/dmacvar.h), from which
  * cmmc68/dmac.c is ported.  docs/DMA.md of the hardware repository
  * describes the card.
+ *
+ * A driver gives bus_dma(9) maps and physical addresses, whatever the
+ * card: on one with the page map (revision I and later) dmac.c puts them where
+ * the MC68450 can reach them.
  */
 
 #ifndef _CMMC68_DMACVAR_H_
@@ -26,6 +30,35 @@
 
 /* Blocks per start of a channel in array chaining mode */
 #define	DMAC_MAPSIZE	16
+
+/*
+ * The page map (revision I and later): registers in the upper half of the
+ * card's slot, and how this port lays out the 4096 pages the MC68450
+ * addresses.  Besides its entry, a page has a flag word for each of
+ * the eight function codes a cycle can carry.
+ */
+#define	DMAC_CARD_MAPIDX	0xff8	/* word, write: which entry, and
+					   in bits 15-12 flags for MAPFLG */
+#define	DMAC_CARD_MAPDAT	0xffa	/* word: the entry, PA27-PA12 */
+#define	DMAC_CARD_MAPFLG(fc)	(0xfc4 + 8 * (fc))	/* word, write (the
+					   data is ignored): the flags in
+					   MAPIDX to that page and code */
+#define	DMAC_MAPFLAG_DENY	0x1	/* no cycle with this code */
+#define	DMAC_MAPFLAG_WP		0x8	/* no write cycle with this code */
+#define	DMAC_MAPFLAG_SHIFT	12
+#define	DMAC_MAP_ENTRIES	4096
+#define	DMAC_MAP_IDENTITY	0xf00	/* from here on: mapped to itself */
+#define	DMAC_WIN_PAGES		64	/* a channel's window: 256 KB */
+#define	DMAC_WIN_FIRST(ch)	((ch) * DMAC_WIN_PAGES)
+/*
+ * What the entry of a page that is not in use holds.  Its flags refuse
+ * every cycle, so this matters only on a card without flags (up to
+ * revision G): a physical page at which no card answers, the last
+ * below the SDRAM card's half of the 256 MB.
+ */
+#ifndef DMAC_HOLE_PAGE
+#define	DMAC_HOLE_PAGE		0x7fff
+#endif
 
 typedef int (*dmac_intr_handler_t)(void *);
 
@@ -75,6 +108,14 @@ struct dmac_channel_stat {
 	bus_addr_t		ch_mappa;	/*   and where the MC68450
 						     finds it */
 	uint8_t			ch_cer;		/* CER of the last error */
+	uint8_t			ch_half;	/* half of the window the next
+						   block takes */
+	uint8_t			ch_nopen[2];	/* pages of each half that a
+						   transfer has open */
+	uint16_t		ch_win[DMAC_WIN_PAGES];	/* what the window
+						   points at, page by page */
+	uint8_t			ch_winflag[DMAC_WIN_PAGES]; /* ... and its
+						   flags (DMAC_MAPFLAG_*) */
 	struct dmac_softc	*ch_softc;
 };
 
@@ -97,7 +138,8 @@ void dmac_set_dcr(struct dmac_channel_stat *, uint8_t /* dcr */);
 
 /*
  * Memory to memory: a channel for it, and a copy of an even number of
- * bytes between even physical addresses.  The copy is synchronous
+ * bytes between even physical addresses, each end contiguous in
+ * physical memory.  The copy is synchronous
  * (the CPU does not run during it); callers keep the blocks short.
  */
 struct dmac_channel_stat *dmac_alloc_copy_channel(int /* channel */,
@@ -128,6 +170,12 @@ int dmac_start_xfer_offset(struct dmac_softc *, struct dmac_dma_xfer *,
  * which is what a map of one segment gives).
  */
 u_int dmac_abort_xfer(struct dmac_softc *, struct dmac_dma_xfer *);
+
+/*
+ * True if the map is moved as a single block: one segment, or, on a
+ * card with the page map, anything that was loaded as one buffer.
+ */
+bool dmac_one_block(struct dmac_channel_stat *, bus_dmamap_t);
 
 /* True while the channel is moving its transfer */
 bool dmac_xfer_active(struct dmac_dma_xfer *);

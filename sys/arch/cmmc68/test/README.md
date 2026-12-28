@@ -226,7 +226,7 @@ console (DUART channel A). About 20 seconds.
 
 | Step | What must happen |
 |---|---|
-| load | the monitor loads the file and prints the image size from the header (offset 0x140), which must be the file's length |
+| load | the monitor loads the body and prints its size from the header (`BH_BODY_SIZE`, offset 0x030), which must be the file's length less the 512-byte header |
 | loader | our bootloader finds the kernel intact (checksum) |
 | boot | the login prompt |
 | system | `le0` attached with its link up, after the monitor had the card, and root is the image's root file system |
@@ -236,8 +236,9 @@ Passes (2026-12-23). The image is 7.5 MB, all of which goes over
 TFTP in 512-byte blocks to address 0, where it runs; the monitor
 needed a fix for that address (it took 0 for "no image").
 
-The image size field is what the monitor's `boot fd` and `boot scsi`
-load by; `mkmram.py` writes it. Those two have not been tried with
+The body offset and size (header version 2, offsets 0x02C and 0x030)
+are what the monitor's `boot fd` and `boot scsi` load by; `mkmram.py`
+writes them. The monitor and the emulator refuse a version 1 image. Those two have not been tried with
 this image: it is 6.5 MB, a floppy disk holds 1 MB.
 
 ## SCSI test
@@ -255,6 +256,17 @@ and takes about 25 minutes. `STEPS=raw,tape` runs a selection, `KEEP=1`
 keeps the images, `SIM=` names another emulator, and
 `SIMARGS="-dmac none"` runs every step on a machine without the DMA
 card (all data by the CPU).
+
+`SIMARGS="-pit none"` (`FDARGS` for `fdtest.py`) runs a test on a
+machine without the PI/T card, whose clock is then `duart0`'s timer;
+`scsitest.py`, `ethtest.py` and `fdtest.py` pass that way, also
+together with `-dmac none` (2026-12-28). `tctest.c` needs the PI/T.
+
+The emulator's DMA card is revision I, with the page map and page flags:
+`dmac0` says "page map" as it attaches and moves every transfer as one
+block through its windows. `SIMARGS="-dmac c"` (`FDARGS` for `fdtest.py`)
+gives the card of revision C, without the map. The SCSI, floppy and
+Ethernet tests pass either way.
 
 | Step | Checks |
 |------|--------|

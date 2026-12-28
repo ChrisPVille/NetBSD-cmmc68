@@ -21,7 +21,8 @@
  *   A buffer whose pages are not adjacent in memory is a table of
  *   blocks for the MC68450 (array chaining), up to ESP_NSEGS of them;
  *   a transfer of more is cut there, and the chip driver asks again
- *   for the rest.  If the DMA card does not answer the card's request
+ *   for the rest.  (A DMA card with the page map takes the same
+ *   buffer as one block: dmac.c.)  If the DMA card does not answer the card's request
  *   (the link is not cabled, or has come off), the driver says so,
  *   finishes the transfer by the CPU and stays with the CPU: at once
  *   when the request is there as the transfer starts, else within
@@ -117,6 +118,9 @@ static int	esp_match(device_t, cfdata_t, void *);
 static void	esp_attach(device_t, device_t, void *);
 static void	esp_dma_attach(device_t);
 static void	esp_pio(struct esp_softc *, size_t);
+/* duart.c: the clock without a PI/T card must not miss its ticks */
+void		duart_clock_poll(void);
+extern int	duart_is_clock;
 static void	esp_watch(void *);
 
 CFATTACH_DECL_NEW(esp, sizeof(struct esp_softc),
@@ -520,7 +524,8 @@ esp_dma_setup(struct ncr53c9x_softc *sc, uint8_t **addr, size_t *len,
 			*dmasize = run;
 			esc->sc_loaded = true;
 			esc->sc_bydma = true;
-			esc->sc_chained = esc->sc_dmamap->dm_nsegs > 1;
+			esc->sc_chained = !dmac_one_block(chan,
+			    esc->sc_dmamap);
 			bus_dmamap_sync(t, esc->sc_dmamap, 0, run, datain ?
 			    BUS_DMASYNC_PREREAD : BUS_DMASYNC_PREWRITE);
 			/*
@@ -585,46 +590,78 @@ esp_dma_go(struct ncr53c9x_softc *sc)
  * is the 53C90A's interrupt (the transfer is over, however it ended)
  * and bit 6 its DREQ.
  */
+/*
+ * The two loops, each made twice: as they are, and with a look at the
+ * clock every 256 bytes for the machine whose clock is the serial
+ * card's timer (duart.c).  That interrupt is at this card's level and
+ * 16 KB here are ten ticks.  The look costs a tenth of the rate, so
+ * the machine with a PI/T does not pay it.
+ */
+static __inline size_t __attribute__((__always_inline__))
+esp_pio_in(volatile uint8_t *stat, volatile uint8_t *port, uint8_t *p,
+    size_t n, const bool clock)
+{
+	u_int wait = ESP_PIO_WAIT;
+	uint8_t st;
+
+	for (;;) {
+		st = *stat;
+		if (st & ESP_STAT_DREQ) {
+			if (n == 0)
+				break;	/* more than was asked for */
+			*p++ = *port;
+			n--;
+			if (clock && (n & 0xFF) == 0)
+				duart_clock_poll();
+			wait = ESP_PIO_WAIT;
+		} else if ((st & ESP_STAT_INT) || --wait == 0)
+			break;
+	}
+	return n;
+}
+
+static __inline size_t __attribute__((__always_inline__))
+esp_pio_out(volatile uint8_t *stat, volatile uint8_t *port, uint8_t *p,
+    size_t n, const bool clock)
+{
+	u_int wait = ESP_PIO_WAIT;
+	uint8_t st;
+
+	for (;;) {
+		st = *stat;
+		if (st & ESP_STAT_INT)
+			break;
+		if (st & ESP_STAT_DREQ) {
+			if (n == 0)
+				break;
+			*port = *p++;
+			n--;
+			if (clock && (n & 0xFF) == 0)
+				duart_clock_poll();
+			wait = ESP_PIO_WAIT;
+		} else if (--wait == 0)
+			break;
+	}
+	return n;
+}
+
 static void
 esp_pio(struct esp_softc *esc, size_t done)
 {
 	volatile uint8_t * const stat = esc->sc_regs + ESP_CARD_STATUS;
 	volatile uint8_t * const port = esc->sc_regs + ESP_CARD_DMA;
-	uint8_t *p, st;
+	uint8_t *p;
 	size_t n;
-	u_int wait;
 
 	esc->sc_ev_pio.ev_count++;
 	p = *esc->sc_dmaaddr + done;
 	n = esc->sc_dmasize - done;
-	wait = ESP_PIO_WAIT;
-	if (esc->sc_datain) {
-		for (;;) {
-			st = *stat;
-			if (st & ESP_STAT_DREQ) {
-				if (n == 0)
-					break;	/* more than was asked for */
-				*p++ = *port;
-				n--;
-				wait = ESP_PIO_WAIT;
-			} else if ((st & ESP_STAT_INT) || --wait == 0)
-				break;
-		}
-	} else {
-		for (;;) {
-			st = *stat;
-			if (st & ESP_STAT_INT)
-				break;
-			if (st & ESP_STAT_DREQ) {
-				if (n == 0)
-					break;
-				*port = *p++;
-				n--;
-				wait = ESP_PIO_WAIT;
-			} else if (--wait == 0)
-				break;
-		}
-	}
+	if (esc->sc_datain)
+		n = duart_is_clock ? esp_pio_in(stat, port, p, n, true) :
+		    esp_pio_in(stat, port, p, n, false);
+	else
+		n = duart_is_clock ? esp_pio_out(stat, port, p, n, true) :
+		    esp_pio_out(stat, port, p, n, false);
 	esc->sc_piodone = esc->sc_dmasize - n;
 }
 
