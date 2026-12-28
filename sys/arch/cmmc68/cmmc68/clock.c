@@ -17,9 +17,11 @@
 /*
  * Clock/timer driver for CMMC68.
  *
- * The system clock is driven by the MC68230 PIT timer at hz (options HZ).
- * cpu_initclocks() starts it; the entropy pool's boot seed and delay()
- * are here too.
+ * The system clock is the MC68230 PI/T's timer at hz (options HZ) when
+ * that card is fitted, and the counter/timer of the first serial card's
+ * MC68681 when it is not (duart.c; the time of day then moves a tick
+ * at a time).  cpu_initclocks() starts it; the entropy pool's boot seed
+ * and delay() are here too.
  */
 
 #include <sys/param.h>
@@ -39,6 +41,7 @@
 /* Forward declarations */
 extern void pit_timer_start(void);
 extern int pit_present;
+extern int duart_clock_start(void);
 
 /*
  * Initialize clock
@@ -46,11 +49,16 @@ extern int pit_present;
 void
 cpu_initclocks(void)
 {
-	/* Start the PIT system clock timer */
-	if (!pit_present)
-		panic("cpu_initclocks: PIT timer not found");
-	pit_timer_start();
-	aprint_verbose("Clock initialized: %d Hz (PIT)\n", hz);
+	if (pit_present) {
+		pit_timer_start();
+		aprint_verbose("Clock initialized: %d Hz (PIT)\n", hz);
+		return;
+	}
+	/* No PI/T card: the serial card's counter/timer */
+	if (!duart_clock_start())
+		panic("cpu_initclocks: no PI/T and no duart0 for the clock");
+	aprint_normal("clock: no PI/T, %d Hz from duart0's timer; "
+	    "time of day in %d ms steps\n", hz, 1000 / hz);
 }
 
 /*

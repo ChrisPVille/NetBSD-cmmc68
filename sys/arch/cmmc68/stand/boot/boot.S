@@ -114,9 +114,9 @@ img_name:
 
     /* 0x034: Card requirement table (32 identifiers, a byte each, 0 =
      * none): what the kernel cannot start without.  The console is on
-     * the serial card and the clock is the PI/T. */
-    .byte   BH_CARD_SERIAL, BH_CARD_PIT
-    .space  30
+     * the serial card, which is the clock too when there is no PI/T. */
+    .byte   BH_CARD_SERIAL
+    .space  31
 
     /* 0x054: Address range table (8 entries x 8 bytes): memory and the
      * devices that are not cards in slots. */

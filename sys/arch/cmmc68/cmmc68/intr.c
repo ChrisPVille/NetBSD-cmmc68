@@ -55,13 +55,14 @@
  * Vector assignments:
  *   0x50       PIT timer
  *   0x54       floppy disk controller
- *   0x58-0x5B  DUART units 0 to 3
+ *   0x58-0x5B  DUART units 0 to 3 (unit 0 is also the clock when
+ *              there is no PIT)
  */
 void
 intr_dispatch(struct clockframe *cf)
 {
 	extern void pit_timer_intr(struct clockframe *);
-	extern void duart_intr(int);
+	extern void duart_intr(int, struct clockframe *);
 #if NFDC > 0
 	extern void fdc_intr(void);
 #endif
@@ -71,7 +72,7 @@ intr_dispatch(struct clockframe *cf)
 	if (vecnum == (PIT_TIMER_VEC)) {
 		pit_timer_intr(cf);
 	} else if (vecnum >= DUART_VEC && vecnum < DUART_VEC + DUART_NUNITS) {
-		duart_intr(vecnum - DUART_VEC);
+		duart_intr(vecnum - DUART_VEC, cf);
 #if NFDC > 0
 	} else if (vecnum == FDC_VEC) {
 		fdc_intr();

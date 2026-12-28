@@ -66,6 +66,9 @@ import nettest                                  # noqa: E402
 STEPS = os.environ.get("STEPS")
 # more options for the emulator in every boot ("-dmac none")
 SIMARGS = os.environ.get("SIMARGS", "").split()
+# the machine has no DMA card ("-dmac none"; "-pit none" is not that)
+NODMAC = any(a == "-dmac" and b == "none"
+             for a, b in zip(SIMARGS, SIMARGS[1:]))
 DISK_MB = 24
 LABEL = """type: SCSI
 disk: test
@@ -249,10 +252,10 @@ def main():
         ok = ("esp0 at mainbus0" in out and "sd0 at scsibus0 target 0 lun 0"
               in out and "cd0 at scsibus0 target 3 lun 0" in out and
               "sd1" not in out and "cd1" not in out and
-              ("data by programmed I/O" if "none" in SIMARGS else "data by DMA")
+              ("data by programmed I/O" if NODMAC else "data by DMA")
               in out)
         step("attach", ok, "esp0, sd0 at ID 0, cd0 at ID 3, data by %s" %
-             ("the CPU" if "none" in SIMARGS else "DMA")
+             ("the CPU" if NODMAC else "DMA")
              if ok else out[-400:])
 
         if want("raw"):
@@ -349,7 +352,7 @@ def main():
             stop(m)
 
     # ---- the DMA card is there, the link to it is not ----
-    if want("nocable") and "none" not in SIMARGS:
+    if want("nocable") and not NODMAC:
         m = boot(image, ["-scsi0", disk, "-scsidma", "none"])
         try:
             st, out = m.run("dmesg | grep -e '^esp0: ' -e '^sd0 at' "
@@ -366,7 +369,7 @@ def main():
             stop(m)
 
     # ---- the link comes off in the middle of a read ----
-    if want("linkfail") and "none" not in SIMARGS:
+    if want("linkfail") and not NODMAC:
         pat = pattern(48 * 1024, b"linkfail")
         with open(disk, "r+b") as f:
             f.seek(4 << 20)

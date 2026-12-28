@@ -54,6 +54,8 @@
 #define DU_OPCR		0x1B	/* Output Port Config (write) */
 #define DU_SOPBC	0x1D	/* Set Output Port Bits (write) */
 #define DU_ROPBC	0x1F	/* Reset Output Port Bits (write) */
+#define DU_CT_START	0x1D	/* a read: start counter command */
+#define DU_CT_STOP	0x1F	/* a read: stop counter command */
 
 /* Status Register bits (SRA/SRB) */
 #define SR_RXRDY	0x01	/* Receiver ready */
@@ -68,6 +70,7 @@
 /* ISR/IMR bits */
 #define INT_TXA		0x01	/* Channel A TX ready */
 #define INT_RXA		0x02	/* Channel A RX ready */
+#define INT_CT		0x08	/* Counter/timer ready */
 #define INT_TXB		0x10	/* Channel B TX ready */
 #define INT_RXB		0x20	/* Channel B RX ready */
 
@@ -86,6 +89,17 @@
 
 /* Aux Control Register */
 #define ACR_BRG_SET2	0x80	/* rate generator set 2 */
+#define ACR_CT_MASK	0x70	/* counter/timer mode and clock source */
+#define ACR_CT_TIMER_16	0x70	/* timer (square wave), crystal / 16 */
+
+/*
+ * The counter/timer as the system clock, when there is no PI/T card:
+ * timer mode from the 3.6864 MHz crystal divided by 16.  The output is
+ * a square wave of twice the preload and the chip interrupts once a
+ * whole wave, so a tick is 2 * preload counts: 2304 for 50 Hz, exactly.
+ */
+#define DUART_CT_HZ	(3686400 / 16)
+#define DUART_CT_PRELOAD(hz)	(DUART_CT_HZ / (2 * (hz)))
 
 /* MR1 bits */
 #define MR1_CS5		0x00	/* 5 data bits */

@@ -23,6 +23,7 @@
 #include <sys/uio.h>
 #include <sys/poll.h>
 #include <sys/kauth.h>
+#include <sys/timetc.h>
 
 #include <m68k/m68k.h>
 #include <machine/autoconf.h>
@@ -73,7 +74,9 @@ static void duart_attach(device_t, device_t, void *);
 static void duart_soft(void *);
 struct duart_chan;
 static void duart_release_speed(struct duart_chan *);
-void duart_intr(int);
+void duart_intr(int, struct clockframe *);
+int duart_clock_start(void);
+void duart_clock_poll(void);
 
 CFATTACH_DECL_NEW(duart, sizeof(struct duart_softc),
     duart_match, duart_attach, NULL, NULL);
@@ -241,6 +244,87 @@ duart_attach(device_t parent, device_t self, void *aux)
 }
 
 /* ------------------------------------------------------------------ */
+
+/*
+ * The system clock from duart0's counter/timer, for a machine without
+ * the PI/T card: cpu_initclocks() calls this when no PI/T attached.
+ *
+ * The timecounter with it counts ticks, so the time of day moves in
+ * steps of one tick (20 ms at 50 Hz).  The chip's counter cannot do
+ * better: it runs down twice in a tick, once for each half of the
+ * square wave, and nothing readable says which half it is in.  A tick
+ * that is lost (the interrupt held off for more than a tick) is lost
+ * to the time of day as well.  The PI/T has neither limit.
+ */
+static volatile u_int duart_ticks;
+static volatile uint8_t *duart_clock_regs;	/* NULL: the PI/T is the clock */
+int duart_is_clock;			/* the same, for esp.c */
+
+static u_int
+duart_get_timecount(struct timecounter *tc)
+{
+	return duart_ticks;
+}
+
+static struct timecounter duart_timecounter = {
+	.tc_get_timecount = duart_get_timecount,
+	.tc_counter_mask = ~0u,
+	.tc_name = "duart",
+	.tc_quality = 10,
+};
+
+/*
+ * For code that keeps the card's interrupt level off for longer than a
+ * tick (the SCSI driver moving data by the CPU: 16 KB is ten ticks):
+ * called every so often from there, it takes the tick that has come
+ * due, for the time of day only.  hardclock() does not hear of it, so
+ * time-outs and the scheduler's clock stand still that long; the time
+ * of day does not.  With the PI/T as the clock this does nothing, its
+ * interrupt is a level higher.
+ */
+void
+duart_clock_poll(void)
+{
+	volatile uint8_t *du = duart_clock_regs;
+
+	if (du != NULL && (du[DU_ISR] & INT_CT) != 0) {
+		(void)du[DU_CT_STOP];
+		duart_ticks++;
+	}
+}
+
+int
+duart_clock_start(void)
+{
+	struct duart_softc *sc = device_lookup_private(&duart_cd, 0);
+	const u_int preload = DUART_CT_PRELOAD(hz);
+	volatile uint8_t *du;
+	int s;
+
+	if (sc == NULL || sc->sc_si == NULL)
+		return 0;
+	if (preload == 0 || preload > 0xFFFF ||
+	    preload * 2 * hz != DUART_CT_HZ)
+		panic("duart0: no counter/timer preload for %d Hz", hz);
+	du = sc->sc_regs;
+
+	s = splhigh();
+	sc->sc_acr = (sc->sc_acr & ~ACR_CT_MASK) | ACR_CT_TIMER_16;
+	du[DU_ACR] = sc->sc_acr;
+	du[DU_CTUR] = preload >> 8;
+	du[DU_CTLR] = preload & 0xFF;
+	(void)du[DU_CT_START];		/* a new wave from the preload */
+	(void)du[DU_CT_STOP];		/* and no request left over */
+	sc->sc_imr |= INT_CT;
+	du[DU_IMR] = sc->sc_imr;
+	duart_clock_regs = du;
+	duart_is_clock = 1;
+	splx(s);
+
+	duart_timecounter.tc_frequency = hz;
+	tc_init(&duart_timecounter);
+	return 1;
+}
 
 static inline struct duart_softc *
 duart_getsc(dev_t dev)
@@ -644,7 +728,7 @@ out:
  * RX data is stored in the ring buffer; the softint processes it later.
  */
 void
-duart_intr(int unit)
+duart_intr(int unit, struct clockframe *cf)
 {
 	struct duart_softc *sc = device_lookup_private(&duart_cd, unit);
 	volatile uint8_t *du;
@@ -656,6 +740,23 @@ duart_intr(int unit)
 		return;
 	du = sc->sc_regs;
 	isr_val = du[DU_ISR];
+
+	/*
+	 * The system clock, when this chip's timer is it: the tick
+	 * first, before the characters.  The stop command drops the
+	 * request; in timer mode it stops nothing.  The card interrupts
+	 * a level below the PI/T's, so hardclock() gets the level it is
+	 * written for here.
+	 */
+	if ((isr_val & sc->sc_imr & INT_CT) != 0) {
+		int s;
+
+		(void)du[DU_CT_STOP];
+		duart_ticks++;
+		s = splsched();
+		hardclock(cf);
+		splx(s);
+	}
 
 	for (i = 0; i < 2; i++) {
 		struct duart_chan *dc = &sc->sc_chan[i];
