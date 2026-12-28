@@ -13,69 +13,90 @@ from there. Nothing is downloaded at boot.
 
 ## Status
 
-Everything below has been checked in the emulator.
+Everything below has been checked in the emulator. The DMA, floppy,
+SCSI and Ethernet cards have not been built, and the sound card's
+driver has not run on the real card: those drivers have run against
+the emulator's models only.
+
+| Card | Device | Needed | What works |
+|---|---|---|---|
+| CPU, monitor, MMU (rev 1), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 128 contexts, fork, copy-on-write |
+| Serial (MC68681) | `duart0`: `ttyd0`, `ttyd1` | yes | Console and a second login at 38400 baud; speed, parity and RTS/CTS per line; SLIP and PPP; the clock when there is no PI/T |
+| PI/T (MC68230) | `pit0` | no | The 50 Hz clock, and time in 4 us steps |
+| FPU (MC68881/2) | `fpu0` | no | Programs linked with libfp882; a state for each process |
+| Sound | `snd0` | no | A program maps the card's register page |
+| DMA (MC68450) | `dmac0` | no | Moves the data of the three cards below; with and without the page map |
+| Floppy (WD2793) | `fdc0`: `fd0`, `fd1` | no | 8" single and double density, `fdformat`, writable FFS |
+| SCSI (53C90A) | `esp0`: `sd`, `cd`, `st` | no | Disks, CD-ROM, tape |
+| Ethernet (Am7990) | `le0`, `le1` | no | IPv4 with ARP; the monitor can load the image over it |
 
 **Works**
 - Boot from MRAM: the bootloader checks the checksum of the kernel
-  (and of the initrd, when the image has one: it is shelved for now,
-  see "Physical Memory") and offers a root choice. The
-  kernel runs in place, with text read-only in MRAM.
+  and starts it in place, with text read-only in MRAM. The image
+  header is version 2 of the hardware repository's format, so the
+  monitor can also fetch the image from the network or a disk.
 - Test boot (`t` at the bootloader's prompt): the kernel runs its
   crypto self-tests and the rootfs checks itself with `fsck_ffs` and
   an `mtree` list of every program's checksum. `sh /etc/rc.test` runs
   the rootfs check at any time.
 - Reboot through the monitor, including after a panic.
-- Autoconfiguration: mainbus, the PI/T clock (50 Hz), the DUART
-  console/tty, and the FPU card (MC68881 or MC68882) and the NES sound
-  card if present.
-- Further serial cards at the other addresses their jumper selects
-  (`ttyd2`, `ttyd3`, ...), with speed, parity and RTS/CTS flow control
-  set per line; see "Serial Ports" below.
-- IPv4 over a serial line: SLIP (`slattach`) and PPP (`pppd`), with
-  `chat` and `tip` to drive an AT modem; see "Networking" below.
-- The sound card's register page can be mapped by a program
-  (`/dev/snd0`); see "Sound Card" below.
-- Ethernet with the Am7990 card (`le0`), so far against the
-  emulator's model of the card only: see "Ethernet" under
-  "Networking" below.
-- 8" floppy disks on the floppy controller card (`fd0`, `fd1`): the
-  usual single and double density formats, `fdformat`, and FFS file
-  systems that can be written; see "Floppy Disks" below. The data
-  is moved by the DMA card (`dmac0`, an MC68450) when there is one;
-  see "DMA" below. Both checked against emulator models of the cards
-  only.
+- Autoconfiguration: the serial card, the PI/T and the FPU card are
+  looked for at their addresses; the sound, DMA, floppy, SCSI and
+  Ethernet cards are found in any slot by their identifier byte. A
+  card that is missing leaves its device unattached. Only the serial
+  card is needed.
+- The clock is the PI/T's timer, or the serial card's when there is no
+  PI/T; see "Clock and Performance" below.
+- IPv4 over a serial line, SLIP (`slattach`) and PPP (`pppd`), with
+  `chat` and `tip` to drive an AT modem, and over Ethernet (`le0`);
+  see "Networking" below.
+- SCSI disks, CD-ROM and tape (`sd`, `cd`, `st` on `esp0`); see "SCSI"
+  below.
+- 8" floppy disks (`fd0`, `fd1`): the usual single and double density
+  formats, `fdformat`, and FFS file systems that can be written; see
+  "Floppy Disks" below.
+- The DMA card (`dmac0`) moves the data of the floppy, SCSI and
+  Ethernet cards when it is there and works; each of the three goes
+  on without it, by the CPU. See "DMA" below.
 - Floating point on the FPU card for programs linked with libfp882
   (`sys/arch/cmmc68/fp882`). Each process has its own FPU state; see
   "Floating Point" below.
+- The sound card's register page can be mapped by a program
+  (`/dev/snd0`); see "Sound Card" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
   copy-on-write. Up to 40 processes (`NPROC`, set by the 4 MB of kernel
   address space and by RAM); after that, fork fails with EAGAIN.
-- Multi-user boot to a login on the DUART console at 38400 baud.
-  A second login runs on DUART channel B (`ttyd1`, enabled in
-  `etc/etc.cmmc68/ttys`), also at 38400 baud.
-- Static crunched roots: the initrd (22 programs) and the rootfs (87,
-  with make, Lua, mandoc and file transfer; see "Root File Systems"). Both are read-only, with tmpfs on `/tmp`,
-  `/var` and `/dev`.
+- Multi-user boot to a login on the console and on the serial card's
+  second line (`ttyd1`, enabled in `etc/etc.cmmc68/ttys`), both at
+  38400 baud.
+- A static crunched root of 87 programs, with make, Lua, mandoc and
+  file transfer (see "Root File Systems"), read-only, with tmpfs on
+  `/tmp`, `/var` and `/dev`.
 
 **Not yet**
-- No storage but the read-only md root and floppy disks: there is no
-  swap, and what a program writes goes to tmpfs and is lost at reboot
-  unless it is copied to a floppy disk or sent to another machine
-  (`sz`, or the network).
+- Nothing has run on a real DMA, floppy, SCSI or Ethernet card. The
+  DMA card cannot work with the CPU card as it is drawn (DMA.md
+  section 2); the driver finds that out when it attaches and leaves
+  the card alone.
+- The root is the read-only image in MRAM. A SCSI disk or a floppy
+  disk can be mounted, but the system does not boot from one, and
+  there is no swap.
+- One serial card only, and no second PI/T or FPU: those three cards
+  have no identifier byte yet, so each is looked for at one address.
+- The kernel is built for the MMU as built (rev 1). The new MMU of
+  the hardware repository (28-bit physical address) and the SDRAM
+  card behind it are not supported.
+- The rescue root (initrd) is shelved; see "Physical Memory".
 - Without the DMA card, floppy data is moved by the CPU with
   interrupts off, one sector at a time. Serial input is lost during a
   transfer, and formatting a track stops the clock for up to a third
-  of a second. The DMA card cannot work yet with the CPU card as it
-  is drawn (DMA.md section 2); the driver finds that out when it
-  attaches and leaves the card alone.
-- No network hardware other than the serial ports.
-- Exec is slow: starting a command from the shell costs ~4.6M cycles
-  (0.58 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
+  of a second.
+- Without the PI/T the time of day moves in 20 ms steps.
+- Exec is slow: starting a command from the shell costs about 4M
+  cycles (0.5 s at 8 MHz). See `sys/arch/cmmc68/test/PERFORMANCE.md`.
 - The userland itself is still soft-float: only programs linked with
   libfp882 use the FPU card, and such a program needs it.
 - The 512 KB of spare MRAM is simply given to UVM as ordinary pages.
-- The hardware-repo docs (`docs/`, the `cmmc-68` README) still describe
-  the old memory map, where the kernel was loaded into RAM at boot.
 
 ## Building
 
@@ -174,8 +195,8 @@ hardware repository (`BH_*` in `cmmc68_mem.h`, the values in
 not part of what it loads. The body is everything behind the header; its
 load address and entry are `0x200`, so an image that is already in MRAM
 is started where it is. The header asks for one card by identifier, the
-serial card (the PI/T is used when it is there and not needed), and four address ranges (MRAM, SRAM, MMU,
-monitor card); the monitor does not start the image if one is missing.
+serial card (the PI/T is used when it is there and not needed), and
+four address ranges (MRAM, SRAM, MMU, monitor card); the monitor does not start the image if one is missing.
 The loader passes the header's address in `%a0`. When that is not the
 start of the image (the monitor fetched the image from the network or a
 disk and put only the body in place), the bootloader copies the header
@@ -257,8 +278,9 @@ allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
 memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 200 KB free and the kmem arena never less than 368 KB; that
-room is meant for the buffer and vnode caches of a disk file system.
+less than 80 KB free (2026-12-28; 200 KB before the SCSI and Ethernet
+drivers went in); that room is meant for the buffer and vnode caches
+of a disk file system.
 Since the crunched binary's layout was changed (2026-12-23) the
 process table fills before RAM runs out when the processes are
 small; before, RAM was gone at 24 sleeping processes.
@@ -412,8 +434,10 @@ process limit.
 4. **Kernel init**:
    1. `pmap_bootstrap2()` probes for RAM and loads what is free (SRAM
       past the kernel, residual MRAM, any extra RAM) into UVM.
-   2. Autoconfiguration: mainbus probes the PI/T and DUART with
-      badaddr and attaches them through `config_search`.
+   2. Autoconfiguration: mainbus looks for the serial card, the PI/T
+      and the FPU card at their addresses, reads the identifier byte
+      of every other slot, and attaches what it found through
+      `config_search`.
    3. Mounts md0 from the root image's physical address.
    4. Starts `/sbin/init`.
 5. **Userland**: `/etc/rc` runs `rcinit`, which mounts tmpfs on `/tmp`
@@ -586,7 +610,11 @@ would be `duart1` with `ttyd2` and `ttyd3`, and the images have the
 device nodes), and mainbus used to try the three other addresses the
 card's jumper J4 allows; it no longer does, because the SCSI card and
 the PI/T are at two of them now. Further serial cards come back when
-cards are found by their identifiers.
+the serial card has an identifier byte, by which the newer cards are
+found in any slot.
+
+When there is no PI/T card the first serial card's counter/timer is
+the system clock; see "Clock and Performance".
 
 All cards interrupt at level 5 and are on the interrupt acknowledge
 daisy chain. Each chip answers with its own vector, 0x58 + unit, which
@@ -1044,7 +1072,7 @@ on with programmed I/O.
 **Data transfer without DMA** is by the CPU, with interrupts off for one sector at
 a time (at most 19 ms, less than a clock tick), through the card's
 synchronous data port. A read or write of a whole track takes about
-three turns of the disk; the raw device reads 15 KB/s. Where the
+three turns of the disk; the raw device reads 13 KB/s. Where the
 WD2793 pauses for more than the port's 20 us (the first byte of a
 command, the second byte written, and the byte after each CRC of a
 track being formatted, which FLOPPY.md does not mention), the driver
@@ -1262,11 +1290,13 @@ sys/arch/cmmc68/
     machdep.c         cpu_startup, consinit, machine_reboot (via monitor)
     genassym.cf       Additions to the shared m68k genassym.cf
     intr.c            Vectored interrupt dispatch
-    duart.c           MC68681: console + tty driver, one unit per card
-    pit.c             MC68230 PI/T: system clock at hz
-    clock.c           cpu_initclocks(), delay(), boot-time entropy seed
-    mainbus.c         Probes PI/T, DUARTs, FPU and sound card, attaches via
-                      config_search
+    duart.c           MC68681: console + tty driver, one unit per card;
+                      the system clock when there is no PI/T
+    pit.c             MC68230 PI/T: system clock at hz, timecounter
+    clock.c           cpu_initclocks() (PI/T or MC68681), delay(),
+                      boot-time entropy seed
+    mainbus.c         Finds the cards (three at fixed addresses, the rest
+                      by identifier), attaches via config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
     fdc.c             Floppy card (WD2793) and 8" drives: fdc0, fd0...
@@ -1288,6 +1318,8 @@ sys/arch/cmmc68/
   stand/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
+  test/               Kernel self-tests, device and load tests against the
+                      emulator, performance suite (README.md, PERFORMANCE.md)
 distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/
     Makefile, list, mtree.cmmc68 (rootfs: list.extra for the programs
     of extra/, optional list.local)
