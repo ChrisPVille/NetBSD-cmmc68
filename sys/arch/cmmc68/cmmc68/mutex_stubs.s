@@ -1,7 +1,7 @@
 /*	$NetBSD$	*/
 
 /*
- * Mutex stubs for CMMC68 (MC68010, uniprocessor).
+ * Mutex and reader/writer lock stubs for CMMC68 (MC68010, uniprocessor).
  *
  * The shared m68k stubs (arch/m68k/m68k/lock_stubs.s) use casl, which
  * the 68010 lacks, so on this CPU kernel mutexes would otherwise go
@@ -22,6 +22,16 @@
  *
  * <machine/mutex.h> defines __HAVE_MUTEX_STUBS and
  * __HAVE_SPIN_MUTEX_STUBS under the same conditions as below.
+ *
+ * rw_enter/rw_exit/rw_tryenter: the same for reader/writer locks, whose
+ * owner word kern_rwlock.c otherwise changes with a compare-and-swap
+ * built from a restartable sequence, in rw_vector_enter() and
+ * rw_vector_exit(), on every operation; a page fault takes four.  The
+ * word is read and written with interrupts masked.  A lock that is
+ * held the other way, wanted by a writer, or has waiters goes to the
+ * rw_vector functions, which see the word as it was.
+ * <machine/rwlock.h> defines __HAVE_RW_STUBS; kern_rwlock.c takes it
+ * away again under LOCKDEBUG.
  */
 
 #include "opt_lockdebug.h"
@@ -69,6 +79,82 @@ ENTRY(mutex_exit)
 	btst	#0,3(%a0)		| MUTEX_BIT_SPIN
 	jne	_C_LABEL(mutex_spin_exit)
 	jra	_C_LABEL(mutex_vector_exit)
+
+/*
+ * rw_enter(krwlock_t *rw, krw_t op)		RW_READER is 0
+ */
+ENTRY(rw_enter)
+	movl	4(%sp),%a0
+	movw	%sr,%d1
+	oriw	#PSL_HIGHIPL,%sr
+	tstl	8(%sp)
+	jne	1f
+	moveq	#RW_WRITE_LOCKED+RW_WRITE_WANTED,%d0
+	andb	3(%a0),%d0
+	jne	2f
+	addl	#RW_READ_INCR,(%a0)	| one reader more
+	movw	%d1,%sr
+	rts
+1:	tstl	(%a0)			| unowned, nobody waiting?
+	jne	2f
+	movl	_C_LABEL(cpuinfo)+CI_CURLWP,%d0
+	addql	#RW_WRITE_LOCKED,%d0
+	movl	%d0,(%a0)
+	movw	%d1,%sr
+	rts
+2:	movw	%d1,%sr
+	jra	_C_LABEL(rw_vector_enter)
+
+/*
+ * int rw_tryenter(krwlock_t *rw, krw_t op)
+ */
+ENTRY(rw_tryenter)
+	movl	4(%sp),%a0
+	movw	%sr,%d1
+	oriw	#PSL_HIGHIPL,%sr
+	tstl	8(%sp)
+	jne	1f
+	moveq	#RW_WRITE_LOCKED+RW_WRITE_WANTED,%d0
+	andb	3(%a0),%d0
+	jne	2f
+	addl	#RW_READ_INCR,(%a0)
+	movw	%d1,%sr
+	moveq	#1,%d0
+	rts
+1:	tstl	(%a0)
+	jne	2f
+	movl	_C_LABEL(cpuinfo)+CI_CURLWP,%d0
+	addql	#RW_WRITE_LOCKED,%d0
+	movl	%d0,(%a0)
+	movw	%d1,%sr
+	moveq	#1,%d0
+	rts
+2:	movw	%d1,%sr
+	jra	_C_LABEL(rw_vector_tryenter)
+
+/*
+ * rw_exit(krwlock_t *rw)
+ */
+ENTRY(rw_exit)
+	movl	4(%sp),%a0
+	movw	%sr,%d1
+	oriw	#PSL_HIGHIPL,%sr
+	movl	(%a0),%d0
+	btst	#RW_WRITE_LOCKED_BIT,%d0
+	jne	1f
+	btst	#RW_HAS_WAITERS_BIT,%d0
+	jne	2f
+	subl	#RW_READ_INCR,(%a0)	| one reader fewer
+	movw	%d1,%sr
+	rts
+1:	subl	_C_LABEL(cpuinfo)+CI_CURLWP,%d0
+	subql	#RW_WRITE_LOCKED,%d0	| ours, and nobody waiting?
+	jne	2f
+	clrl	(%a0)
+	movw	%d1,%sr
+	rts
+2:	movw	%d1,%sr
+	jra	_C_LABEL(rw_vector_exit)
 
 #endif /* !LOCKDEBUG */
 

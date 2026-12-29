@@ -1028,9 +1028,12 @@ table. Run it after any change that might affect speed. Its history
 table has the tick cost of every later kernel.
 
 Four port files provide the fast paths. None changes shared code:
-- `cmmc68/mutex_stubs.s`: mutex fast paths. The shared m68k stubs need
-  `casl`, which the 68010 lacks, so the port masks interrupts instead
-  (it is uniprocessor).
+- `cmmc68/mutex_stubs.s`: mutex and reader/writer lock fast paths. The
+  shared m68k stubs need `casl`, which the 68010 lacks, so the port
+  masks interrupts instead (it is uniprocessor). There are no shared
+  reader/writer stubs at all: without these every `rw_enter()` and
+  `rw_exit()` is the full C function with a compare-and-swap made of a
+  restartable sequence, and a page fault takes four of them.
 - `cmmc68/muldi3_68010.s`: a 68010 `__muldi3`, linked ahead of libkern's
   generic C version.
 - `cmmc68/udivdi3_68010.s`: a 68010 `__udivdi3` for divisors that fit in
@@ -1040,6 +1043,17 @@ Four port files provide the fast paths. None changes shared code:
   read-modify-write instruction, or a few with interrupts masked, in
   place of libkern's loop around `atomic_cas_32()` (about 50 cycles
   for an increment instead of 200).
+
+The kernel is built `-Os`, which keeps it small in MRAM. Eighteen files
+are built `-O2` instead (`HOT_CFILES` in `conf/Makefile.cmmc68`): the
+page fault path (`uvm_fault.c`, the page allocator, anons and amaps, the
+map, `pmap.c`, `trap.c`), the locks, the pool allocator and the clock
+tick. That costs 28 KB of kernel text. Together with the lock fast paths
+and the `memset` and block copy described under
+[Changes to Shared NetBSD Code](#changes-to-shared-netbsd-code), a
+zero-fill page fault went from 73,700 cycles to 48,600 and
+`fork`/`exit`/`wait` from 541,000 to 466,000 (2026-12-29, the history
+table in `test/PERFORMANCE.md`).
 
 ## Floating Point
 
@@ -1474,7 +1488,7 @@ sys/arch/cmmc68/
     if_le.c           Ethernet card (Am7990): le0, front end of dev/ic/am7990.c
     esp.c             SCSI card (53C90A): esp0, front end of dev/ic/ncr53c9x.c
     disksubr.c        Disk labels (sd)
-    mutex_stubs.s     68010 mutex fast paths (adaptive and spin)
+    mutex_stubs.s     68010 mutex and rwlock fast paths
     muldi3_68010.s    68010 __muldi3 for the kernel (timecounter math)
     udivdi3_68010.s   68010 __udivdi3 for the kernel (64 / 32 bits)
     atomic_68010.s    68010 atomic_* operations (uniprocessor)
@@ -1662,6 +1676,7 @@ upstream:
 | File | Change | Needed? |
 |------|--------|---------|
 | `share/mk/bsd.sys.mk` | m68000: `-fno-asynchronous-unwind-tables -fno-unwind-tables`. Unwind tables add ~15% to every binary, and nothing on the port uses them. Affects sun2 too. | Optional (size). |
+| `common/lib/libc/arch/m68k/string/memset.S`, `bcopy.S` (libc and the kernel's libkern: `memset`, `memcpy`, `memmove`, `bcopy`) | For the 68010 only (`__mc68010__`): a block of 256 bytes or more is set or copied 96 bytes a round with `movem` through twelve registers, and `memset` uses the eight-long-word loop below that, which it left to the other CPUs. `memset` went from 22 cycles a long word to about 10, the forward copy from 21 to 19. `test/strtest.c` checks them. Affects sun2 too. | Optional (speed): a zero-fill page fault is 30% of its time in `memset` without it. |
 | `.gitignore`, `README.md` | Repo only | n/a |
 
 ### Not changed

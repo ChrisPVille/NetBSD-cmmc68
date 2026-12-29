@@ -13,7 +13,7 @@ NEED_OWN_INSTALL_TARGET?=no
 CMMC68=		$S/arch/cmmc68
 GENASSYM_CONF=	$S/arch/m68k/m68k/genassym.cf
 GENASSYM_EXTRAS+= ${CMMC68}/cmmc68/genassym.cf
-GENASSYM_CPPFLAGS+= -D__MUTEX_PRIVATE
+GENASSYM_CPPFLAGS+= -D__MUTEX_PRIVATE -D__RWLOCK_PRIVATE
 
 ##
 ## (2) compile settings
@@ -90,6 +90,22 @@ locore.o machdep.o pmap.o trap.o: Makefile
 ## (9) port independent kernel machinery
 ##
 .include "$S/conf/Makefile.kern.inc"
+
+##
+## (9a) The kernel is built for size (COPTS in the configuration), which
+## keeps it small in MRAM.  The code in the path of a page fault, of the
+## clock tick and of every lock and pool operation is built for speed:
+## on an 8 MHz 68010 a zero-fill fault is some 5,000 instructions of it.
+## This comes after the -Os in CFLAGS, so it is the one that counts.
+##
+HOT_CFILES=	uvm_fault.c uvm_page.c uvm_anon.c uvm_amap.c uvm_map.c \
+		uvm_pdpolicy_clock.c uvm_pgflcache.c uvm_physseg.c \
+		pmap.c trap.c intr.c subr_pool.c kern_mutex.c kern_rwlock.c \
+		kern_synch.c kern_clock.c kern_timeout.c kern_tc.c
+.for f in ${HOT_CFILES}
+HOT_COPTS.${f}=	-O2
+.endfor
+CFLAGS+=	${HOT_COPTS.${.IMPSRC:T}}
 
 ##
 ## (10) Appending make options.

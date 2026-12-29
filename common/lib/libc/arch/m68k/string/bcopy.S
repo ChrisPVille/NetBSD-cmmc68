@@ -126,6 +126,34 @@ ENTRY(XCOPY)
 	movw	(%a0)+,(%a1)+	|	*(short *)dst++ = *(short *) dst++
 	subql	#2,%d1		|	len -= 2
 .Lbcfalgndl:
+#ifdef	__mc68010__
+	/*
+	 * A large block is copied 96 bytes a round through twelve
+	 * registers: no opcode is fetched for each long word, which makes
+	 * it about a tenth faster than the moves below.  A round is read
+	 * whole before it is written, and this is the forward copy (the
+	 * destination is below the source), so overlap is safe.
+	 */
+	cmpl	#256,%d1
+	jcs	.Lbcfunroll
+	moveml	%d2-%d7/%a2-%a6,-(%sp)
+	movl	%a0,%d0
+	addl	%d1,%d0
+	subl	#96,%d0			| the last place a whole round starts
+.Lbcfmovem:
+	moveml	(%a0)+,%d1-%d7/%a2-%a6
+	moveml	%d1-%d7/%a2-%a6,(%a1)
+	moveml	(%a0)+,%d1-%d7/%a2-%a6
+	moveml	%d1-%d7/%a2-%a6,48(%a1)
+	lea	96(%a1),%a1
+	cmpl	%a0,%d0
+	jcc	.Lbcfmovem
+	addl	#96,%d0
+	subl	%a0,%d0
+	movl	%d0,%d1			| what is left, under 96 bytes
+	moveml	(%sp)+,%d2-%d7/%a2-%a6
+.Lbcfunroll:
+#endif	/* __mc68010__ */
 	/* copy by 8 longwords */
 	movel	%d1,%d0
 	lsrl	#5,%d0		| cnt = len / 32

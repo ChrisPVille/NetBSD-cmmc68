@@ -4,17 +4,27 @@
 # All rights reserved.
 #
 # cmmc68-specific additions to arch/m68k/m68k/genassym.cf (appended via
-# GENASSYM_EXTRAS).  Makefile.cmmc68 defines __MUTEX_PRIVATE for genassym,
-# since the common file includes <sys/mutex.h> before this one is read.
+# GENASSYM_EXTRAS).  Makefile.cmmc68 defines __MUTEX_PRIVATE and
+# __RWLOCK_PRIVATE for genassym, since the common file includes
+# <sys/mutex.h> before this one is read.
 #
 
 include <sys/mutex.h>
+include <sys/rwlock.h>
 include <machine/vmparam.h>
 
 # Spin mutex fast paths (mutex_stubs.s)
 define	CI_MTX_COUNT		offsetof(struct cpu_info, ci_mtx_count)
 define	CI_MTX_OLDSPL		offsetof(struct cpu_info, ci_mtx_oldspl)
 define	MTX_IPL			offsetof(struct kmutex, mtx_ipl)
+
+# Reader/writer lock fast paths (mutex_stubs.s)
+define	RW_HAS_WAITERS		RW_HAS_WAITERS
+define	RW_WRITE_WANTED		RW_WRITE_WANTED
+define	RW_WRITE_LOCKED		RW_WRITE_LOCKED
+define	RW_READ_INCR		RW_READ_INCR
+define	RW_HAS_WAITERS_BIT	__builtin_ctz(RW_HAS_WAITERS)
+define	RW_WRITE_LOCKED_BIT	__builtin_ctz(RW_WRITE_LOCKED)
 
 # locore.s
 define	USRSTACK		USRSTACK

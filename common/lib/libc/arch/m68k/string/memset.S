@@ -103,13 +103,50 @@ ENTRY(memset)
 	subql	#1,%d1			|	len--
 	addql	#1,%d0
 .Lbzalgndw:
-#ifndef	__mc68010__
 	/* long word align */
 	btst	#1,%d0			| if (dst & 2)
 	jeq	.Lbzalgndl		|
 	movw	%d2,(%a0)+		|	*(short *)dst++ = X
 	subql	#2,%d1			|	len -= 2
 .Lbzalgndl:
+#ifdef	__mc68010__
+	/*
+	 * A large block is set 96 bytes a round with two movem: 8 cycles
+	 * a long word and no opcode fetched for it, where the move below
+	 * takes 12.  (The single move and dbf that this file used on the
+	 * 68010 is its loop mode, at 14 a long word; an emulator that does
+	 * not model loop mode charges 22.)  Saving ten registers pays for
+	 * itself from about 200 bytes.
+	 */
+	cmpl	#256,%d1
+	jcs	.Lbzunroll
+	moveml	%d3-%d7/%a2-%a6,-(%sp)
+	movl	%a0,%d0
+	addl	%d1,%d0
+	subl	#96,%d0			| the last place a whole round fits
+	movl	%d2,%d3
+	movl	%d2,%d4
+	movl	%d2,%d5
+	movl	%d2,%d6
+	movl	%d2,%d7
+	movl	%d2,%a1
+	movl	%d2,%a2
+	movl	%d2,%a3
+	movl	%d2,%a4
+	movl	%d2,%a5
+	movl	%d2,%a6
+.Lbzmovem:
+	moveml	%d2-%d7/%a1-%a6,(%a0)
+	moveml	%d2-%d7/%a1-%a6,48(%a0)
+	lea	96(%a0),%a0
+	cmpl	%a0,%d0
+	jcc	.Lbzmovem
+	addl	#96,%d0
+	subl	%a0,%d0
+	movl	%d0,%d1			| what is left, under 96 bytes
+	moveml	(%sp)+,%d3-%d7/%a2-%a6
+.Lbzunroll:
+#endif	/* __mc68010__ */
 	/* set by 8 longwords */
 	movel	%d1,%d0
 	lsrl	#5,%d0			| cnt = len / 32
@@ -131,7 +168,6 @@ ENTRY(memset)
 #endif
 	subql	#1,%d0
 	jcc	.Lbz32loop
-#endif	/* !__mc68010__ */
 
 .Lbzlong:
 	/* set by longwords */
