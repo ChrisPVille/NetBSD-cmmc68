@@ -1063,11 +1063,19 @@ Four port files provide the fast paths. None changes shared code:
   place of libkern's loop around `atomic_cas_32()` (about 50 cycles
   for an increment instead of 200).
 
-The kernel is built `-Os`, which keeps it small in MRAM. Eighteen files
-are built `-O2` instead (`HOT_CFILES` in `conf/Makefile.cmmc68`): the
-page fault path (`uvm_fault.c`, the page allocator, anons and amaps, the
-map, `pmap.c`, `trap.c`), the locks, the pool allocator and the clock
-tick. That costs 28 KB of kernel text. Together with the lock fast paths
+The kernel is built `-Os`, which keeps it small in MRAM. Forty-seven
+files are built `-O2` instead (`HOT_CFILES` in `conf/Makefile.cmmc68`,
+and `radixtree.c` of libkern). The first seventeen are the page fault
+path (`uvm_fault.c`, the page allocator, anons and amaps, the map,
+`pmap.c`), the locks, the pool allocator and the clock tick, for 28 KB
+of kernel text. The other thirty are the C files with half a percent or
+more of the kernel's instructions in a profile of the system workloads
+of `test/perf.py` (name lookup and the name cache, vnode operations and
+locks, file system transactions, page cache, system call and trap entry,
+`kauth`, `sysctl`, the tty and the DUART), for another 53 KB. The whole
+kernel at `-O2` was measured as well: it is 373 KB larger, does not fit
+its slot in MRAM, and is slower than this list on fifteen of sixteen
+metrics ("Which files are built for speed" in `test/PERFORMANCE.md`). Together with the lock fast paths
 and the `memset` and block copy described under
 [Changes to Shared NetBSD Code](#changes-to-shared-netbsd-code), a
 zero-fill page fault went from 73,700 cycles to 48,600 and

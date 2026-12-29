@@ -114,10 +114,18 @@ def main():
 
         def stopped(where, want_mode):
             """Ctrl-C on the monitor; what it then shows of the machine."""
-            text["mon"] = b""
-            send("mon", "\x03")
-            rep = expect("mon", PROMPT, 30) or ""
-            m = re.search(r"MMU: on, (\w+) mode, context (\d+)", rep)
+            # The stop lands where the machine happens to be: a looping
+            # process is in the kernel for every clock tick, so ask again
+            # when it is not where this step wants it.
+            for _ in range(10):
+                text["mon"] = b""
+                send("mon", "\x03")
+                rep = expect("mon", PROMPT, 30) or ""
+                m = re.search(r"MMU: on, (\w+) mode, context (\d+)", rep)
+                if not m or m.group(1) == want_mode:
+                    break
+                send("mon", "go\r")
+                time.sleep(1.3)
             step(where + " stop", m and m.group(1) == want_mode and
                  (want_mode == "supervisor" or int(m.group(2)) >= 2),
                  (m.group(0) if m else "no MMU line in the stop report"))
@@ -174,15 +182,6 @@ def main():
 
         # A process running: a context from 2 up
         send("cons", "while :; do :; done\r")
-        for _ in range(5):      # the loop is in the shell nearly all the time
-            time.sleep(2)
-            text["mon"] = b""
-            send("mon", "\x03")
-            rep = expect("mon", PROMPT, 30) or ""
-            if "user mode" in rep:
-                break
-            send("mon", "go\r")
-        send("mon", "go\r")
         time.sleep(2)
         stopped("process", "user")
         pa = mon("pa .pc")

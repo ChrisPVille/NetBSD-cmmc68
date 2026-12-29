@@ -29,7 +29,7 @@ AFLAGS+=	-m68010 -x assembler-with-cpp
 ## (3) libkern and compat
 ##
 OPT_MODULAR=	%MODULAR%
-KERNMISCMAKEFLAGS=	MACHINE_ARCH=${MACHINE_ARCH}
+KERNMISCMAKEFLAGS=	MACHINE_ARCH=${MACHINE_ARCH} COPTS.radixtree.c=-O2
 
 ##
 ## (4) local objects, compile rules, and dependencies
@@ -97,11 +97,24 @@ locore.o machdep.o pmap.o trap.o: Makefile
 ## clock tick and of every lock and pool operation is built for speed:
 ## on an 8 MHz 68010 a zero-fill fault is some 5,000 instructions of it.
 ## This comes after the -Os in CFLAGS, so it is the one that counts.
+## The second group is every C file with 0.5% or more of the kernel's
+## instructions in a profile of the system workloads of test/perf.py
+## (test/PERFORMANCE.md, "Which files are built for speed"); radixtree.c
+## of libkern, which is built by a make of its own, is one of them and
+## gets the option through KERNMISCMAKEFLAGS above.  Make does not see
+## a changed option: remove the object files after changing the list.
 ##
 HOT_CFILES=	uvm_fault.c uvm_page.c uvm_anon.c uvm_amap.c uvm_map.c \
 		uvm_pdpolicy_clock.c uvm_pgflcache.c uvm_physseg.c \
-		pmap.c trap.c intr.c subr_pool.c kern_mutex.c kern_rwlock.c \
+		pmap.c intr.c subr_pool.c kern_mutex.c kern_rwlock.c \
 		kern_synch.c kern_clock.c kern_timeout.c kern_tc.c
+HOT_CFILES+=	vfs_cache.c vfs_trans.c vfs_lookup.c vnode_if.c uvm_vnode.c \
+		kern_auth.c m68k_syscall.c kern_sysctl.c m68k_trap.c \
+		genfs_io.c genfs_vnops.c vfs_vnode.c vfs_vnops.c uvm_bio.c \
+		subr_kmem.c duart.c kern_runq.c subr_cpu.c uvm_page_array.c \
+		subr_copy.c subr_pserialize.c tty.c ffs_vnops.c pit.c \
+		kern_lwp.c spec_vnops.c kern_descrip.c sys_generic.c \
+		tmpfs_subr.c
 .for f in ${HOT_CFILES}
 HOT_COPTS.${f}=	-O2
 .endfor
