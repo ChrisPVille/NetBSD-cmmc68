@@ -74,7 +74,7 @@
  *   0xFC0000-0xFC3FFF  table window of the context in the control
  *                      register: a long word for each page,
  *                      flags << 16 | page number (<machine/mmu.h>)
- *   0xFC4001           control register, write only: enable | context
+ *   0xFC4001           control register, reads back: enable | context
  *   0xFCFFFF           the card's identifier
  * Supervisor cycles are translated by context 0 (data) or 1 (program)
  * whatever the register holds; user cycles (and moves with a user function code) by the
@@ -83,7 +83,7 @@
 #define	CMMC68_IO_VA		0xF00000
 #define	CMMC68_IO_VPN		0xF00
 #define	CMMC68_MMU_PTW		0xFC0000	/* table window (register's ctx) */
-#define	CMMC68_MMU_CTRL		0xFC4001	/* write-only: ENABLE|CTX */
+#define	CMMC68_MMU_CTRL		0xFC4001	/* ENABLE|CTX; reads back */
 #define	CMMC68_MMU_ENABLE	0x80
 #define	CMMC68_MMU_CTX_MASK	0x7F
 #define	CMMC68_MMU_IDENT	0xFCFFFF	/* reads CMMC68_ID_MMU */
