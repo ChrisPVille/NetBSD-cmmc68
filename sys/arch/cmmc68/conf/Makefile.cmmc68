@@ -108,6 +108,13 @@ HOT_COPTS.${f}=	-O2
 CFLAGS+=	${HOT_COPTS.${.IMPSRC:T}}
 
 ##
+## (9b) The shared m68k copyin() and copyout(), which use moves, are
+## copyin_moves() and copyout_moves() here: pmap.c has the two names and
+## calls these for what can fault and for short copies.
+##
+AOPTS.copy.s+=	-Dcopyin=copyin_moves -Dcopyout=copyout_moves
+
+##
 ## (10) Appending make options.
 ##
 %MAKEOPTIONSAPPEND

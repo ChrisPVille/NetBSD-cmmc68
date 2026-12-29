@@ -100,10 +100,17 @@ def main():
             return expect("mon", PROMPT, 60) or ""
 
         def alive():
-            text["cons"] = b""
-            send("cons", "\x03\r")
-            send("cons", "echo ALI\"\"VE\r")
-            return expect("cons", rb"ALIVE", 60) is not None
+            # The interrupt character can arrive while the monitor is
+            # still handing the machine back, and is then lost with the
+            # rest of the line: ask more than once.
+            for _ in range(3):
+                time.sleep(1)
+                text["cons"] = b""
+                send("cons", "\x03\r")
+                send("cons", "echo ALI\"\"VE\r")
+                if expect("cons", rb"ALIVE", 20) is not None:
+                    return True
+            return False
 
         def stopped(where, want_mode):
             """Ctrl-C on the monitor; what it then shows of the machine."""

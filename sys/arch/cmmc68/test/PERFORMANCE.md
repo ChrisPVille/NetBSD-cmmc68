@@ -698,6 +698,34 @@ Not checked on hardware: that the MMU really faults a supervisor write
 to a read-only page. If it did not, copy-on-write would break under
 `copyout`, and `copytest` would show it ("cow parent changed").
 
+### With the kernel in an address space of its own (2026-12-29)
+
+The above was for the first MMU card. On the card with a table for the
+kernel alone, a plain move in the kernel cannot reach a process's
+memory, the shared `moves` routines came back, and `pread_4k` with
+them to 83,000. The port's `copyin` and `copyout` are now in `pmap.c`:
+from 256 bytes of a page up they map the process's page into one of
+the kernel's scratch slots and copy with `memcpy`, after seeing in the
+two tables that neither end can fault; the README's section on the
+address spaces has the conditions. The shared routines do the rest
+under the names `copyin_moves` and `copyout_moves`.
+
+| Metric | `moves` | Borrowed page | |
+|---|---:|---:|---:|
+| `pread_4k` | 77,995 | 61,139 | -22% |
+| `catkb` | 40,527 | 38,224 | -6% |
+| `cpkb` | 12,574 | 11,773 | -6% |
+| `pipe_roundtrip` (1 byte) | 93,875 | 94,655 | |
+| `getpid` | 2,722 | 2,711 | |
+
+4 KB gains 17,000 cycles, 16.5 a long word. `memcpy` takes 19 a long
+word in its `movem` rounds, and looking at the two tables, the scratch
+slot and the call are about 1,000 a page, so the `moves` loop (two
+instructions and the `dbf`) comes to about 36 in the emulator. That
+is derived from these figures, not counted. `test/copytest.c` has the cases where the borrowed page
+must not be used (read-only, copy-on-write with the page still shared,
+not mapped); it fails on a kernel without the write check.
+
 ## History
 
 Add a row whenever a change is meant to affect performance, or when a
@@ -719,7 +747,8 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-22 | (this commit) | Port's own `copyin`/`copyout` with plain moves in place of `moves`: `pread_4k` 83,066 → 67,005, `catkb` 44,662 → 40,720, `cpkb` 17,591 → 16,520. `exec` and `boot_to_shell_busy` are higher than two rows up because the program binary grew by `fsck_ffs` and `mtree` (exec 4,944,000 with the old copy routines and the same binary). `ls` 17,248,000, `ps` 15,712,000, `pipe_roundtrip` 98,164 | 14,482 | 2,738 | 638,482 | 70,109 | 4,960,000 | 273,280,000 |
 | 2026-12-28 | (this commit) | No kernel path was meant to change since the row above except what went in with the SCSI, Ethernet and card-scan work, whose rows were not taken; this is where the suite stands. The clock is the first serial card's timer when there is no PI/T card (`clock_tick` 15,519 that way; the time of day then moves in 20 ms steps). DMA card with the page map: a transfer's pages are closed when it is over, 16 KB SCSI reads 263 → 255 KB/s. `ls` 16,768,000, `ps` 14,848,000, `catkb` 40,748, `cpkb` 14,727, `pread_4k` 67,585, `pipe_roundtrip` 98,402 | 15,588 | 2,732 | 636,654 | 70,031 | 3,928,000 | 294,720,000 |
 | 2026-12-29 | `5fcfebbfe4c0` | The MMU card with the 28-bit physical address: the kernel in an address space of its own (context 0), hardware referenced and modified bits, the shared `moves` `copyin`/`copyout` again. fork is 15% cheaper (not broken down; a new context no longer gets the kernel's entries copied into it, and pages are no longer write-protected to catch the first write); what is copied to or from a process costs more: `pread_4k` 67,585 → 83,396, `catkb` 40,748 → 44,753, `cpkb` 14,727 → 15,913. `zfod_fault` is 6% higher (not broken down). `ls` 16,832,000, `ps` 15,456,000, `pipe_roundtrip` 97,891, `fork_cow8_exit_wait` 1,278,814, `fork_exec_exit_wait` 1,163,733, `subshell` 4,288,000, `shloop` 206,560, `user_cpu_avail` 90.82%. Measured on the committed kernel, in the emulator with the prefetch fix (`07119c7`) | 14,684 | 2,720 | 541,575 | 74,089 | 4,048,000 | 293,760,000 |
-| 2026-12-29 | (this commit) | Page fault path. A profile of `zfod_fault` (the emulator's instruction log, 48,700 faults) had 39% of the instructions in `memset` clearing the page, 11% each in `uvm_fault`, the page allocator and pmap, 9% in locks. Four changes: `memset` clears 96 bytes a round with `movem` (22 cycles a long word → 10) and the forward block copy does the same (21 → 19), in libc as well; `rw_enter`/`rw_exit`/`rw_tryenter` fast paths next to the mutex ones; eighteen files of the fault, lock, pool and clock paths built `-O2` (28 KB more text). Not broken down by change. `fork_cow8_exit_wait` 1,278,814 → 1,066,181, `fork_exec_exit_wait` 1,163,733 → 982,270, `pipe_roundtrip` 97,891 → 93,875, `pread_4k` 83,396 → 77,995, `ls` 14,912,000, `ps` 12,832,000, `subshell` 3,512,000, `shloop` 204,320, `catkb` 40,527, `cpkb` 12,574, `user_cpu_avail` 91.65% | 13,372 | 2,722 | 465,846 | 48,579 | 3,224,000 | 243,520,000 |
+| 2026-12-29 | `d35040358fba` | Page fault path. A profile of `zfod_fault` (the emulator's instruction log, 48,700 faults) had 39% of the instructions in `memset` clearing the page, 11% each in `uvm_fault`, the page allocator and pmap, 9% in locks. Four changes: `memset` clears 96 bytes a round with `movem` (22 cycles a long word → 10) and the forward block copy does the same (21 → 19), in libc as well; `rw_enter`/`rw_exit`/`rw_tryenter` fast paths next to the mutex ones; eighteen files of the fault, lock, pool and clock paths built `-O2` (28 KB more text). Not broken down by change. `fork_cow8_exit_wait` 1,278,814 → 1,066,181, `fork_exec_exit_wait` 1,163,733 → 982,270, `pipe_roundtrip` 97,891 → 93,875, `pread_4k` 83,396 → 77,995, `ls` 14,912,000, `ps` 12,832,000, `subshell` 3,512,000, `shloop` 204,320, `catkb` 40,527, `cpkb` 12,574, `user_cpu_avail` 91.65% | 13,372 | 2,722 | 465,846 | 48,579 | 3,224,000 | 243,520,000 |
+| 2026-12-29 | (this commit) | `copyin`/`copyout` through a borrowed page: from 256 bytes of a page up, the process's page is mapped into a scratch slot of the kernel's table and copied with `memcpy` (19 cycles a long word) instead of with `moves`, where its entry and the kernel's end show that nothing can fault; the rest as before. `pread_4k` 77,995 → 61,139, `catkb` 40,527 → 38,224, `cpkb` 12,574 → 11,773. Small copies are unchanged: `pipe_roundtrip` 94,655, `fork_cow8_exit_wait` 1,065,939, `fork_exec_exit_wait` 976,666, `ls` 15,008,000, `ps` 12,864,000, `subshell` 3,512,000, `shloop` 205,920, `user_cpu_avail` 91.57% | 13,483 | 2,711 | 465,900 | 48,806 | 3,240,000 | 242,880,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

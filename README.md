@@ -279,6 +279,25 @@ translates a `moves` with a user function code as a user cycle. A
 fault says whose address it is the same way, by the function code in
 the exception frame (`buserr10` in `locore.s`).
 
+A `moves` copy is slow: each long word goes through a data register,
+at about twice the cycles of a block copy, and neither `movem` nor an
+unrolled loop can be used. So `copyin` and `copyout` are the port's (`pmap.c`), and the
+shared ones are `copyin_moves` and `copyout_moves` (renamed where
+`copy.s` is assembled, in `conf/Makefile.cmmc68`; no shared file is
+changed). From 256 bytes of a page up, the process's page is borrowed
+into a scratch slot of the kernel's own table, as a page is for
+clearing, and copied with `memcpy` at 19 cycles a long word. That is
+done only where nothing can fault: the process's entry must be mapped,
+user, and writable for `copyout`, and the kernel's end must be mapped
+as well, because it can be pageable memory and a fault there could
+sleep while the page is borrowed. The kernel sets Referenced and
+Modified in the process's entry itself. Everything else (a page not
+yet there, copy-on-write, a read-only page, short copies, strings)
+goes through `moves` as before, a page at a time, which resolves the
+fault or returns EFAULT. `test/copytest.c` checks both ways; it fails
+if the write check is taken out. `pread` of 4 KB went from 78,000
+cycles to 61,000.
+
 The root image is not mapped at all. md(4) reads it from MRAM by
 physical address (`MEMORY_DISK_PHYS`), a page at a time through a pmap
 scratch slot, and refuses writes (`MEMORY_DISK_RDONLY`), so no RAM copy
@@ -1646,7 +1665,9 @@ upstream:
   `__HAVE_M68K_MD_COPYINOUT` for the port's own, which used plain
   moves (`pread_4k` 83.1K → 67.0K cycles). The kernel and the process
   no longer share an address space, so the shared `moves` routines
-  are the ones in use and that gain is given back.
+  came back, and the gain with them. It is had again another way
+  since 2026-12-29, without a change to `copy.s`: see "The kernel
+  reaches a process's memory" above.
 - `subr_autoconf.c` skipped the two mountroot config threads. They are
   joined and freed once root is mounted, so the saving was temporary.
 - `m68k/include/fcode.h` and `m68k/include/Makefile`: an

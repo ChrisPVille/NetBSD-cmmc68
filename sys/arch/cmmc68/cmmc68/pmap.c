@@ -1292,6 +1292,144 @@ md_phys_read(void *dst, paddr_t src, size_t len)
 	pmap_copy_from_phys(dst, src, len);
 }
 
+/* ------------------------------------------------------------------ */
+/* copyin and copyout */
+
+/*
+ * A process's memory is in a table that the kernel's own cycles never go
+ * through (a supervisor data cycle uses context 0), so the shared m68k
+ * copyin() and copyout() reach it with moves: a long word into a data
+ * register and out of it again, about twice the cycles of the block
+ * copy of memcpy().  Those two are still here, as copyin_moves()
+ * and copyout_moves() (conf/Makefile.cmmc68 renames them where copy.s is
+ * assembled), and they still do everything that can fault.
+ *
+ * What can be seen not to fault is done another way: the page of the
+ * process is borrowed into a scratch slot of context 0, as a page is
+ * for clearing, and copied with memcpy().  For that
+ *
+ *  - the process's entry must allow what moves would have done there:
+ *    mapped, user, and writable for copyout (a copy-on-write page is
+ *    entered read-only, so it is not);
+ *  - the kernel's end must be mapped too, writable for copyin.  It can
+ *    be pageable memory, and a fault on it could sleep, after which the
+ *    borrowed page may be somebody else's;
+ *  - Referenced, and Modified for copyout, are set in the process's
+ *    entry, which the card would have done in the moves cycle.
+ *
+ * Nothing between the look at the two tables and the end of the copy
+ * sleeps, and nothing that runs from an interrupt changes a process's
+ * table or pages kernel memory out, so what was seen stays true.  A
+ * piece that fails any of this, or is under PMAP_UCOPY_MIN bytes of
+ * its page, goes to the moves routine to the end of its page, which
+ * brings the page in or returns EFAULT, and the next page is tried
+ * again.  The context is the one in the register, pmap_cur_ctx: the
+ * memory moves would have reached.
+ */
+int	copyin_moves(const void *, void *, size_t);
+int	copyout_moves(const void *, void *, size_t);
+
+#define	PMAP_UCOPY_MIN	256
+
+static bool
+pmap_kva_present(vaddr_t va, size_t len, bool write)
+{
+	const uint32_t need = PTE_M | (write ? PTE_RW : 0);
+	u_int vpn = VA_VPN(va), last = VA_VPN(va + len - 1), prev;
+	bool ok;
+
+	prev = pmap_window(CMMC68_CTX_KDATA);
+	ok = (PTW[vpn] & need) == need && (PTW[last] & need) == need;
+	pmap_window_done(prev);
+	return ok;			/* len is a page at most: two entries */
+}
+
+/* Copy from the start for as long as no fault is possible; how far that was */
+static size_t
+pmap_ucopy(vaddr_t uva, vaddr_t kva, size_t len, bool out)
+{
+	const uint32_t need = PTE_M | PTE_U | (out ? PTE_RW : 0);
+	const uint32_t mark = PTE_REF | (out ? PTE_MOD : 0);
+	const u_int ctx = pmap_cur_ctx;
+	size_t done = 0, off, n;
+	uint32_t pte;
+	vaddr_t va;
+
+	if (ctx < CMMC68_CTX_USER || uva + len < uva ||
+	    uva + len > VM_MAXUSER_ADDRESS || kva + len < kva ||
+	    kva + len > VM_MAX_KERNEL_ADDRESS)
+		return 0;
+	while (len > 0) {
+		off = uva & PAGE_MASK;
+		n = MIN(len, PAGE_SIZE - off);
+		if (n < PMAP_UCOPY_MIN)
+			break;
+		pte = pmap_ctx_pte_get(ctx, VA_VPN(uva));
+		if ((pte & need) != need || !pmap_kva_present(kva, n, !out))
+			break;
+		if ((pte & mark) != mark)
+			(void)pmap_ctx_pte_update(ctx, VA_VPN(uva), ~0U, mark);
+		if (out) {
+			va = pmap_scratch_get(PTE_PA(pte), (paddr_t)-1);
+			memcpy((char *)va + off, (const void *)kva, n);
+		} else {
+			va = pmap_scratch_get((paddr_t)-1, PTE_PA(pte));
+			memcpy((void *)kva, (const char *)va + PAGE_SIZE + off, n);
+		}
+		pmap_scratch_put(va);
+		uva += n;
+		kva += n;
+		len -= n;
+		done += n;
+	}
+	return done;
+}
+
+static int
+pmap_ucopy_all(vaddr_t uva, vaddr_t kva, size_t len, bool out)
+{
+	size_t n;
+	int error;
+
+	while (len >= PMAP_UCOPY_MIN) {
+		n = pmap_ucopy(uva, kva, len, out);
+		uva += n;
+		kva += n;
+		len -= n;
+		if (len == 0)
+			return 0;
+		/* What stopped it: to the end of that page with moves */
+		n = MIN(len, PAGE_SIZE - (uva & PAGE_MASK));
+		error = out ? copyout_moves((const void *)kva, (void *)uva, n) :
+		    copyin_moves((const void *)uva, (void *)kva, n);
+		if (error)
+			return error;
+		uva += n;
+		kva += n;
+		len -= n;
+	}
+	if (len == 0)
+		return 0;
+	return out ? copyout_moves((const void *)kva, (void *)uva, len) :
+	    copyin_moves((const void *)uva, (void *)kva, len);
+}
+
+int
+copyin(const void *uaddr, void *kaddr, size_t len)
+{
+	if (len < PMAP_UCOPY_MIN)
+		return copyin_moves(uaddr, kaddr, len);
+	return pmap_ucopy_all((vaddr_t)uaddr, (vaddr_t)kaddr, len, false);
+}
+
+int
+copyout(const void *kaddr, void *uaddr, size_t len)
+{
+	if (len < PMAP_UCOPY_MIN)
+		return copyout_moves(kaddr, uaddr, len);
+	return pmap_ucopy_all((vaddr_t)uaddr, (vaddr_t)kaddr, len, true);
+}
+
 /*
  * Device mmap cookie (page frame number) to physical address.
  */

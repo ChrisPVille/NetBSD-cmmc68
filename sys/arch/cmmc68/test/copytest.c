@@ -2,10 +2,13 @@
  * Freestanding copyin()/copyout() test, run as /sbin/init.
  * No libc, no %a5: raw syscalls only.  See README.md.
  *
- * copyin() and copyout() (m68k/m68k/copy.s) reach the process's
- * address space with "moves": the kernel has an address space of its
+ * copyin() and copyout() reach the process's address space with
+ * "moves" (m68k/m68k/copy.s): the kernel has an address space of its
  * own, and the MMU translates a moves with the process's table and
- * checks it as a user access.  This tests the copies and those checks,
+ * checks it as a user access.  From 256 bytes of a page up, the port
+ * instead borrows the process's page into the kernel's table where its
+ * entry allows the access (cmmc68/pmap.c), and has to make the same
+ * checks itself.  This tests the copies and the checks both ways,
  * through read and write on a pipe (write = copyin, read = copyout)
  * and pread on /dev/kmem (copyout):
  *
@@ -66,7 +69,7 @@ int sys_fork(void);
 #define	KTEXT2		(KERN_RODATA + 8 * PAGE) /* more of it; free in this process */
 #define	KDATA		0x180000UL	/* somewhere in the kernel's data */
 
-static int con = -1, bad, p[2], kmem;
+static int con = -1, bad, p[2], q[2], kmem;
 
 static void puts_(const char *s)
 { const char *e = s; while (*e) e++; sys_write(con, s, e - s); }
@@ -219,6 +222,34 @@ resolved(void)
 	    3 * PAGE);
 	if (!same(cow, ref, 3 * PAGE))
 		fail("cow parent data", 0, 0);
+
+	/*
+	 * The same the other way round, with the child alive: the parent's
+	 * entries are there but read-only, which a copy that borrows the
+	 * page has to notice for itself (a missing entry stops anything).
+	 */
+	for (i = 0; i < 3 * PAGE; i++)
+		cow[i] = 0x55;
+	if (sys_pipe2(q, 0) < 0)
+		fail("cow pipe", 0, 0);
+	pid = sys_fork();
+	if (pid == 0) {
+		char c;
+
+		if (sys_read(q[0], &c, 1) != 1)
+			sys_exit(2);
+		for (i = 0; i < 3 * PAGE; i++)
+			if (cow[i] != 0x55)
+				sys_exit(1);
+		sys_exit(0);
+	}
+	want("cow shared out", sys_pread(kmem, cow, 3 * PAGE, 0, 0, KTEXT),
+	    3 * PAGE);
+	if (!same(cow, ref, 3 * PAGE))
+		fail("cow shared data", 0, 0);
+	want("cow go", sys_write(q[1], "x", 1), 1);
+	if (pid < 0 || sys_wait4(pid, &st, 0, 0) != pid || st != 0)
+		fail("cow child saw the parent's copyout", pid, st);
 	puts_("TEST: resolved faults done\r\n");
 }
 
@@ -243,7 +274,26 @@ refused(void)
 	if (i != PAGE)
 		fail("ro changed", i, ro[i]);
 
+	/* and with enough of a page for the copy that borrows it */
+	want("ro out, 1 KB", sys_pread(kmem, ro + 100, 1024, 0, 0, KTEXT),
+	    -EFAULT);
+	want("fresh out, 4000", sys_pread(kmem, hole + PAGE - 2000, 4000, 0,
+	    0, KTEXT), 4000);
+	want("ro in, 1 KB", sys_write(p[1], ro + 100, 1024), 1024);
+	want("ro in read", sys_read(p[0], hole, 1024), 1024);
+	for (i = 0; i < 1024; i++)
+		if (hole[i] != 0x44)
+			break;
+	want("ro in data", i, 1024);
+	for (i = 0; i < PAGE; i++)
+		if (ro[i] != 0x44)
+			break;
+	if (i != PAGE)
+		fail("ro changed by 1 KB", i, ro[i]);
+
 	want("text out", sys_pread(kmem, _start, 64, 0, 0, KTEXT), -EFAULT);
+	want("text out, 512", sys_pread(kmem, _start, 512, 0, 0, KTEXT),
+	    -EFAULT);
 	if (*(unsigned long *)_start != text0)
 		fail("text changed", *(unsigned long *)_start, text0);
 
@@ -254,6 +304,16 @@ refused(void)
 	want("half out", sys_pread(kmem, hole + PAGE - 32, 64, 0, 0, KTEXT),
 	    -EFAULT);
 	want("half in", sys_write(p[1], hole + PAGE - 32, 64), -EFAULT);
+	want("half out, 2 KB", sys_pread(kmem, hole + PAGE - 1024, 2048, 0, 0,
+	    KTEXT), -EFAULT);
+	want("half in, 2 KB", sys_write(p[1], hole + PAGE - 1024, 2048),
+	    -EFAULT);
+	want("hole out, 1 KB", sys_pread(kmem, hole + PAGE + 8, 1024, 0, 0,
+	    KTEXT), -EFAULT);
+	want("past out, 1 KB", sys_pread(kmem, (void *)(USER_END - 512), 1024,
+	    0, 0, KTEXT), -EFAULT);
+	want("past in, 1 KB", sys_write(p[1], (void *)(USER_END - 512), 1024),
+	    -EFAULT);
 
 	/* what the kernel has at an address is not the process's */
 	want("ktext in", sys_write(p[1], (void *)KTEXT2, 64), -EFAULT);
