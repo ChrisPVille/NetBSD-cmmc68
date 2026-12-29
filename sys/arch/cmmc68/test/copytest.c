@@ -57,8 +57,8 @@ int sys_fork(void);
 
 #define	EFAULT		14
 #define	PAGE		4096
-#define	USER_END	0xB00000UL	/* CMMC68_USER_END */
-#define	KTEXT		0xB00000UL	/* kernel text, through /dev/kmem */
+#define	USER_END	0xA00000UL	/* CMMC68_USER_END */
+#define	KTEXT		0xA00000UL	/* kernel text, through /dev/kmem */
 #define	KDATA		0xC10000UL	/* somewhere in the kernel's data */
 
 static int con = -1, bad, p[2], kmem;

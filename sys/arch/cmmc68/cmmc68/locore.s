@@ -57,7 +57,7 @@
 /*
  * CMMC68 memory map: see <machine/cmmc68_mem.h>.
  *   VA 0x000000-0xAFFFFF  user (per MMU context)
- *   VA 0xB00000-0xEFFFFF  kernel: the static image at KERNBASE
+ *   VA 0xA00000-0xEFFFFF  kernel: the static image at KERNBASE
  *                         (text/rodata in MRAM (RO), data/bss in SRAM),
  *                         then dynamic KVA
  *   VA 0xF00000-0xFFFFFF  I/O, identity mapped

@@ -17,7 +17,8 @@
  *   2. Validate the NetBSD MRAM descriptor in the header and (if the
  *      builder recorded them) the kernel and initrd checksums.  A bad
  *      kernel stops the boot; a bad initrd is reported.
- *   3. ~1 s prompt: i = initrd root, r = rootfs root, s = single user,
+ *   3. ~1 s prompt: i = initrd root, r = rootfs root, d = root on the
+ *      first SCSI disk (also when MRAM holds no root image), s = single user,
  *      t = test (the kernel runs its self-tests, /etc/rc checks the
  *      root file system).
  *   4. Copy the kernel .data image from MRAM to SRAM (CMMC68_KDATA_PA).
@@ -273,7 +274,10 @@ code_start:
 2:  cmp.b   #0x73, %d0                      /* 's' */
     bne.s   3f
     or.l    #CMMC68_BOOT_SINGLE, %d7
-3:  cmp.b   #0x74, %d0                      /* 't' */
+3:  cmp.b   #0x64, %d0                      /* 'd' */
+    bne.s   4f
+    or.l    #CMMC68_BOOT_ROOT_DISK, %d7
+4:  cmp.b   #0x74, %d0                      /* 't' */
     bne.s   .Lpick
     or.l    #CMMC68_BOOT_SELFTEST, %d7
 
@@ -281,6 +285,8 @@ code_start:
 .Lpick:
     move.l  BH_INITRD_SIZE(%a6), %d0
     move.l  BH_ROOTFS_SIZE(%a6), %d1
+    btst    #3, %d7                         /* CMMC68_BOOT_ROOT_DISK */
+    bne.s   .Luse_disk
     btst    #0, %d7                         /* CMMC68_BOOT_ROOT_INITRD */
     beq.s   .Ltry_rootfs
     tst.l   %d0
@@ -290,9 +296,19 @@ code_start:
     bne.s   .Luse_rootfs
     tst.l   %d0
     bne.s   .Luse_initrd
-    moveq   #0, %d3                         /* no root image */
+    /*
+     * The root is a disk: asked for, or there is no root image.  With
+     * no image in MRAM at all, the kernel is told that their slots
+     * are free memory.
+     */
+.Luse_disk:
+    or.l    #CMMC68_BOOT_ROOT_DISK, %d7
+    or.l    %d1, %d0
+    bne.s   1f
+    or.l    #CMMC68_BOOT_NO_IMAGE, %d7
+1:  moveq   #0, %d3
     moveq   #0, %d5
-    lea     str_noroot(%pc), %a0
+    lea     str_disk(%pc), %a0
     bra.s   .Lpicked
 .Luse_initrd:
     or.l    #CMMC68_BOOT_ROOT_INITRD, %d7
@@ -414,7 +430,7 @@ code_start:
  * ---------------------------------------------------------------------- */
 map_ctx:
     move.l  #PTW(CMMC68_KERN_VPN), %a0
-    /* kernel text+rodata: VPN 0xB00.. -> MRAM kernel slot, RO+EX */
+    /* kernel text+rodata: VPN 0xA00.. -> MRAM kernel slot, RO+EX */
     move.w  V_KPPN(%a5), %d1
     add.w   #PTE_SRX, %d1
     move.w  V_TEXTPG(%a5), %d2
@@ -529,13 +545,13 @@ str_bad:
 str_load:
     .ascii  "Kernel: copying data, page tables\0"
 str_prompt:
-    .ascii  "Root [i]nitrd [r]ootfs [s]ingle [t]est: \0"
+    .ascii  "Root [i]nitrd [r]ootfs [d]isk [s]ingle [t]est: \0"
 str_initrd:
     .ascii  "initrd\r\n\0"
 str_rootfs:
     .ascii  "rootfs\r\n\0"
-str_noroot:
-    .ascii  "none\r\n\0"
+str_disk:
+    .ascii  "disk\r\n\0"
 str_mmu:
     .ascii  ", MMU \0"
 str_boot:

@@ -357,6 +357,14 @@ main(int argc, char **argv)
 	const struct options_table_entry	*oe;
 	u_int					 i;
 
+#ifdef TMUX_NO_UTF8_LOCALE
+	/*
+	 * A static libc has no multibyte locales (the modules for them
+	 * are loaded with dlopen()): run in the C locale, which is
+	 * enough for a terminal that shows ASCII.
+	 */
+	setlocale(LC_CTYPE, "C");
+#else
 	if (setlocale(LC_CTYPE, "en_US.UTF-8") == NULL &&
 	    setlocale(LC_CTYPE, "C.UTF-8") == NULL) {
 		if (setlocale(LC_CTYPE, "") == NULL)
@@ -365,6 +373,7 @@ main(int argc, char **argv)
 		if (strcasecmp(s, "UTF-8") != 0 && strcasecmp(s, "UTF8") != 0)
 			errx(1, "need UTF-8 locale (LC_CTYPE) but have %s", s);
 	}
+#endif
 
 	setlocale(LC_TIME, "");
 	tzset();

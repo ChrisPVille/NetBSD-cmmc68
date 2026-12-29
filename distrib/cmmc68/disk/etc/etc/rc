@@ -1,0 +1,119 @@
+#!/bin/sh
+#
+# /etc/rc -- start-up of NetBSD/cmmc68 with its root on a SCSI disk
+#
+# init(8) runs this as "sh /etc/rc autoboot"; exit 0 and it starts the
+# gettys of /etc/ttys.  This is one script and not the 130 of a stock
+# /etc/rc.d: every program started costs most of a second at 8 MHz,
+# and sourcing rc.subr for each script took a quarter of an hour.
+#
+# What runs is chosen in /etc/rc.conf (YES or NO, nothing else is
+# looked at), the network is the files a stock NetBSD has
+# (/etc/ifconfig.<if>, /etc/mygate, /etc/resolv.conf), and
+# /etc/rc.local is read at the end.  Each step is named on one line
+# as it starts.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+umask 022
+
+hostname=cmmc68
+syslogd=YES inetd=YES cron=NO lpd=NO
+nfs_client=NO nfs_server=NO nfsd_flags="-n 2"
+timehost=
+. /etc/rc.conf
+
+echo -n "Starting NetBSD/cmmc68:"
+
+# The root is read-only until it is known to be whole.  fsck -p looks
+# at the clean flag first, which is all it does after a tidy shutdown.
+echo -n " fsck"
+fsck -p
+case $? in
+0)	;;
+4)	echo " (root repaired: rebooting)"; reboot -n;;
+*)	echo; echo "fsck failed: fix the disk by hand, then exit"; exit 1;;
+esac
+echo -n " root"
+mount -u -o rw / || exit 1
+echo -n " swap"
+swapctl -A -t noblk >/dev/null 2>&1
+swapctl -A -t blk >/dev/null
+mount -a -t nonfs
+
+# What the last run left behind
+rm -f /var/run/*.pid /var/run/*.sock /var/spool/lock/LCK.* /etc/nologin
+: > /var/run/utmpx
+: > /var/run/utmp
+[ -f /var/log/wtmpx ] || : > /var/log/wtmpx
+[ -f /var/log/lastlogx ] || : > /var/log/lastlogx
+rm -rf /tmp/* /tmp/.[!.]* 2>/dev/null
+chmod 1777 /tmp
+
+# The device name database: ps(1) and login(1) are a third of a second
+# a time slower without it, and it takes some seconds to make, so it
+# is made behind the logins.
+[ /var/run/dev.cdb -nt /dev ] || nice -n 20 dev_mkdb &
+
+echo -n " network"
+hostname "$hostname"
+ifconfig lo0 127.0.0.1
+for _f in /etc/ifconfig.*; do
+	[ -f "$_f" ] || continue
+	_if=${_f##*/ifconfig.}
+	_seen=
+	while read -r _line; do
+		case "$_line" in
+		''|'#'*) continue;;
+		esac
+		if [ -z "$_seen" ]; then
+			ifconfig "$_if" >/dev/null 2>&1 || break
+			_seen=1
+		fi
+		ifconfig "$_if" $_line
+	done < "$_f"
+done
+if [ -s /etc/mygate ]; then
+	read _gate < /etc/mygate && route -q add default "$_gate"
+fi
+
+if [ "$syslogd" = YES ]; then
+	echo -n " syslogd"
+	rm -f /var/run/log
+	syslogd -s
+fi
+if [ -n "$timehost" ]; then
+	echo -n " time"
+	sntp -s "$timehost" >/dev/null 2>&1
+fi
+if [ "$nfs_client" = YES ] || [ "$nfs_server" = YES ]; then
+	echo -n " rpcbind"
+	rpcbind
+fi
+if [ "$nfs_client" = YES ]; then
+	echo -n " nfs"
+	mount -a -t nfs
+fi
+if [ "$nfs_server" = YES ]; then
+	echo -n " mountd nfsd"
+	mountd
+	nfsd $nfsd_flags
+fi
+if [ "$inetd" = YES ]; then
+	echo -n " inetd"
+	inetd
+fi
+if [ "$cron" = YES ]; then
+	echo -n " cron"
+	cron
+fi
+if [ "$lpd" = YES ]; then
+	echo -n " lpd"
+	lpd
+fi
+if [ -f /etc/rc.local ]; then
+	. /etc/rc.local
+fi
+echo " logins"
+date
+exit 0

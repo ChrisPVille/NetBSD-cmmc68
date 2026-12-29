@@ -1,0 +1,2 @@
+# /etc/rc.local -- read by /etc/rc last, before the logins.
+# Announce what you start:  echo -n " name"

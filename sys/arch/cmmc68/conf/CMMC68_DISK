@@ -1,0 +1,15 @@
+#	$NetBSD$
+#
+# CMMC68_DISK -- the kernel for a machine with its root on a SCSI disk
+#
+# CMMC68 with what a root of that size is good for: NFS in both
+# directions.  It boots from MRAM like CMMC68 (mkmram.py without a root
+# image, or the monitor fetching the image from the disk), and with no
+# root image in MRAM the 6 MB of their slots are ordinary memory.
+
+include		"arch/cmmc68/conf/CMMC68"
+
+ident		CMMC68_DISK
+
+file-system	NFS		# Network File System client
+options 	NFSSERVER	# Network File System server

@@ -26,6 +26,7 @@
 
 #include <machine/autoconf.h>
 #include <machine/cpu.h>
+#include <machine/cmmc68_mem.h>
 #include <m68k/m68k.h>
 
 /*
@@ -61,6 +62,10 @@ cpu_configure(void)
 void
 cpu_rootconf(void)
 {
+	extern volatile uint32_t cmmc68_boot_flags;
+
+	if ((cmmc68_boot_flags & CMMC68_BOOT_ROOT_DISK) && rootspec == NULL)
+		rootspec = "sd0a";
 	rootconf();
 }
 

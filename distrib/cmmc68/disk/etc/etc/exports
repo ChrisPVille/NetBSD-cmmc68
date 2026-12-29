@@ -1,0 +1,4 @@
+# /etc/exports -- what the NFS server offers (nfs_server=YES in
+# /etc/rc.conf).  See exports(5).
+#
+#/home -network 192.168.1.0 -mask 255.255.255.0

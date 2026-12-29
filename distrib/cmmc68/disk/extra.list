@@ -1,0 +1,8 @@
+#	$NetBSD$
+#
+# Files from the unpacked sources of ../extra that go onto the disk as
+# they are (the programs are in rebuild.sh).  Left out when the
+# sources have not been fetched.
+#
+# file in ../extra's object directory	installed as		mode
+sc/tutorial.sc				usr/share/sc/tutorial.sc	0444

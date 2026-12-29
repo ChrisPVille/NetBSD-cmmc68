@@ -22,14 +22,16 @@
  * UBC window count is replaced below.
  */
 #define	PGSHIFT		12		/* LOG2(NBPG) */
-#define	KERNBASE	0x00B00000	/* start of kernel virtual */
+#define	KERNBASE	0x00A00000	/* start of kernel virtual */
 
 /*
  * Minimum and maximum sizes of the kernel malloc arena in PAGE_SIZE-sized
  * logical pages (defined before <m68k/param.h>, which otherwise sets its
  * 68010 defaults).
- * CMMC68 kernel VA: 0xB00000-0xEFFFFF (4 MB).  The static kernel image
- * takes ~1 MB of it, leaving ~3 MB of dynamic KVA (the root image
+ * CMMC68 kernel VA: 0xA00000-0xEFFFFF (5 MB).  The static kernel image
+ * takes ~1.2 MB of it (1.4 MB with NFS, CMMC68_DISK), leaving ~3.8 MB
+ * of dynamic KVA (it was 4 MB in all until the root on a SCSI disk,
+ * whose kernel came up with 12 KB of it free; the root image
  * in MRAM is read by physical address and takes none), split as:
  *   kmem arena (pools, kmem)  1728 KB    ~570 KB used at an idle login
  *   exec_map (NCARGS)           64 KB    (ARG_MAX, <sys/syslimits.h>)

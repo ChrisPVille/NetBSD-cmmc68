@@ -144,8 +144,8 @@
 /*
  * Virtual address space.
  *
- *   0x000000 - 0xAFFFFF  user (per-context), 11 MB
- *   0xB00000 - 0xEFFFFF  kernel, 4 MB.  The static image (text/rodata in
+ *   0x000000 - 0x9FFFFF  user (per-context), 10 MB
+ *   0xA00000 - 0xEFFFFF  kernel, 5 MB.  The static image (text/rodata in
  *                        MRAM, data/bss in SRAM) is linked at
  *                        CMMC68_KERNBASE; dynamic KVA is the rest of
  *                        the range, above the image.  The budget is in
@@ -155,12 +155,12 @@
  * The root image in MRAM has no permanent mapping: md(4) reads it a
  * page at a time through the pmap's scratch slots (MEMORY_DISK_PHYS).
  */
-#define	CMMC68_KVA_START	0xB00000	/* == CMMC68_KERNBASE */
-#define	CMMC68_KVA_VPN		0xB00
-#define	CMMC68_KERNBASE		0xB00000
-#define	CMMC68_KERN_VPN		0xB00
+#define	CMMC68_KVA_START	0xA00000	/* == CMMC68_KERNBASE */
+#define	CMMC68_KVA_VPN		0xA00
+#define	CMMC68_KERNBASE		0xA00000
+#define	CMMC68_KERN_VPN		0xA00
 #define	CMMC68_KVA_END		0xF00000
-#define	CMMC68_USER_END		0xB00000	/* == CMMC68_KVA_START */
+#define	CMMC68_USER_END		0xA00000	/* == CMMC68_KVA_START */
 
 /*
  * Kernel physical placement: text+rodata stay in the MRAM kernel slot
@@ -196,6 +196,8 @@
 #define	CMMC68_BOOT_ROOT_INITRD	0x01		/* root is the initrd slot */
 #define	CMMC68_BOOT_SINGLE	0x02		/* boot single user */
 #define	CMMC68_BOOT_SELFTEST	0x04		/* run the crypto self-tests */
+#define	CMMC68_BOOT_ROOT_DISK	0x08		/* root is the first SCSI disk (sd0a) */
+#define	CMMC68_BOOT_NO_IMAGE	0x10		/* MRAM holds no root image: its slots are free memory */
 
 /* ------------------------------------------------------------------ */
 /*

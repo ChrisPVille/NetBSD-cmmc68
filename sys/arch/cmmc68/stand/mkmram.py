@@ -36,7 +36,7 @@
 # Usage:
 #   mkmram.py --boot boot.bin --kernel netbsd --kernel-bin netbsd.bin
 #             [--initrd initrd.fs] [--rootfs rootfs.fs]
-#             [--default-root rootfs|initrd] [--single]
+#             [--default-root rootfs|initrd|disk] [--single]
 #             [--no-checksum] [--out DIR]
 #
 
@@ -129,7 +129,7 @@ def main():
     ap.add_argument("--kernel-bin", required=True, help="netbsd.bin")
     ap.add_argument("--initrd", help="initrd.fs")
     ap.add_argument("--rootfs", help="rootfs.fs")
-    ap.add_argument("--default-root", choices=("rootfs", "initrd"),
+    ap.add_argument("--default-root", choices=("rootfs", "initrd", "disk"),
                     default="rootfs",
                     help="root used when no key is pressed at the boot "
                          "prompt (falls back to whichever is present)")
@@ -234,12 +234,14 @@ def main():
     initrd = load_fs(a.initrd, d["MRAM_INITRD_SIZE"], "initrd")
     rootfs = load_fs(a.rootfs, d["MRAM_ROOTFS_SIZE"], "rootfs")
     if not initrd and not rootfs:
-        sys.stderr.write("mkmram: warning: no root image; the kernel will "
-                         "ask for a root device\n")
+        sys.stderr.write("mkmram: no root image: the root is the first "
+                         "SCSI disk (sd0a)\n")
 
     flags = 0
     if a.default_root == "initrd":
         flags |= d["CMMC68_BOOT_ROOT_INITRD"]
+    if a.default_root == "disk":
+        flags |= d["CMMC68_BOOT_ROOT_DISK"]
     if a.single:
         flags |= d["CMMC68_BOOT_SINGLE"]
 

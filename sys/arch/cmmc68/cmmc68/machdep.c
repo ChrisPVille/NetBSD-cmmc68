@@ -433,6 +433,12 @@ machine_init(void)
 		boothowto |= RB_SINGLE;
 	if (cmmc68_boot_flags & CMMC68_BOOT_SELFTEST)
 		selftest_requested = 1;
+	/*
+	 * Root on the first SCSI disk: the bootloader was asked for it,
+	 * or found no root image in MRAM.  cpu_rootconf() names it.
+	 */
+	if (cmmc68_boot_flags & CMMC68_BOOT_ROOT_DISK)
+		md_is_root = 0;
 
 #ifdef MEMORY_DISK_DYNAMIC
 	/*

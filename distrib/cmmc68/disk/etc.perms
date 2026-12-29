@@ -1,0 +1,17 @@
+#	$NetBSD$
+#
+# Modes and owners of the files of etc/ that are not 0644 root:wheel,
+# and the directories to make (a name that ends in "/").
+#
+# path			mode	owner	group
+etc/rc			0644	root	wheel
+etc/rc.local		0644	root	wheel
+etc/rc.shutdown		0644	root	wheel
+etc/exports		0644	root	wheel
+home/			0755	root	wheel
+var/www/		0755	root	wheel
+etc/dma/dma.conf		0644	root	mail
+etc/dma/auth.conf	0640	root	mail
+var/spool/dma/		2775	root	mail
+var/db/mountdtab	0644	root	wheel
+var/empty/		0555	root	wheel

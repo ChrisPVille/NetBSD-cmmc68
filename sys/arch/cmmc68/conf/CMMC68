@@ -25,7 +25,7 @@ maxusers	2
 
 # Process limit.  The pmap does not cap it (user page tables live in the
 # 128 MMU contexts, stolen LRU when exhausted); kernel VA does.  The
-# kernel has 4 MB of it, and a process costs ~16 KB of kmem plus an
+# kernel has 5 MB of it, and a process costs ~16 KB of kmem plus an
 # 8 KB u-area.  40 keeps fork failing with EAGAIN before kernel VA
 # runs out; measured in the emulator (see include/param.h for the
 # budget, and sysctl machdep.kva_free / machdep.kmem_free).
@@ -158,4 +158,4 @@ options		PIPE_SOCKETPAIR
 config		netbsd root on ? type ? dumps on none
 
 # Make options
-makeoptions	TEXTADDR="0x00B00000"
+makeoptions	TEXTADDR="0x00A00000"

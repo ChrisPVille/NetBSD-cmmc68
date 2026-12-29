@@ -1,0 +1,4 @@
+NetBSD/cmmc68, root on disk.
+
+  /etc/rc.conf      what starts at boot      /etc/inetd.conf   network services
+  /etc/ifconfig.le0 the Ethernet address     /etc/exports      NFS

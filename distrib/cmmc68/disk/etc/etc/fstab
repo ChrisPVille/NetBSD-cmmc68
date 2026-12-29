@@ -1,0 +1,8 @@
+# /etc/fstab -- root on the first SCSI disk
+#
+# noatime: reading a file does not write to the disk.
+/dev/sd0a	/	ffs	rw,noatime	1 1
+/dev/sd0b	none	swap	sw		0 0
+#/dev/sd0e	/home	ffs	rw,noatime	1 2
+#/dev/cd0a	/cdrom	cd9660	ro,noauto	0 0
+#server:/export	/mnt	nfs	rw,noauto,-T	0 0

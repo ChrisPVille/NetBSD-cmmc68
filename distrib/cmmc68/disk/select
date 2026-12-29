@@ -1,0 +1,74 @@
+#	$NetBSD$
+#
+# What of the installed tree (DESTDIR) goes onto the disk.  Everything
+# does, except what a rule here takes out:
+#
+#	- pattern	reason
+#	+ pattern	(in again, after a wider "-")
+#
+# A pattern is a shell pattern for the path, without the leading "./",
+# and also stands for everything below it.  The last rule that
+# matches a file decides.  The reason is the heading the files get in
+# report.txt, so the same words put files under one heading.
+#
+# Not here: programs too large for the address space.  mkroot.py
+# measures them and leaves them out by itself.
+
+# Start-up: etc/rc of this directory replaces the stock scripts
+- etc/rc.d		the stock start-up scripts (a quarter of an hour at 8 MHz; etc/rc here instead)
+- etc/rc.subr		the stock start-up scripts (a quarter of an hour at 8 MHz; etc/rc here instead)
+- etc/rc.conf.d		the stock start-up scripts (a quarter of an hour at 8 MHz; etc/rc here instead)
+- etc/defaults/rc.conf	the stock start-up scripts (a quarter of an hour at 8 MHz; etc/rc here instead)
+
+# Kerberos: no KDC to ask, and each static program is 4 to 5 MB
+- usr/bin/kinit		Kerberos (Heimdal)
+- usr/bin/klist		Kerberos (Heimdal)
+- usr/bin/kdestroy	Kerberos (Heimdal)
+- usr/bin/kpasswd	Kerberos (Heimdal)
+- usr/bin/kvno		Kerberos (Heimdal)
+- usr/bin/kgetcred	Kerberos (Heimdal)
+- usr/bin/kcc		Kerberos (Heimdal)
+- usr/bin/kswitch	Kerberos (Heimdal)
+- usr/bin/gsstool	Kerberos (Heimdal)
+- usr/bin/string2key	Kerberos (Heimdal)
+- usr/bin/verify_krb5_conf	Kerberos (Heimdal)
+- usr/bin/krb5-config	Kerberos (Heimdal)
+- usr/bin/hxtool	Kerberos (Heimdal)
+- usr/bin/compile_et	Kerberos (Heimdal)
+- usr/sbin/kadmin	Kerberos (Heimdal)
+- usr/sbin/kdc		Kerberos (Heimdal)
+- usr/sbin/kstash	Kerberos (Heimdal)
+- usr/sbin/kdigest	Kerberos (Heimdal)
+- usr/sbin/kimpersonate	Kerberos (Heimdal)
+- usr/sbin/kcm		Kerberos (Heimdal)
+- usr/sbin/ktutil	Kerberos (Heimdal)
+- usr/sbin/iprop-log	Kerberos (Heimdal)
+- usr/sbin/hprop	Kerberos (Heimdal)
+- usr/libexec/kadmind	Kerberos (Heimdal)
+- usr/libexec/kpasswdd	Kerberos (Heimdal)
+- usr/libexec/digest-service	Kerberos (Heimdal)
+- usr/libexec/ipropd-master	Kerberos (Heimdal)
+- usr/libexec/ipropd-slave	Kerberos (Heimdal)
+- usr/libexec/hpropd	Kerberos (Heimdal)
+- usr/libexec/kdc	Kerberos (Heimdal)
+- etc/kerberosV		Kerberos (Heimdal)
+- var/heimdal		Kerberos (Heimdal)
+
+# For a build machine, not for this one
+- usr/tests		the test suite (4,700 files)
+- usr/libdata/debug	debugging information of the libraries
+- usr/lib/*_p.a		libraries for profiling
+- stand			kernel modules (the kernel loads none)
+
+# Hardware this machine has none of
+- usr/share/wscons	for a display and a keyboard
+- usr/share/keymaps	for a display and a keyboard
+- etc/wscons.conf	for a display and a keyboard
+- etc/bluetooth		for a display and a keyboard
+- rescue			one 8.6 MB program under 140 names for repairs when the shared libraries are broken: there are none here, and it is too large to run
+- usr/bin/atf-*		tools of the test suite
+- usr/libexec/atf-check	tools of the test suite
+- usr/bin/kyua		tools of the test suite
+- usr/libexec/kyua-*	tools of the test suite
+- usr/share/atf		tools of the test suite
+- usr/share/kyua		tools of the test suite

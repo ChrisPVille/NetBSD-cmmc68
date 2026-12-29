@@ -23,7 +23,7 @@
  * not limited by the pmap.  Reverse mappings are kept in PV lists
  * hanging off struct vm_page_md.
  *
- * Kernel VA (0xB00000-0xFFFFFF) must look the same in every context the
+ * Kernel VA (0xA00000-0xFFFFFF) must look the same in every context the
  * kernel may run in.  It is split into:
  *
  *   static   [KERNBASE, kernel_static_end) and I/O 0xF00000-0xFFFFFF.
@@ -103,8 +103,8 @@ void	md_phys_read(void *, paddr_t, size_t);
 #define	VA_VPN(va)	(((vaddr_t)(va) >> PGSHIFT) & 0xFFF)
 #define	PTE_PA(pte)	((paddr_t)((pte) & PTE_PPN) << PGSHIFT)
 
-#define	KVPN0		CMMC68_KVA_VPN			/* 0xB00 */
-#define	NKPTE		(0x1000 - KVPN0)		/* VPN 0xB00-0xFFF */
+#define	KVPN0		CMMC68_KVA_VPN			/* 0xA00 */
+#define	NKPTE		(0x1000 - KVPN0)		/* VPN 0xA00-0xFFF */
 #define	USER_NPTE	(CMMC68_USER_END >> PGSHIFT)	/* VPN 0x000-0xAFF */
 /* Hardware contexts in use; CMMC68_PMAP_NCTX (2..128) lowers it to test stealing */
 #ifdef CMMC68_PMAP_NCTX
@@ -164,6 +164,7 @@ vaddr_t	kernel_static_end;	/* end of the bootloader's static kernel map */
 
 /* Bootloader handoff (locore.s) */
 extern volatile uint32_t cmmc68_image_pa;
+extern volatile uint32_t cmmc68_boot_flags;
 
 /*
  * Lowest and highest physical address managed by UVM.  Nothing in the
@@ -178,7 +179,7 @@ struct pmap_physrange {
 };
 static u_int	pmap_nphysseg;		/* segments given to UVM */
 
-/* Authoritative kernel PTEs for VPN 0xB00-0xFFF */
+/* Authoritative kernel PTEs for VPN 0xA00-0xFFF */
 static uint16_t	pmap_kshadow[NKPTE];
 static u_int	pmap_kdyn_vpn;		/* first dynamic VPN, above the image */
 static u_int	pmap_khi_top;		/* 1 + highest dynamic VPN set */
@@ -706,7 +707,10 @@ pmap_ram_init(void)
 	const struct pmap_physrange resv[] = {
 		{ CMMC68_MRAM_PA,
 #if CMMC68_MRAM_FREE_TO_UVM
-		  cmmc68_image_pa + MRAM_FREE_OFF
+		  /* with no root image in MRAM, their slots are free too */
+		  cmmc68_image_pa +
+		  ((cmmc68_boot_flags & CMMC68_BOOT_NO_IMAGE) ?
+		  MRAM_KERN_OFF + MRAM_KERN_SIZE : MRAM_FREE_OFF)
 #else
 		  CMMC68_MRAM_PA + CMMC68_MRAM_SIZE
 #endif

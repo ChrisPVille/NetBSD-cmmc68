@@ -64,7 +64,7 @@ the emulator's models only.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
-  copy-on-write. Up to 40 processes (`NPROC`, set by the 4 MB of kernel
+  copy-on-write. Up to 40 processes (`NPROC`, set by the 5 MB of kernel
   address space and by RAM); after that, fork fails with EAGAIN.
 - Multi-user boot to a login on the console and on the serial card's
   second line (`ttyd1`, enabled in `etc/etc.cmmc68/ttys`), both at
@@ -138,7 +138,7 @@ boundaries from the kernel ELF. It fills in the bootloader header
 and refuses images that
 don't fit their slot. Useful options:
 
-- `--default-root initrd|rootfs`
+- `--default-root initrd|rootfs|disk`
 - `--single`
 - `--no-checksum`
 
@@ -225,9 +225,9 @@ capacity, so MRAM is spent on read-mostly data.
 
 ```
 0x000000 ┌──────────────────────────────────┐
-         │ User space (per process)         │ 11 MB (VM_MAXUSER_ADDRESS)
-0xB00000 ├──────────────────────────────────┤ ← USRSTACK, KERNBASE
-         │ Kernel image, then dynamic VA    │ 4 MB
+         │ User space (per process)         │ 10 MB (VM_MAXUSER_ADDRESS)
+0xA00000 ├──────────────────────────────────┤ ← USRSTACK, KERNBASE
+         │ Kernel image, then dynamic VA    │ 5 MB
 0xF00000 ├──────────────────────────────────┤
          │ I/O, identity mapped, sup. RW    │ 1 MB
 0xFFFFFF └──────────────────────────────────┘
@@ -247,18 +247,25 @@ shared UVM and genfs files; see "Boot time" in
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
-| 0xB00000-0xC03FFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xC04000-0xC21FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xC22000-0xC25FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xC26000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xA00000-0xB03FFF | MRAM kernel slot | text + rodata (supervisor RO) |
+| 0xB04000-0xB21FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
+| 0xB22000-0xB25FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0xB26000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
 | 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
 
 (Addresses are for the current kernel; `mkmram.py` prints them.)
 
-The kernel has 4 MB of address space. The image takes about 1.16 MB
-(140 KB of it is the network code), which leaves about 2.8 MB of
+The kernel has 5 MB of address space. The image takes about 1.16 MB
+(140 KB of it is the network code; 1.4 MB for `CMMC68_DISK`, which
+has NFS), which leaves about 3.8 MB of
 dynamic VA, and every page the kernel allocates
-needs an address there. New contexts copy only the kernel PTEs in use
+needs an address there. It was 4 MB until the root on a SCSI disk:
+that kernel, with all 13 MB of RAM to manage and a disk's buffers,
+came up with 12 KB of it free, and the first `fork` slept for ever
+waiting for more. The megabyte came from the programs, which have 10
+MB instead of 11. The boundary is `CMMC68_KERNBASE` in
+`cmmc68_mem.h`, and `kern.ldscript`, `Makefile.cmmc68` and the
+`TEXTADDR` of the config repeat it. New contexts copy only the kernel PTEs in use
 (tracked by a high-water mark).
 
 | Part of the dynamic VA | Size |
@@ -313,7 +320,9 @@ machdep.kmem_free = 1032
 machdep.selftest = 0
 ```
 
-(KB; this is an idle login, with the DMA card and without the floppy
+(KB; this is an idle login of the MRAM root when the kernel had 4 MB,
+so `kva_free` is 1 MB more now; the disk root's idle login has 828
+and 728. With the DMA card and without the floppy
 card, which takes 20 KB more of kernel_map for its buffer.) The budget is in `include/param.h`. Other
 knobs: `MAXPHYS` / `MAXBSIZE` are 16 KB (FFS blocks > 16 KB can't be
 mounted).
@@ -331,9 +340,9 @@ Programs link at 0x1000; page 0 is an unmapped NULL guard.
 0x001000  text, data, bss; brk() grows up
           +1 MB gap (CMMC68_MMAP_GAP), then the first mmap
           ...  mmap arena
-0xA00000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
+0x900000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
           accessible (DFLSSIZ); 64 KB guard below it
-0xB00000  USRSTACK
+0xA00000  USRSTACK
 ```
 
 `VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`, so
@@ -413,7 +422,8 @@ process limit.
       bad kernel stops the boot), then the initrd checksum (0.76 s;
       `Initrd: checksum MISMATCH` is a warning, because the rootfs
       may be what is wanted).
-   3. Gives a ~1.5 s prompt: `[i]nitrd [r]ootfs [s]ingle [t]est`. `t`
+   3. Gives a ~1.5 s prompt: `[i]nitrd [r]ootfs [d]isk [s]ingle [t]est`
+      (`d`: the root is `sd0a`, see "Root on a SCSI disk"). `t`
       is a test boot, for an image as built or a machine in doubt:
       see "Test boot" below.
    4. Copies the kernel .data image to SRAM 0x800000.
@@ -574,6 +584,67 @@ a tmpfs too (about 12 KB), so that login and pty users can change a
 node's owner and mode. `rcinit` fills it from `/etc/dev`, a second set of
 nodes that the image build makes from the same device list. A
 read-write mount of md0 fails with EROFS.
+
+### Root on a SCSI disk
+
+`distrib/cmmc68/disk` makes a third root, for a disk: not a choice of
+programs but as much of NetBSD as the machine can run, read-write,
+with swap. 583 MB, of which 493 MB are used, 11,100 files and 673
+programs.
+
+```bash
+nbmake-cmmc68 -C distrib/cmmc68/extra fetch     # once: sc, dma, popa3d, lrzsz
+nbmake-cmmc68 -C distrib/cmmc68/disk            # root.fs and report.txt
+./build.sh -U -u -m cmmc68 kernel=CMMC68_DISK   # the kernel with NFS
+mkmram.py --boot boot.bin --kernel netbsd --kernel-bin netbsd.bin --out img
+mkdisk.py --image img/cmmc68-mram.bin --root root.fs --out disk.img [--swap 32] [--size MB]
+```
+
+- **What is in it** is what `build.sh distribution` installed
+  (`DESTDIR`), less what the rules in `select` leave out (the test
+  suite, Kerberos, libraries for profiling, `/rescue`, the stock
+  `rc.d`), less the programs that cannot run. `mkroot.py` measures
+  each program (text, data and bss) against the user address space
+  less 1 MB of stack and 1 MB of heap, 8 MB, and leaves out what is
+  larger: `gdb`, 9.3 MB. `report.txt` in the object directory lists
+  what is in, by size, and what is out, with the reason.
+- **Built again** (`rebuild.sh`) without Kerberos and TLS, because
+  every program is static and carried all of both: `login`, `su`,
+  `passwd`, `telnet`, `telnetd`, `syslogd`, `httpd` (4 MB each before,
+  0.6 MB after), and `tmux`, which wants a UTF-8 locale that a static
+  libc cannot load and is built to do without (`TMUX_NO_UTF8_LOCALE`).
+- **From outside the tree** (`../extra`, fetched by checksum): `sc`
+  the spreadsheet, `dma` the mail transfer agent (it is `sendmail`,
+  see `/etc/mailer.conf`; no daemon, local mailboxes and remote
+  delivery, a queue in `/var/spool/dma`), `popa3d` the POP3 server,
+  `lrz`/`lsz`. And one from inside: `distrib/cmmc68/smtpd`, 400 lines,
+  takes mail from the network for inetd and hands it to `sendmail`;
+  it relays only for the addresses in `/etc/mail/relay-from`.
+- **Start-up** is one script, `/etc/rc`, with its switches in
+  `/etc/rc.conf`: fsck, swap, network (`/etc/ifconfig.le0`,
+  `/etc/mygate`), syslogd, NFS client and server, inetd, cron, lpd.
+  The 130 scripts of the stock `rc.d` had not finished after a
+  quarter of an hour at 8 MHz.
+- **Services** in `/etc/inetd.conf`: telnet, ftp, http (bozohttpd,
+  pages in `/var/www`), smtp, pop3, finger, daytime, time. None of
+  them is encrypted, and root has no password: a machine for a
+  private network.
+- **The disk**: `mkdisk.py` puts the boot image's header in sector 0
+  and the image at 64 KB, where the monitor's `boot scsi` finds it, a
+  NetBSD label in sector 2, the root in `a` at 2 MB, swap in `b`, and
+  what is left in `e`, unformatted. The image is the one for MRAM
+  without a root: its bootloader finds no root image and passes
+  `CMMC68_BOOT_ROOT_DISK`, which makes the root `sd0a`, and
+  `CMMC68_BOOT_NO_IMAGE`, which gives the 6 MB root slot of MRAM to
+  UVM as free memory (13.4 MB free at boot). The same image
+  can be written to MRAM, so that only the root comes from the disk.
+
+Not there: a C compiler. The tree's gcc is not built for the m68000
+(a static `cc1` is far larger than a program can be here), and the m68k
+backend of pcc (`external/bsd/pcc`) writes 68020 and 68881
+instructions. `as`, `ld`, `make`, `lex`, `yacc`, `rcs` and `cvs` are
+there. Nor `apropos`: its index is made by `makemandb` on the machine,
+which has not been tried (`man` itself works).
 
 ## Console
 

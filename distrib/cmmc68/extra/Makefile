@@ -13,6 +13,12 @@
 #
 #	lrz, lsz	X/Y/ZMODEM file transfer	(GPL 2)
 #
+# and for the root on a SCSI disk (../disk) as well:
+#
+#	sc		spreadsheet			(public domain)
+#	dma		mail transfer agent		(BSD)
+#	popa3d		POP3 server			(free use)
+#
 # Each subdirectory has a makefile that builds from the unpacked
 # sources, and where the program needs one, a config.h written for
 # NetBSD in place of the one its configure script would make.
