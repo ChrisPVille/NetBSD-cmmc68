@@ -61,17 +61,27 @@
  *
  * Referenced and modified
  * -----------------------
- * The card sets PTE_REF in an entry on every cycle through it that
- * does not fault and PTE_MOD on every such write, and never clears
- * them.  A page's state is those bits over all of its mappings, plus
- * what was collected into mdpg_attrs when a mapping was removed.
- * Entries are changed with interrupts masked where a bit the card
- * sets in between could be lost.
+ * The card has neither bit and never writes an entry.  A page's state
+ * is in mdpg_attrs, and comes from faults:
  *
- * One fault comes from this: the write half of a TAS on a writable
- * page whose PTE_MOD is clear (the card writes the bits back once in
- * a bus cycle, and that cycle began as a read).  pmap_fault() sets
- * the bit and the instruction runs again.
+ *  - Modified.  PTE_RW is in an entry only while the page is known to
+ *    be modified.  A mapping that may be written while the page is not
+ *    has PTE_WANTW in its place: the first write is a bus error, and
+ *    pmap_fault() notes Modified, puts PTE_RW there and lets the
+ *    instruction run again.  A page entered because of a write (zero
+ *    fill, copy on write: nearly all of them) is modified from the
+ *    start, and so is one the kernel maps writable for itself.
+ *    pmap_clear_modify() turns PTE_RW back into PTE_WANTW.
+ *
+ *  - Referenced.  A page is referenced when it is entered because of
+ *    an access.  pmap_clear_reference() takes PTE_M from its mappings
+ *    and leaves PTE_WANTM, the next access is a bus error, and
+ *    pmap_fault() puts PTE_M back.  Wired mappings are left alone.  A
+ *    mapping entered ahead of any access (fault-ahead) does not make
+ *    its page referenced until then.
+ *
+ * An entry with PTE_WANTM is a mapping like any other to the rest of
+ * this file: PTE_PRESENT() is the test, not PTE_M.
  *
  * Concurrency: uniprocessor, no kernel preemption.  Interrupt handlers
  * only use pmap_kenter_pa/pmap_kremove (unmanaged) and the scratch
@@ -177,7 +187,9 @@ static u_int	pmap_cur_ctx;		/* context of the running process */
 static volatile u_int pmap_window_ctx;	/* context in the control register */
 static u_int	pmap_ctx_clock;		/* LRU stamp source */
 static u_int	pmap_ctx_steals;
-u_int		pmap_tas_faults;	/* see pmap_fault(); test/mmutest.c reads it */
+u_int		pmap_soft_faults;	/* see pmap_fault(); test/mmutest.c reads it */
+
+#define	PTE_PRESENT(pte)	(((pte) & (PTE_M | PTE_WANTM)) != 0)
 
 /* Scratch slots (2 pages each) at the top of KVA */
 static vaddr_t	pmap_scratch_va;
@@ -251,25 +263,20 @@ pmap_ctx_pte_get(u_int ctx, u_int vpn)
 
 /*
  * Replace an entry: the new one is (old & keep) | set, or exactly
- * `set' with keep 0.  Returns the old one.  Interrupts are masked
- * across the read and the write, so that PTE_MOD and PTE_REF as the
- * card last wrote them are in what is returned and, if kept, in the
- * new entry: an interrupt handler's cycle through a kernel mapping in
- * between would set them in the table and not in our copy.
+ * `set' with keep 0.  Returns the old one.  Nothing else writes the
+ * entry in between: the card never does, and an interrupt handler has
+ * entries of its own (pmap_kenter_pa(), the scratch slots).
  */
 static uint32_t
 pmap_ctx_pte_update(u_int ctx, u_int vpn, uint32_t keep, uint32_t set)
 {
 	uint32_t pte;
 	u_int prev;
-	int s;
 
-	s = splhigh();
 	prev = pmap_window(ctx);
 	pte = PTW[vpn];
 	PTW[vpn] = (pte & keep) | set;
 	pmap_window_done(prev);
-	splx(s);
 	return pte;
 }
 
@@ -323,12 +330,33 @@ pmap_pte_get(pmap_t pm, vaddr_t va)
 	return pmap_ctx_pte_get(PM_CTX(pm), VA_VPN(va));
 }
 
-/* What the card recorded in an entry, as PMAP_ATTR_* */
-static inline u_int
-pmap_pte_attrs(uint32_t pte)
+/*
+ * An access to the page of an entry: what PTE_WANTM and PTE_WANTW were
+ * waiting for is done, and the page's state noted.  Returns the entry
+ * as it is afterwards, changed or not.
+ */
+static uint32_t
+pmap_pte_touch(u_int ctx, u_int vpn, uint32_t pte, bool write)
 {
-	return ((pte & PTE_REF) ? PMAP_ATTR_REF : 0) |
-	    ((pte & PTE_MOD) ? PMAP_ATTR_MOD : 0);
+	struct vm_page_md *md;
+	uint32_t clr = 0, set = 0;
+
+	if (pte & PTE_WANTM) {
+		clr |= PTE_WANTM;
+		set |= PTE_M;
+	}
+	if (write && (pte & PTE_WANTW)) {
+		clr |= PTE_WANTW;
+		set |= PTE_RW;
+	}
+	if (set == 0)
+		return pte;
+	if ((md = pmap_pa_to_md(PTE_PA(pte))) != NULL)
+		md->mdpg_attrs |= PMAP_ATTR_REF |
+		    ((set & PTE_RW) ? PMAP_ATTR_MOD : 0);
+	(void)pmap_ctx_pte_update(ctx, vpn, ~clr, set);
+	pmap_soft_faults++;
+	return (pte & ~clr) | set;
 }
 
 /* ------------------------------------------------------------------ */
@@ -362,8 +390,8 @@ pmap_pv_find(struct vm_page_md *md, pmap_t pm, vaddr_t va)
 
 /*
  * Remove the mapping at va from pm, if there is one: invalidate the
- * entry, fix the statistics, and for a managed page keep what the
- * card recorded and free the PV entry.
+ * entry, fix the statistics, and for a managed page free the PV
+ * entry.
  */
 static void
 pmap_remove_mapping(pmap_t pm, vaddr_t va)
@@ -375,7 +403,7 @@ pmap_remove_mapping(pmap_t pm, vaddr_t va)
 	if (!pmap_has_ctx(pm))
 		return;
 	pte = pmap_ctx_pte_update(PM_CTX(pm), VA_VPN(va), 0, PTE_INVALID);
-	if ((pte & PTE_M) == 0)
+	if (!PTE_PRESENT(pte))
 		return;
 	pm->pm_stats.resident_count--;
 
@@ -385,44 +413,31 @@ pmap_remove_mapping(pmap_t pm, vaddr_t va)
 	pv = pmap_pv_unlink(md, pm, va);
 	if (pv == NULL)
 		return;		/* e.g. a pmap_kenter_pa mapping */
-	md->mdpg_attrs |= pmap_pte_attrs(pte);
 	if (pv->pv_va & PV_WIRED)
 		pm->pm_stats.wired_count--;
 	pool_put(&pmap_pv_pool, pv);
 }
 
 /*
- * Clear flag bits in every mapping of a managed page; returns what the
- * card had recorded in them (PMAP_ATTR_*).
+ * In every mapping of a managed page that has one of the flags `test':
+ * take `clr' away and put `set' there.  Wired mappings are passed over
+ * if asked.
  */
-static u_int
-pmap_pv_clear(struct vm_page_md *md, uint32_t bits)
+static void
+pmap_pv_change(struct vm_page_md *md, uint32_t test, uint32_t clr,
+    uint32_t set, bool skip_wired)
 {
 	struct pmap_pv *pv;
-	u_int attrs = 0;
-	uint32_t pte;
 
 	for (pv = md->mdpg_pvlist; pv != NULL; pv = pv->pv_next) {
-		if (!pmap_has_ctx(pv->pv_pmap))
+		if (!pmap_has_ctx(pv->pv_pmap) ||
+		    (skip_wired && (pv->pv_va & PV_WIRED)))
 			continue;
-		pte = pmap_ctx_pte_update(PM_CTX(pv->pv_pmap),
-		    VA_VPN(pv->pv_va), ~bits, 0);
-		attrs |= pmap_pte_attrs(pte);
+		if (pmap_ctx_pte_get(PM_CTX(pv->pv_pmap),
+		    VA_VPN(pv->pv_va)) & test)
+			(void)pmap_ctx_pte_update(PM_CTX(pv->pv_pmap),
+			    VA_VPN(pv->pv_va), ~clr, set);
 	}
-	return attrs;
-}
-
-/* What the card has recorded over the mappings of a managed page. */
-static u_int
-pmap_pv_attrs(struct vm_page_md *md)
-{
-	struct pmap_pv *pv;
-	u_int attrs = 0;
-
-	for (pv = md->mdpg_pvlist; pv != NULL; pv = pv->pv_next)
-		attrs |= pmap_pte_attrs(pmap_pte_get(pv->pv_pmap,
-		    PV_VA(pv)));
-	return attrs;
 }
 
 /* Remove every mapping of a managed page. */
@@ -478,7 +493,7 @@ pmap_fpu_grant(void)
 		pmap_fpu_revoke();
 		(void)pmap_ctx_pte_update(pmap_cur_ctx, CMMC68_FPU_UVPN, 0,
 		    pmap_mkpte(CMMC68_FPU_PA, VM_PROT_READ | VM_PROT_WRITE,
-		    true) | PTE_MOD | PTE_REF);
+		    true));
 		pmap_fpu_ctx = pmap_cur_ctx;
 	}
 	splx(s);
@@ -884,22 +899,24 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 	npte = pmap_mkpte(pa, prot, !kernel);
 
 	/*
-	 * `flags' has the access that brought us here, if any.  Record
-	 * it now: a page wired for I/O (uvm_vslock()) is then written
-	 * through another mapping or by the DMA card, which this entry
-	 * will not see.  Setting PTE_MOD here also spares the fault of a
-	 * TAS as first write.  A page that is not managed has nobody to
-	 * ask about the bits: set them both.
+	 * `flags' has the access that brought us here, if any, and that
+	 * is where Referenced and Modified come from (the top of this
+	 * file).  A page wired for I/O (uvm_vslock()) is then written
+	 * through another mapping or by the DMA card, which no entry
+	 * sees: the write in `flags' is all there is.  The kernel's own
+	 * writable mappings make the page modified at once: a write of
+	 * the kernel's can come from anywhere, an interrupt included,
+	 * and is not made to fault first.  Otherwise a page that is not
+	 * yet modified gets PTE_WANTW for PTE_RW.
 	 */
 	md = pmap_pa_to_md(pa);
-	if (md == NULL) {
-		npte |= PTE_MOD | PTE_REF;
-	} else if (flags & VM_PROT_WRITE) {
-		md->mdpg_attrs |= PMAP_ATTR_MOD | PMAP_ATTR_REF;
-		npte |= PTE_MOD | PTE_REF;
-	} else if (flags & VM_PROT_ALL) {
-		md->mdpg_attrs |= PMAP_ATTR_REF;
-		npte |= PTE_REF;
+	if (md != NULL) {
+		if ((flags & VM_PROT_WRITE) || (kernel && (npte & PTE_RW)))
+			md->mdpg_attrs |= PMAP_ATTR_MOD | PMAP_ATTR_REF;
+		else if (flags & VM_PROT_ALL)
+			md->mdpg_attrs |= PMAP_ATTR_REF;
+		if ((npte & PTE_RW) && !(md->mdpg_attrs & PMAP_ATTR_MOD))
+			npte = (npte & ~PTE_RW) | PTE_WANTW;
 	}
 
 	if (!kernel && PM_CTX(pm) == 0)
@@ -907,7 +924,7 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 	ctx = PM_CTX(pm);
 
 	opte = pmap_ctx_pte_get(ctx, vpn);
-	if (opte & PTE_M) {
+	if (PTE_PRESENT(opte)) {
 		if ((opte & PTE_PPN) == (npte & PTE_PPN)) {
 			/* Same page: protection and/or wiring change */
 			if (md != NULL &&
@@ -917,8 +934,7 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 					pm->pm_stats.wired_count++;
 				}
 			}
-			(void)pmap_ctx_pte_update(ctx, vpn,
-			    PTE_MOD | PTE_REF, npte);
+			(void)pmap_ctx_pte_update(ctx, vpn, 0, npte);
 			return 0;
 		}
 		pmap_remove_mapping(pm, va);
@@ -971,7 +987,7 @@ pmap_remove(pmap_t pm, vaddr_t sva, vaddr_t eva)
 	for (va = sva; va < eva; va += PAGE_SIZE) {
 		if (!kernel && pm->pm_stats.resident_count == 0)
 			break;
-		if (PTW[VA_VPN(va)] & PTE_M)
+		if (PTE_PRESENT(PTW[VA_VPN(va)]))
 			pmap_remove_mapping(pm, va);
 	}
 	pmap_window_done(prev);
@@ -993,7 +1009,7 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 	 * next fault.
 	 */
 	if ((prot & VM_PROT_WRITE) == 0)
-		take |= PTE_RW;
+		take |= PTE_RW | PTE_WANTW;
 	if ((prot & VM_PROT_EXECUTE) == 0)
 		take |= PTE_EX;
 	if (take == 0)
@@ -1008,7 +1024,7 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 	prev = pmap_window(PM_CTX(pm));
 	for (va = trunc_page(sva); va < eva; va += PAGE_SIZE) {
 		pte = PTW[VA_VPN(va)];
-		if ((pte & PTE_M) != 0 && (pte & take) != 0)
+		if (PTE_PRESENT(pte) && (pte & take) != 0)
 			(void)pmap_ctx_pte_update(PM_CTX(pm), VA_VPN(va),
 			    ~take, 0);
 	}
@@ -1020,9 +1036,9 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
  * cycle is a bus error and the reason is in the entry.  Three cases
  * are settled here, the rest is UVM's:
  *
- *   - A write to a page that is mapped writable.  The card refuses
- *     that once: the write half of a TAS on a page whose PTE_MOD is
- *     clear (see the top of this file).  Set it and run the cycle
+ *   - The entry was waiting for this access: PTE_WANTM for any, or
+ *     PTE_WANTW for a write (Referenced and Modified, the top of this
+ *     file).  Note it, give the entry its flag and run the cycle
  *     again.
  *
  *   - A read fault on a page that is mapped but has no PTE_EX can
@@ -1046,19 +1062,24 @@ pmap_fault(struct vm_map *map, vaddr_t va, vm_prot_t ftype)
 
 	if (pm == pmap_kernel() ? pmap_is_kva(va) :
 	    (PM_CTX(pm) != 0 && va < VM_MAXUSER_ADDRESS)) {
-		pte = pmap_ctx_pte_get(PM_CTX(pm), VA_VPN(va));
+		uint32_t was;
+
+		was = pmap_ctx_pte_get(PM_CTX(pm), VA_VPN(va));
+		pte = pmap_pte_touch(PM_CTX(pm), VA_VPN(va), was,
+		    (ftype & VM_PROT_WRITE) != 0);
 		if ((pte & PTE_M) == 0)
 			;
 		else if (ftype & VM_PROT_WRITE) {
-			if ((pte & (PTE_RW | PTE_MOD)) == PTE_RW) {
-				(void)pmap_ctx_pte_update(PM_CTX(pm),
-				    VA_VPN(va), ~0, PTE_MOD | PTE_REF);
-				pmap_tas_faults++;
-				return 0;
-			}
 			if (pte & PTE_RW)
-				return EFAULT;
-		} else if ((pte & PTE_EX) == 0)
+				return pte != was ? 0 : EFAULT;
+		} else if (pte != was)
+			/*
+			 * It was waiting for an access.  If this one is
+			 * a fetch from a page without PTE_EX, it faults
+			 * once more and is then told apart below.
+			 */
+			return 0;
+		else if ((pte & PTE_EX) == 0)
 			ftype = VM_PROT_EXECUTE;
 		else
 			return EFAULT;
@@ -1079,7 +1100,7 @@ pmap_extract(pmap_t pm, vaddr_t va, paddr_t *pap)
 			return false;
 	}
 	pte = pmap_pte_get(pm, va);		/* kernel: its VA and the I/O space */
-	if ((pte & PTE_M) == 0)
+	if (!PTE_PRESENT(pte))
 		return false;
 	if (pap != NULL)
 		*pap = PTE_PA(pte) | (va & PAGE_MASK);
@@ -1094,7 +1115,7 @@ pmap_unwire(pmap_t pm, vaddr_t va)
 	uint32_t pte;
 
 	pte = pmap_pte_get(pm, trunc_page(va));
-	if ((pte & PTE_M) == 0)
+	if (!PTE_PRESENT(pte))
 		return;
 	md = pmap_pa_to_md(PTE_PA(pte));
 	if (md == NULL)
@@ -1130,7 +1151,7 @@ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 {
 	KASSERT(pmap_is_kva(va));
 	(void)pmap_ctx_pte_update(0, VA_VPN(va), 0,
-	    pmap_mkpte(pa, prot, false) | PTE_MOD | PTE_REF);
+	    pmap_mkpte(pa, prot, false));
 }
 
 void
@@ -1157,7 +1178,8 @@ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
 	if (prot & VM_PROT_WRITE)
 		return;
 	if (prot & (VM_PROT_READ | VM_PROT_EXECUTE))
-		(void)pmap_pv_clear(md, PTE_RW);
+		pmap_pv_change(md, PTE_RW | PTE_WANTW, PTE_RW | PTE_WANTW, 0,
+		    false);
 	else
 		pmap_pv_remove_all(md);
 }
@@ -1166,8 +1188,10 @@ bool
 pmap_clear_modify(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
-	u_int attrs = md->mdpg_attrs | pmap_pv_clear(md, PTE_MOD);
+	u_int attrs = md->mdpg_attrs;
 
+	/* the next write through any of its mappings is to be seen */
+	pmap_pv_change(md, PTE_RW, PTE_RW, PTE_WANTW, false);
 	md->mdpg_attrs = attrs & ~PMAP_ATTR_MOD;
 	return (attrs & PMAP_ATTR_MOD) != 0;
 }
@@ -1176,8 +1200,10 @@ bool
 pmap_clear_reference(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
-	u_int attrs = md->mdpg_attrs | pmap_pv_clear(md, PTE_REF);
+	u_int attrs = md->mdpg_attrs;
 
+	/* and so is the next access, except through a wired mapping */
+	pmap_pv_change(md, PTE_M, PTE_M, PTE_WANTM, true);
 	md->mdpg_attrs = attrs & ~PMAP_ATTR_REF;
 	return (attrs & PMAP_ATTR_REF) != 0;
 }
@@ -1187,8 +1213,6 @@ pmap_is_modified(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
 
-	if ((md->mdpg_attrs & PMAP_ATTR_MOD) == 0)
-		md->mdpg_attrs |= pmap_pv_attrs(md);
 	return (md->mdpg_attrs & PMAP_ATTR_MOD) != 0;
 }
 
@@ -1197,8 +1221,6 @@ pmap_is_referenced(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
 
-	if ((md->mdpg_attrs & PMAP_ATTR_REF) == 0)
-		md->mdpg_attrs |= pmap_pv_attrs(md);
 	return (md->mdpg_attrs & PMAP_ATTR_REF) != 0;
 }
 
@@ -1222,7 +1244,7 @@ pmap_scratch_get(paddr_t dst, paddr_t src)
 	prev = pmap_window(0);
 	if (dst != (paddr_t)-1)
 		PTW[VA_VPN(va)] = pmap_mkpte(dst, VM_PROT_READ | VM_PROT_WRITE,
-		    false) | PTE_MOD | PTE_REF;
+		    false);
 	if (src != (paddr_t)-1)
 		PTW[VA_VPN(va) + 1] = pmap_mkpte(src, VM_PROT_READ, false);
 	pmap_window_done(prev);
@@ -1314,8 +1336,8 @@ md_phys_read(void *dst, paddr_t src, size_t len)
  *  - the kernel's end must be mapped too, writable for copyin.  It can
  *    be pageable memory, and a fault on it could sleep, after which the
  *    borrowed page may be somebody else's;
- *  - Referenced, and Modified for copyout, are set in the process's
- *    entry, which the card would have done in the moves cycle.
+ *  - an entry of the process's that is waiting for this access
+ *    (PTE_WANTM, PTE_WANTW) is given it here, as its fault would.
  *
  * Nothing between the look at the two tables and the end of the copy
  * sleeps, and nothing that runs from an interrupt changes a process's
@@ -1349,7 +1371,6 @@ static size_t
 pmap_ucopy(vaddr_t uva, vaddr_t kva, size_t len, bool out)
 {
 	const uint32_t need = PTE_M | PTE_U | (out ? PTE_RW : 0);
-	const uint32_t mark = PTE_REF | (out ? PTE_MOD : 0);
 	const u_int ctx = pmap_cur_ctx;
 	size_t done = 0, off, n;
 	uint32_t pte;
@@ -1365,10 +1386,10 @@ pmap_ucopy(vaddr_t uva, vaddr_t kva, size_t len, bool out)
 		if (n < PMAP_UCOPY_MIN)
 			break;
 		pte = pmap_ctx_pte_get(ctx, VA_VPN(uva));
+		if (pte & PTE_U)
+			pte = pmap_pte_touch(ctx, VA_VPN(uva), pte, out);
 		if ((pte & need) != need || !pmap_kva_present(kva, n, !out))
 			break;
-		if ((pte & mark) != mark)
-			(void)pmap_ctx_pte_update(ctx, VA_VPN(uva), ~0U, mark);
 		if (out) {
 			va = pmap_scratch_get(PTE_PA(pte), (paddr_t)-1);
 			memcpy((char *)va + off, (const void *)kva, n);

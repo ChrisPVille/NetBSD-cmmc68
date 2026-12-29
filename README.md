@@ -290,8 +290,9 @@ clearing, and copied with `memcpy` at 19 cycles a long word. That is
 done only where nothing can fault: the process's entry must be mapped,
 user, and writable for `copyout`, and the kernel's end must be mapped
 as well, because it can be pageable memory and a fault there could
-sleep while the page is borrowed. The kernel sets Referenced and
-Modified in the process's entry itself. Everything else (a page not
+sleep while the page is borrowed. An entry of the process's that is
+waiting for its first write or next access (below) is given it here.
+Everything else (a page not
 yet there, copy-on-write, a read-only page, short copies, strings)
 goes through `moves` as before, a page at a time, which resolves the
 fault or returns EFAULT. `test/copytest.c` checks both ways; it fails
@@ -487,18 +488,30 @@ software page tables:
   a value the register does not have yet.
 - **PV lists** (from a pool) track every managed mapping, for
   page_protect and remove and to find a page's entries.
-- **Referenced and modified** are the card's bits over all mappings
-  of a page, plus what was collected when a mapping was removed.
-  Pages are mapped with the protection they are to have; there are no
-  faults to emulate the bits.
+- **Referenced and modified** are the pmap's own: the card has neither
+  bit and never writes an entry (the card's design dropped them on
+  2026-12-29; they made it too dense to route). Two of the entry's
+  spare flags stand in. A mapping that may be written, of a page not
+  yet modified, has `PTE_WANTW` in place of the write flag: the first
+  write is a bus error that `pmap_fault()` settles by noting Modified
+  and setting the flag. A page entered because of a write (zero fill,
+  copy on write: nearly all) is modified from the start, and so is
+  one the kernel maps writable for itself. To ask again, UVM calls
+  `pmap_clear_modify()`, which turns the write flags back. Referenced
+  is noted when a page is entered because of an access;
+  `pmap_clear_reference()` takes the mapped flag from the page's
+  mappings and leaves `PTE_WANTM`, and the next access is a bus error
+  that puts it back. Both are asked for only when memory is short:
+  from reset through the system workloads of `test/perf.py` the pmap
+  takes a handful of these faults, and `test/pagetest.py` is the test
+  where they run.
 - **Faults** (`pmap_fault()`). The shared `trap()` only knows read
   and write faults, so three cases are settled by looking at the
   entry. A read fault on a mapped page can only be a fetch from a page
   without EX: UVM is asked for execute access, which ends in SIGSEGV
-  or in the page being entered again with EX. A write fault on a page
-  that is mapped writable with MOD clear is the write half of a `tas`
-  (the card writes its bits once in a bus cycle, and a `tas` cycle
-  starts as a read): MOD is set and the instruction runs again. A
+  or in the page being entered again with EX. A fault on an entry that was
+  waiting for the access (`PTE_WANTM`, `PTE_WANTW`) gives it its flag
+  and runs the instruction again. A
   fault that the entry allows was not the MMU's: nothing answered at
   the physical address, and the process gets a signal instead of
   faulting for ever.

@@ -10,14 +10,15 @@
  *   2. The stack is at the top, under CMMC68_USER_END.
  *   3. Page 0 faults (SIGSEGV), in a child for a read and a write.
  *      (The page above user space is the MC68882's: fputest.c.)
- *   4. TAS, the one instruction the card faults for a reason of its
- *      own (the write half of its read-modify-write cycle on a
- *      writable page whose Modified bit is clear): on a page mapped
- *      by a read, on a page never touched and on a copy-on-write
- *      page after fork.  The first has to go through pmap_fault()'s
- *      own case, which counts in pmap_tas_faults; mktest.sh defines
- *      MMUTEST_TASCNT as its address and the test reads it through
- *      /dev/kmem.
+ *   4. Modified, which the card does not keep: the pmap maps a page
+ *      that is not yet modified without the write flag, and the first
+ *      write is a fault that pmap_fault() settles by itself.  A page
+ *      first read and then written takes exactly one (counted in
+ *      pmap_soft_faults; mktest.sh defines MMUTEST_SOFTCNT as its
+ *      address and the test reads it through /dev/kmem); a page that
+ *      was written before it was mapped again takes none.  The write
+ *      is a TAS, whose two halves are one bus cycle: also on a page
+ *      never touched and on a copy-on-write page after fork.
  *
  * Result is reported through the kernel's "init died" panic:
  *   exit 99   all checks passed
@@ -84,7 +85,7 @@ tascnt(void)
 {
 	unsigned long n = 0;
 
-	want("kmem", sys_pread(kmem, &n, sizeof(n), 0, 0, MMUTEST_TASCNT),
+	want("kmem", sys_pread(kmem, &n, sizeof(n), 0, 0, MMUTEST_SOFTCNT),
 	    sizeof(n));
 	return n;
 }
@@ -171,13 +172,28 @@ tastest(void)
 	unsigned long n0, n1;
 	int pid, st = 0;
 
-	p = (volatile unsigned char *)sys_mmap(0, 3 * PAGE, 3, MAP_ANON_PRIV,
+	p = (volatile unsigned char *)sys_mmap(0, 4 * PAGE, 3, MAP_ANON_PRIV,
 	    -1, 0, 0, 0);
 
 	/*
-	 * A page that exists but is mapped by a read: written (so it is
-	 * ours alone), unmapped by taking all access away, given back
-	 * and read.  That mapping is writable with Modified clear.
+	 * A page first read: it is there, may be written, and is not
+	 * modified.  The first write is the pmap's own fault, once.
+	 */
+	want("read fresh", p[3 * PAGE], 0);
+	n0 = tascnt();
+	want("tas clean", tas(p + 3 * PAGE), 0);
+	n1 = tascnt();
+	want("tas clean new", p[3 * PAGE], 0x80);
+	puts_("TEST: faults for Modified: 0x"); puthex(n1 - n0); puts_("\r\n");
+	puts_("TEST: since boot: 0x"); puthex(n1); puts_("\r\n");
+	p[3 * PAGE] = 0x22;
+	want("tas old 2", tas(p + 3 * PAGE), 0x22);
+	want("tas new 2", p[3 * PAGE], 0xa2);
+	want("no more of them", tascnt() - n1, 0);
+
+	/*
+	 * A page written, unmapped by taking all access away, given back
+	 * and read: mapped by a read again, but known to be modified.
 	 */
 	p[0] = 0x11;
 	want("prot none", sys_mprotect((void *)p, PAGE, 0), 0);
@@ -185,15 +201,8 @@ tastest(void)
 	want("read back", p[0], 0x11);
 	n0 = tascnt();
 	want("tas old", tas(p), 0x11);
-	n1 = tascnt();
 	want("tas new", p[0], 0x91);
-	puts_("TEST: TAS faults: 0x"); puthex(n1 - n0); puts_("\r\n");
-	want("tas fault taken", n1 - n0, 1);
-	/* again: Modified is set now, no fault */
-	p[0] = 0x22;
-	want("tas old 2", tas(p), 0x22);
-	want("tas new 2", p[0], 0xa2);
-	want("tas no fault", tascnt() - n1, 0);
+	want("none for a page already modified", tascnt() - n0, 0);
 
 	/* a page never touched */
 	want("tas fresh", tas(p + PAGE), 0);

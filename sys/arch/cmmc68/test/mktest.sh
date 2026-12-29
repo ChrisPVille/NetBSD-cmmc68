@@ -53,9 +53,9 @@ if grep -q KERN_RODATA "$SRC"; then
 	    awk '$3 == "__rodata_start" { print $1 }')"
 fi
 # mmutest.c reads the pmap's count of TAS faults.
-if grep -q MMUTEST_TASCNT "$SRC"; then
-	DEFS=-DMMUTEST_TASCNT=0x$($T-nm "$KB/netbsd" |
-	    awk '$3 == "pmap_tas_faults" { print $1 }')
+if grep -q MMUTEST_SOFTCNT "$SRC"; then
+	DEFS=-DMMUTEST_SOFTCNT=0x$($T-nm "$KB/netbsd" |
+	    awk '$3 == "pmap_soft_faults" { print $1 }')
 fi
 $T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
     -static -fno-builtin -Wl,-Ttext-segment=0x1000 \

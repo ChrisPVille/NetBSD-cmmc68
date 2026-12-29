@@ -22,11 +22,12 @@
  * top byte reads zero.  The flag byte is byte 1 of the long word, so
  * a byte write there changes the flags and leaves the page number.
  *
- * The card sets PTE_REF in every cycle that does not fault and PTE_MOD
- * in every such write, and never clears them.
+ * The card never writes an entry: it has no Referenced and no Modified
+ * bit.  Flags 0x10 to 0x80 are storage, and the pmap keeps the two in
+ * software with two of them (cmmc68/pmap.c).
  */
-#define	PTE_REF		0x00800000	/* referenced (set by the card) */
-#define	PTE_MOD		0x00400000	/* modified (set by the card) */
+#define	PTE_WANTM	0x00200000	/* software: PTE_M at the next access */
+#define	PTE_WANTW	0x00100000	/* software: PTE_RW at the first write */
 #define	PTE_EX		0x00080000	/* program space cycles allowed */
 #define	PTE_RW		0x00040000	/* writes allowed */
 #define	PTE_U		0x00020000	/* user cycles allowed */
