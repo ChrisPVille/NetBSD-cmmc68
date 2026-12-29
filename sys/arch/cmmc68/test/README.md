@@ -11,7 +11,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `mktest.sh` | Compiles a test into a 512 KB FFS root and wraps it in an MRAM image. For `perftest.c` it also builds `/sbin/fptest`, linked with libm and libgcc from the distribution build, and `/sbin/fptest882`, linked with libfp882 (`../fp882`, built with GNU make) ahead of them. A test that includes `fp882.h` is linked with libfp882 and its self-test |
 | `pmaptest.c` | fork/COW/context-steal stress test. Exit N < 200 = pass, where N = children forked in round 1 (it should stop at NPROC - 3) |
 | `memtest.c` | Out-of-memory test: a child maps anonymous memory until the kernel kills it, three times. Exit 103 = pass |
-| `kmemtest.c` | `/dev/mem` and `/dev/kmem` access checks: the kernel image and RAM can be read, kernel text cannot be written, and device space, the monitor ROM and unmapped addresses are refused. `mktest.sh` passes it the address of a kernel `.data` word. Exit 77 = pass |
+| `kmemtest.c` | `/dev/mem` and `/dev/kmem` access checks: the kernel image (from rodata on: text is not in `/dev/kmem`) and RAM can be read, kernel rodata cannot be written, and device space, the monitor ROM and unmapped addresses are refused. `mktest.sh` passes it the address of a kernel `.data` word. Exit 77 = pass |
 | `nxtest.c` | No-execute test: children call a two-byte function placed in `.data`, on the stack and in mmap'd memory with and without `PROT_EXEC`, including permission added and removed with `mprotect`. Exit 66 = pass. |
 | `mmutest.c` | What the MMU card gives the port: fixed mappings from 64 KB to the page under the stack, at addresses the kernel uses for itself, and 12 MB in one piece; the stack at the top of the 16 MB; SIGSEGV on page 0; and `tas` on a page mapped by a read (the one fault the card raises for its own reason, counted in `pmap_tas_faults`, which `mktest.sh` gives the test the address of), on a page never touched and on a copy-on-write page. Exit 99 = pass
 | `copytest.c` | `copyin`/`copyout` test (the shared `moves` routines of `m68k/m68k/copy.s`), through a pipe and `/dev/kmem`: data at every alignment of source and destination; faults that must be resolved (pages never touched, copy-on-write after fork); faults that must fail with EFAULT and change nothing (read-only page, program text, unmapped page); and the two address spaces (an address the kernel has mapped and the process has not is refused, a page of the process at the address of kernel text is the process's, a buffer that runs past the end of user space or wraps is refused). Exit 44 = pass |
@@ -120,6 +120,17 @@ table is now the limit, and kernel VA still is not. The "memory"
 phase does not get to its limit any more: a holder takes longer to
 fill its 128 KB than the test waits before it starts the next one,
 and the table is full first.
+
+With the new MMU card (16 MB for the kernel, its text in a context of
+its own), a 5 MB kmem arena and the process limit sized from RAM (58
+here; 2026-12-29): 9.2 MB of kernel_map and 4.1 MB of kmem are free at
+the idle start and never less than 8.7 and 3.2 MB; 3 users inside the
+probe limit as before (4: 123 s); fork fails at 52 sleeping processes
+(57 in the table) with 68 KB of RAM free, so RAM and the table now run
+out together; the memory phase stops at 48 holders with the table
+full. Nothing was killed. With `-sdram` and `BALLAST_KB=0` (limit 250)
+fork fails at 202 sleeping processes and neither RAM nor kernel VA is
+short.
 
 Before the layout change (eight runs on 2026-12-23) RAM ran out
 first: 2 users, 20 KB free at 24 sleeping processes, the statistics

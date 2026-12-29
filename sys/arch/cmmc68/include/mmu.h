@@ -6,7 +6,7 @@
  *
  * A complete table of 4096 entries for each of 128 contexts, in SRAM
  * on the card: there is no table walk and no TLB.  Supervisor cycles
- * are translated by context 0, user cycles by the context in the
+ * are translated by context 0 (data) or 1 (program), user cycles by the context in the
  * control register.  The CPU reads and writes the table of the
  * register's context through the window at CMMC68_MMU_PTW, a long word
  * for each page.

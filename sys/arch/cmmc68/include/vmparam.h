@@ -29,9 +29,10 @@
  * VA 0x000000-0xFFEFFF  the program
  * VA 0xFFF000-0xFFFFFF  the FPU card, for the LWP that owns it
  *
- * Kernel (context 0):
- * VA 0x010000-0xEFFFFF  the static image at KERNBASE (text/rodata in
- *                       MRAM, data/bss in SRAM), then dynamic KVA
+ * Kernel (context 0; its text is in context 1 only):
+ * VA 0x010000-0xEFFFFF  dynamic KVA where text is linked, the rest of
+ *                       the static image (rodata in MRAM, data/bss in
+ *                       SRAM), then dynamic KVA
  * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped)
  */
 

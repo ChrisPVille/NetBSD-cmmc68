@@ -76,8 +76,8 @@
  *                      flags << 16 | page number (<machine/mmu.h>)
  *   0xFC4001           control register, write only: enable | context
  *   0xFCFFFF           the card's identifier
- * Supervisor cycles are translated by context 0 whatever the register
- * holds; user cycles (and moves with a user function code) by the
+ * Supervisor cycles are translated by context 0 (data) or 1 (program)
+ * whatever the register holds; user cycles (and moves with a user function code) by the
  * register's context.
  */
 #define	CMMC68_IO_VA		0xF00000
@@ -88,6 +88,14 @@
 #define	CMMC68_MMU_CTX_MASK	0x7F
 #define	CMMC68_MMU_IDENT	0xFCFFFF	/* reads CMMC68_ID_MMU */
 #define	CMMC68_NCONTEXTS	128
+/*
+ * Supervisor cycles do not use the context register: a data cycle is
+ * translated by context 0 and a program cycle (opcodes, extension
+ * words, PC-relative operands) by context 1.  Processes have the rest.
+ */
+#define	CMMC68_CTX_KDATA	0
+#define	CMMC68_CTX_KTEXT	1
+#define	CMMC68_CTX_USER		2	/* the first of a process */
 /*
  * Card slots: a card is in any slot of the pool of its size, where its
  * jumpers put it, and says what it is in the last byte of the slot
@@ -157,7 +165,7 @@
 /* ------------------------------------------------------------------ */
 /*
  * Virtual address spaces: the kernel has one of 16 MB (MMU context 0,
- * all supervisor cycles) and every process another (its own context).
+ * and context 1 for what it fetches) and every process another (its own context).
  *
  * Kernel:
  *   0x000000 - 0x00FFFF  nothing, so that a null pointer faults

@@ -46,6 +46,12 @@ if grep -q KMEMTEST_DATA "$SRC"; then
 	DEFS=-DKMEMTEST_DATA=0x$($T-nm "$KB/netbsd" |
 	    awk '$3 == "cmmc68_boot_flags" { print $1 }')
 fi
+# Where the kernel's rodata starts: the lowest address of the image that
+# /dev/kmem has (text is not mapped where data cycles go).
+if grep -q KERN_RODATA "$SRC"; then
+	DEFS="$DEFS -DKERN_RODATA=0x$($T-nm "$KB/netbsd" |
+	    awk '$3 == "__rodata_start" { print $1 }')"
+fi
 # mmutest.c reads the pmap's count of TAS faults.
 if grep -q MMUTEST_TASCNT "$SRC"; then
 	DEFS=-DMMUTEST_TASCNT=0x$($T-nm "$KB/netbsd" |

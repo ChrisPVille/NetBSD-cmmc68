@@ -9,7 +9,9 @@
  * Hardware model
  * --------------
  * The MMU holds a complete table of 4096 entries for each of 128
- * contexts.  A supervisor cycle is translated by context 0 whatever
+ * contexts.  A supervisor cycle is translated by context 0 (a data
+ * cycle) or context 1 (a program cycle: opcodes, extension words,
+ * PC-relative operands) whatever
  * the control register holds; a user cycle, and a "moves" with a user
  * function code, by the register's context.  The CPU reads and writes
  * the table of the register's context through the window at
@@ -18,7 +20,13 @@
  *   context 0      the kernel: its own 16 MB, of which it uses
  *                  [KERNBASE, VM_MAX_KERNEL_ADDRESS) and the I/O space
  *                  above that, identity mapped by the bootloader
- *   contexts 1-127 user pmaps, allocated on demand, stolen LRU when
+ *   context 1      the kernel's text, at the addresses it is linked
+ *                  at, and the monitor's ROM and SRAM: built by the
+ *                  bootloader and never changed.  Text is not mapped
+ *                  in context 0, so its addresses there are dynamic
+ *                  KVA like any other (the kernel must not read its
+ *                  text as data: no jump tables, see conf/CMMC68)
+ *   contexts 2-127 user pmaps, allocated on demand, stolen LRU when
  *                  all are in use (a stolen pmap simply loses its
  *                  non-wired mappings and refaults them)
  *
@@ -142,6 +150,8 @@ vaddr_t	kernel_static_end;	/* end of the bootloader's static kernel map */
 /* VA -> PA inside the static SRAM part of the kernel */
 #define	KDATA_VTOP(va)	((paddr_t)((vaddr_t)(va) - kernel_data_va) + \
 			    kernel_data_pa)
+
+extern char etext[];
 
 /* Bootloader handoff (locore.s) */
 extern volatile uint32_t cmmc68_image_pa;
@@ -506,7 +516,7 @@ pmap_ctx_steal(void)
 	struct pmap *victim = NULL, *pm;
 	u_int ctx, best = 0;
 
-	for (ctx = 1; ctx < NCTX; ctx++) {
+	for (ctx = CMMC68_CTX_USER; ctx < NCTX; ctx++) {
 		pm = pmap_ctx_owner[ctx];
 		if (pm == NULL || ctx == pmap_cur_ctx ||
 		    pm->pm_stats.wired_count != 0)
@@ -532,7 +542,7 @@ pmap_ctx_alloc(pmap_t pm)
 	u_int ctx, vpn, prev;
 
 	KASSERT(pm != pmap_kernel() && PM_CTX(pm) == 0);
-	for (ctx = 1; ctx < NCTX; ctx++)
+	for (ctx = CMMC68_CTX_USER; ctx < NCTX; ctx++)
 		if (pmap_ctx_owner[ctx] == NULL)
 			break;
 	if (ctx == NCTX)
@@ -564,7 +574,10 @@ pmap_bootstrap1(vaddr_t kend)
 	extern char __data_start[];
 	vaddr_t kend_r = m68k_round_page(kend);
 
-	/* the bootloader left the control register at context 0 */
+	CTASSERT(NCTX > CMMC68_CTX_USER);
+
+	/* the bootloader left the control register at context 0, where
+	 * text is still mapped (pmap_bootstrap2() takes it out) */
 	kernel_text_pa = PTE_PA(PTW[CMMC68_KERN_VPN]);
 	kernel_data_va = (vaddr_t)__data_start;
 	kernel_data_pa = PTE_PA(PTW[VA_VPN(kernel_data_va)]);
@@ -719,12 +732,26 @@ pmap_bootstrap2(void)
 	virtual_end = VM_MAX_KERNEL_ADDRESS - PMAP_NSCRATCH * 2 * PAGE_SIZE;
 	pmap_scratch_va = virtual_end;
 
-	/* Drop the bootloader's map of itself, below the kernel */
+	/*
+	 * The bootloader mapped text and rodata in both of the kernel's
+	 * contexts, not knowing where one ends.  Text is fetched and
+	 * never read: it stays in context 1 only, and its addresses in
+	 * context 0 are free (cpu_startup() gives them to kernel_map).
+	 * Rodata is read and never fetched.  The bootloader's map of
+	 * itself, below the kernel, goes from both.
+	 */
+	for (i = 0; i < VA_VPN(etext); i++)
+		PTW[i] = PTE_INVALID;
+	pmap_ctx_load(CMMC68_CTX_KTEXT);
 	for (i = 0; i < CMMC68_KERN_VPN; i++)
 		PTW[i] = PTE_INVALID;
+	for (i = VA_VPN(etext); i < VA_VPN(kernel_static_end); i++)
+		PTW[i] = PTE_INVALID;
 
-	pmap_ctx_owner[0] = pmap_kernel();
-	pmap_ctx_clean[0] = 1;
+	pmap_ctx_owner[CMMC68_CTX_KDATA] = pmap_kernel();
+	pmap_ctx_clean[CMMC68_CTX_KDATA] = 1;
+	pmap_ctx_owner[CMMC68_CTX_KTEXT] = pmap_kernel();	/* never given out */
+	pmap_ctx_clean[CMMC68_CTX_KTEXT] = 1;
 	pmap_cur_ctx = 0;
 	pmap_ctx_load(0);
 

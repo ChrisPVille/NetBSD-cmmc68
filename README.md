@@ -66,8 +66,10 @@ the emulator's models only.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
-  copy-on-write. Up to 40 processes (`NPROC`, set by the kernel's
-  memory arena and by RAM); after that, fork fails with EAGAIN.
+  copy-on-write. Up to 250 processes (`NPROC`), fewer on a machine
+  with less RAM (one for 128 KB: 58 with the root in MRAM, 106 with
+  the root on a disk, 250 with the SDRAM card); after that, fork fails
+  with EAGAIN.
 - Multi-user boot to a login on the console and on the serial card's
   second line (`ttyd1`, enabled in `etc/etc.cmmc68/ttys`), both at
   38400 baud.
@@ -228,22 +230,48 @@ capacity, so MRAM is spent on read-mostly data.
 ## Virtual Address Space
 
 4 KB pages, and two address spaces of 16 MB: the kernel's and the
-running process's. The MMU translates supervisor cycles with context 0
-and user cycles with the process's context, so the same number is a
-different place in each.
+running process's. The MMU translates supervisor cycles with contexts
+0 and 1 and user cycles with the process's context, so the same number
+is a different place in each.
+
+The kernel's own space is two tables. What the CPU fetches (opcodes,
+extension words, PC-relative operands) goes through context 1, every
+other supervisor cycle through context 0. The kernel's text is mapped
+in context 1 only, so the 1.1 MB of addresses it is linked at are
+ordinary dynamic kernel memory to a data cycle: the kernel's code
+costs it no address space. Rodata, data, bss and everything dynamic
+are in context 0 only, and cannot be run.
 
 ```
-          Kernel (context 0)                    Process (its context)
+          Kernel (context 0, data)              Process (its context)
 0x000000 ┌─────────────────────────────┐       ┌─────────────────────────────┐
          │ unmapped (null pointers)    │       │ unmapped (null pointers)    │
 0x010000 ├─────────────────────────────┤ 0x1000├─────────────────────────────┤
-         │ Kernel image, then          │       │ text, data, heap, mmap,     │
-         │ dynamic VA: 15 MB           │       │ stack: 16 MB less two pages │
+         │ Dynamic VA (text's numbers),│       │ text, data, heap, mmap,     │
+         │ rodata, data, bss, then     │       │ stack: 16 MB less two pages │
+         │ dynamic VA: 15 MB           │       │                             │
 0xF00000 ├─────────────────────────────┤       │                             │
          │ I/O, identity mapped        │0xFFF000├────────────────────────────┤
 0xFFFFFF └─────────────────────────────┘       │ FPU card, for its owner     │
                                                └─────────────────────────────┘
 ```
+
+Context 1 has the kernel's text at 0x010000 and the monitor's ROM and
+SRAM at 0xFE0000 (the kernel restarts through the ROM, and the
+monitor's MFP interrupt handlers stay in use), and nothing else. Three
+things follow from text being out of reach of data cycles:
+
+- The kernel is compiled with `-fno-jump-tables`. The compiler puts a
+  `switch` table in text and reads it with an absolute address, a data
+  cycle; without the option the first `switch` with a table faults.
+  (PC-relative reads are program cycles and would be fine.) It costs
+  400 bytes of text. Assembly must not keep data in `.text` either;
+  none does.
+- `/dev/kmem` does not have the text: the image as it sees it starts at
+  `etext`. `/dev/mem` has it, in the MRAM kernel slot.
+- A fetch by the kernel from an address that is not in context 1 is a
+  bug, not a page fault (`buserr10`), and there are no loadable
+  modules: their code would have to be mapped there.
 
 The kernel reaches a process's memory with `moves` (`copyin`,
 `copyout` and the rest of the shared `m68k/m68k/copy.s`): the MMU
@@ -277,9 +305,11 @@ follows text by its offset in the MRAM image.)
 
 The kernel has 15 MB of address space. The image takes about 1.3 MB
 (140 KB of it is the network code; 1.5 MB for `CMMC68_DISK`, which
-has NFS), which leaves more than 13 MB of dynamic VA: 11.5 MB of
-kernel_map are free at an idle login of the MRAM root, and 9.2 MB
-with a 128 MB SDRAM card (its `vm_page` array takes 2.8 MB). While
+has NFS), and only the 200 KB of it that is not text (rodata, data, bss) takes
+address space, which leaves more than 14.5 MB of dynamic VA: with the
+5 MB kmem arena taken out, 9.1 MB of kernel_map are free at an idle
+login of the MRAM root, and 6.7 MB with a 128 MB SDRAM card (its
+`vm_page` array takes 2.8 MB). While
 the kernel shared the 16 MB with the processes it had 4 MB, then 5,
 and ran out; the sizes below are from then and are now what RAM can
 afford, not address space. The base is `CMMC68_KERNBASE` in
@@ -288,22 +318,27 @@ afford, not address space. The base is `CMMC68_KERNBASE` in
 
 | Part of the dynamic VA | Size |
 |------|------|
-| kmem arena (pools, kmem) | 1728 KB; about 600 KB used at an idle login |
+| kmem arena (pools, kmem) | 5 MB of address space, RAM as it is used; about 700 KB used at an idle login |
 | exec_map | 64 KB (`ARG_MAX`, with `MAXEXEC` = 1) |
 | pager_map | 64 KB (`PAGER_MAP_SIZE`): one 16-page read, the largest a page fault asks for |
-| UBC windows | 64 KB (8 x 8 KB) |
-| The rest of kernel_map | u-areas (8 KB per LWP, about 24 kernel threads), buffer cache pages (`BUFPAGES` = 32), pipe buffers |
+| UBC windows | 256 KB (32 x 8 KB) |
+| The rest of kernel_map | u-areas (8 KB per LWP, about 24 kernel threads; 2 MB for 250 processes), buffer cache pages (a 64th of RAM, between 128 KB and 2 MB), pipe buffers |
 
 The kmem arena and RAM both limit the process count. Measured, a
 process costs about 12 KB of kmem (proc, lwp, vmspace, map entries, file
 table, sigacts) plus an 8 KB u-area, and at least 8 KB of user memory
 (see "Private pages" below), and walking the whole root file
 system grows the vnode caches by about 140 KB. When the arena runs out,
-allocations sleep, which looks like a hang. `NPROC=40` (in the config)
-makes fork return EAGAIN well before that. In the load test
-(`test/multiuser.py`), which fills the process table and then the
-memory of the machine, the arena never had less than 288 KB free
-(2026-12-29).
+allocations sleep, which looks like a hang: with the 1,728 KB arena
+the kernel had until 2026-12-29 and the process limit raised by hand,
+a machine with the SDRAM card stopped answering at about 90 sleeping
+processes. The limit is therefore kept under what the arena carries:
+`NPROC=250` in the config, and `cpu_startup()` lowers `maxproc` to one
+process for 128 KB of RAM. Filling the table with sleeping processes
+(2026-12-29) ends in fork returning EAGAIN every time: at 50 with the
+root in MRAM (7.5 MB of RAM), with 3.7 MB of the arena free, and at
+240 with the SDRAM card, with 1.8 MB of the arena and 3.7 MB of
+kernel_map free.
 Since the crunched binary's layout was changed (2026-12-23) the
 process table fills before RAM runs out when the processes are
 small; before, RAM was gone at 24 sleeping processes.
@@ -386,7 +421,8 @@ hardware repository):
   (256 MB).
 - An entry is a long word: a flag byte and a 16-bit page number.
   Flags: `REF(7) MOD(6) EX(3) RW(2) U(1) M(0)`. M means mapped.
-- A supervisor cycle is translated by context 0, whatever the context
+- A supervisor cycle is translated by context 0 if it is a data cycle
+  and by context 1 if it is a program cycle, whatever the context
   register holds. A user cycle, and a `moves` with a user function
   code, by the register's context.
 - U allows user cycles. RW and U are independent, so a supervisor
@@ -410,8 +446,10 @@ hardware repository):
 The pmap (`cmmc68/pmap.c`) uses the contexts directly, with no
 software page tables:
 
-- **Context 0 is the kernel's.** User pmaps get a context on first
-  activation. When all 127 are in use, the least recently used one is
+- **Contexts 0 and 1 are the kernel's**, data and text. The pmap only
+  ever changes context 0; context 1 is as the bootloader built it,
+  less the rodata. User pmaps get a context on first
+  activation. When all 126 are in use, the least recently used one is
   stolen: its mappings are removed and it reloads by faulting. The
   current context and wired pmaps are never stolen. A context switch is
   a single register write.
@@ -459,7 +497,7 @@ prefetch on every exception; the kernel does nothing about this.
 
 The pmap was stress-tested in the emulator with 16 and with 128
 contexts (`test/pmaptest.c`). The test forks until the process table is
-full (37 concurrent children with `NPROC=40`; 97 when it was 100), checked
+full (55 concurrent children with the 58 processes its 7.5 MB allow; 37 with `NPROC=40`), checked
 copy-on-write of .data and bss in every child, and went past the
 process limit. `test/mmutest.c` tests the address space and the `tas`
 fault, `test/copytest.c` the copies between the two address spaces.
@@ -481,12 +519,16 @@ fault, `test/copytest.c` the copies between the two address spaces.
       is a test boot, for an image as built or a machine in doubt:
       see "Test boot" below.
    4. Copies the kernel .data image to SRAM 0x800000.
-   5. Checks the MMU card's identifier and builds context 0, the
-      kernel's address space:
-      - text: MRAM, RO, executable
-      - data/bss: SRAM, RW
-      - I/O: identity
+   5. Checks the MMU card's identifier and builds contexts 0 and 1,
+      the kernel's address space for data and for program cycles:
+      - context 0: text and rodata (MRAM, RO), data/bss (SRAM, RW),
+        I/O (identity)
+      - context 1: text and rodata (MRAM, executable), the monitor's
+        ROM and SRAM (executable)
       - everything else invalid
+
+      It does not know where text ends; the kernel takes its text out
+      of context 0 and its rodata out of context 1 (`pmap_bootstrap2`).
    6. Enables the MMU and jumps to KERNBASE.
 3. **locore.s**:
    1. Saves the handoff registers:
@@ -1482,9 +1524,9 @@ machines. The port uses it:
   (FPU, model, `phys_map`; the banner is the port's own); reboot is `cpu_reboot_common()`,
   which syncs, runs shutdown hooks and calls the port's `machine_reboot()`
   (the monitor trampoline) or `machine_halt()`.
-- **Defaults.** `UPAGES` and `MAXEXEC` (1) come from the 68010 section
-  of `<m68k/param.h>`. The port sets its own kmem arena size before
-  including it and its own UBC window count (8 instead of 32) after.
+- **Defaults.** `UPAGES`, `MAXEXEC` (1) and the 32 UBC windows come
+  from the 68010 section of `<m68k/param.h>`. The port sets its own
+  kmem arena size before including it.
 - **MMU option.** `M68K_MMU_CMMC68` implies `M68K_MMU_CUSTOM`.
 - **No `__HAVE_M68K_BROKEN_RMC`.** Every shared test of it now also tests
   `__mc68010__`, so the port no longer defines it (the kernel code is

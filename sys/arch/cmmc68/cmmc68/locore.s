@@ -56,12 +56,14 @@
 
 /*
  * CMMC68 memory map: see <machine/cmmc68_mem.h>.  The kernel has an
- * address space of its own (MMU context 0, all supervisor cycles):
+ * address space of its own (MMU context 0, and context 1 for what it
+ * fetches: text is mapped there only, so no data in .text):
  *   VA 0x010000-0xEFFFFF  the static image at KERNBASE (text/rodata in
  *                         MRAM (RO), data/bss in SRAM), then dynamic KVA
  *   VA 0xF00000-0xFFFFFF  I/O, identity mapped
  *
- * The bootloader enters at KERNBASE with the MMU on (context 0) and:
+ * The bootloader enters at KERNBASE with the MMU on (text and rodata
+ * still in both contexts) and:
  *   %d1 = MRAM image base PA      %d2 = boot flags (CMMC68_BOOT_*)
  *   %d3 = root image size         %d5 = root image PA
  */
@@ -165,6 +167,9 @@ ASENTRY_NOPROFILE(start)
  * address space each, so the number alone does not tell.
  *
  * A supervisor cycle (the kernel's own):
+ *   - a program cycle (FC0 clear), a real bus error: the kernel's text
+ *     is one fixed map in a context of its own (CMMC68_CTX_KTEXT), and
+ *     an address that is not in it is not code;
  *   - in the identity-mapped I/O space, a real bus error (a badaddr()
  *     probe of a card that is not there): buserr_common in trap_subr.s,
  *     which honours nofault;
@@ -213,6 +218,8 @@ GLOBAL(addrerr10)
 	andl	#0x00FFFFFF,%d1		| 24-bit address bus
 	btst	#2,%d0			| FC2: a supervisor cycle?
 	jeq	Luser			| no
+	btst	#0,%d0			| FC0 clear: a fetch by the kernel?
+	jeq	_ASM_LABEL(buserr_common) | no page fault brings text in
 	cmpl	#CMMC68_IO_VA,%d1	| in the I/O space?
 	jcc	_ASM_LABEL(buserr_common) | yes: real bus error
 	tstl	_C_LABEL(nofault)	| kernel probing for a bus error?

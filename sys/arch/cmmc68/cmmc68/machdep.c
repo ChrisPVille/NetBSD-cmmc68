@@ -204,8 +204,11 @@ machine_reboot(int howto, char *bootstr)
  *
  * The static kernel image is decided here, because kernel_map only
  * holds a placeholder for it (uvm_km_bootstrap()): all of it may be read, and
- * all but text and rodata, which are read-only mappings of MRAM, may
- * be written.  Dynamic KVA is left to uvm_kernacc(), which also turns
+ * all but rodata, which is a read-only mapping of MRAM, may be
+ * written.  The image as /dev/kmem has it starts at etext: text is in
+ * the context the kernel is fetched through and at no address a data
+ * cycle reaches (/dev/mem has it, in the MRAM kernel slot).
+ * Dynamic KVA is left to uvm_kernacc(), which also turns
  * down everything outside kernel_map: the pmap's scratch slots and
  * the I/O space, where a stray read could disturb a device.  (No
  * address here is a process's: the kernel has its own address space.)
@@ -216,7 +219,8 @@ mm_md_kernacc(void *ptr, vm_prot_t prot, bool *handled)
 	extern char __data_start[];
 	vaddr_t va = (vaddr_t)ptr;
 
-	if (va < CMMC68_KERNBASE || va >= kernel_static_end) {
+	/* below etext the addresses are dynamic KVA: text is not there */
+	if (va < (vaddr_t)etext || va >= kernel_static_end) {
 		*handled = false;
 		return 0;
 	}
@@ -245,7 +249,7 @@ cpu_startup(void)
 	 * Reduce softint memory from 32KB to 8KB.
 	 * Safe because cpu_startup() runs before softint_init().
 	 */
-	extern u_int softint_bytes;
+	extern u_int softint_bytes, bufpages;
 	softint_bytes = 8192;
 
 	/*
@@ -253,6 +257,38 @@ cpu_startup(void)
 	 * VA; one 64 KB guard below the stack is plenty here.
 	 */
 	user_stack_guard_size = CMMC68_USER_STACK_GUARD;
+
+	/*
+	 * What depends on the RAM found (13 MB, or 138 MB with the SDRAM
+	 * card): at most one process for 128 KB, up to the NPROC of the
+	 * configuration, and a 64th of it for the buffer cache, between
+	 * 128 KB and 2 MB.  procinit() and bufinit() come after this.
+	 */
+	maxproc = MIN(maxproc, MAX(40, (int)(ctob(physmem) / (128 * 1024))));
+	if (bufpages == 0)
+		bufpages = MIN(MAX(physmem / 64, btoc(128 * 1024)),
+		    btoc(2 * 1024 * 1024));
+
+	/*
+	 * The kernel's text is fetched through a context of its own
+	 * (CMMC68_CTX_KTEXT) and is not mapped where data cycles go, so
+	 * the addresses it has there are free.  uvm_km_bootstrap()
+	 * reserved the whole image in kernel_map: let that part go.
+	 * (The image's entry is a static one that cannot be freed.  Cut
+	 * at etext first, it keeps what stays, and what goes is an
+	 * entry from the pool.)
+	 */
+	{
+		struct vm_map_entry *entry;
+
+		vm_map_lock(kernel_map);
+		if (!uvm_map_lookup_entry(kernel_map, VM_MIN_KERNEL_ADDRESS,
+		    &entry))
+			panic("cpu_startup: no map entry for the kernel");
+		uvm_map_clip_start(kernel_map, entry, (vaddr_t)etext);
+		vm_map_unlock(kernel_map);
+		uvm_unmap(kernel_map, VM_MIN_KERNEL_ADDRESS, (vaddr_t)etext);
+	}
 
 	/*
 	 * FPU, model, phys_map (arch/m68k/m68k/m68k_machdep.c); the banner

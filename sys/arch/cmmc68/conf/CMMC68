@@ -16,7 +16,10 @@ ident		CMMC68
 # when the bootloader's [t]est key was pressed (selftest_requested in
 # machdep.c), and are named on the console as they run.
 makeoptions	CPPFLAGS="-DCMMC68 -DKLOG_NOTIMESTAMP -DSELFTEST_ON_REQUEST -DNCR53C9X_POLL_COUNT=4"
-makeoptions	COPTS="-Os"		# Optimize for size
+# No jump tables: the compiler puts them in text and reads them with
+# data cycles, and the kernel's text is not mapped where those go (it
+# is fetched through an MMU context of its own; see pmap.c).
+makeoptions	COPTS="-Os -fno-jump-tables"	# Optimize for size
 makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 					# crash-dump debugging (not loaded)
 
@@ -24,12 +27,14 @@ makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 maxusers	2
 
 # Process limit.  The pmap does not cap it (user page tables live in the
-# 128 MMU contexts, stolen LRU when exhausted); the kmem arena does.
-# A process costs ~16 KB of kmem plus an 8 KB u-area.  40 keeps fork
-# failing with EAGAIN before the arena runs out; measured in the
-# emulator (see include/param.h for the sizes, and sysctl
-# machdep.kva_free / machdep.kmem_free).
-options 	NPROC=40
+# 127 MMU contexts, taken from a process that is not running when there
+# are more processes than that); the kmem arena and RAM do.  A process
+# costs 10-16 KB of kmem plus an 8 KB u-area: 250 of them fit the 5 MB
+# arena (include/param.h) twice over.  This is the most there can be;
+# cpu_startup() lowers maxproc on a machine with less RAM (one process
+# for 128 KB).  sysctl machdep.kva_free / machdep.kmem_free show what
+# is left.
+options 	NPROC=250
 
 # Disable unused subsystems
 no options	AIO			# POSIX async I/O
@@ -49,10 +54,9 @@ options 	INET		# IP + TCP + UDP + ICMP
 
 # Memory options
 options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
-# Buffer cache: its pools take KVA in 64 KB (MAXBSIZE) chunks from
-# kernel_map.  With the root image in MRAM it only holds metadata (file
-# data lives in the page cache), so keep it small to leave KVA for u-areas.
-options 	BUFPAGES=32			# 128 KB
+# Buffer cache: it holds file system metadata only (file data lives in
+# the page cache) and its pages are wired, so cpu_startup() sizes it
+# from the RAM found: a 64th of it, between 128 KB and 2 MB.
 
 # Console options
 # Clock tick rate.  Each tick costs ~12K cycles (1.5 ms at 8 MHz) in the

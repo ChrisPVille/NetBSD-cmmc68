@@ -4,15 +4,19 @@
  *
  * Checks what mm_md_kernacc() (machdep.c) and mm_md_physacc() (the
  * shared one, going by the RAM probe's phys_seg_list[]) let through:
- * the kernel image may be read, its text may not be written, and
- * device space is refused instead of being touched.
+ * the kernel image may be read, its rodata may not be written, and
+ * device space is refused instead of being touched.  (The kernel's
+ * text is not in /dev/kmem at all: it is fetched through an MMU context
+ * of its own, and its addresses are dynamic kernel memory to a data
+ * cycle.  /dev/mem has it, in MRAM.)
  *
  * Result is reported through the kernel's "init died" panic:
  *   exit 77   all checks passed
  *   exit 1    at least one check failed (each is printed)
  *
  * mktest.sh defines KMEMTEST_DATA as the address of cmmc68_boot_flags,
- * a word of kernel .data that does not change after boot.
+ * a word of kernel .data that does not change after boot, and
+ * KERN_RODATA as where the kernel's rodata starts.
  */
 typedef unsigned long size_t;
 #define SYSCALL(name, num) \
@@ -71,9 +75,9 @@ cmain(void)
 		sys_exit(2);
 	}
 
-	/* Kernel text: read only */
-	check("kmem text", kmem, 0, 0x010000, 16, 16);
-	check("kmem text", kmem, 1, 0x010000, 16, -EFAULT);
+	/* Kernel rodata: read only */
+	check("kmem rodata", kmem, 0, KERN_RODATA, 16, 16);
+	check("kmem rodata", kmem, 1, KERN_RODATA, 16, -EFAULT);
 	/* Kernel data: read and write (the same value back) */
 	check("kmem data", kmem, 0, KMEMTEST_DATA, 4, 4);
 	check("kmem data", kmem, 1, KMEMTEST_DATA, 4, 4);

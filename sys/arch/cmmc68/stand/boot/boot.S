@@ -22,14 +22,20 @@
  *      t = test (the kernel runs its self-tests, /etc/rc checks the
  *      root file system).
  *   4. Copy the kernel .data image from MRAM to SRAM (CMMC68_KDATA_PA).
- *   5. Build MMU context 0, the kernel's address space (supervisor
- *      cycles use it whatever the context register holds):
- *        kernel text+rodata  -> MRAM kernel slot, RO, executable
+ *   5. Build MMU contexts 0 and 1, the kernel's two address spaces
+ *      (supervisor cycles use them whatever the context register
+ *      holds: data cycles context 0, program cycles context 1).
+ *      Context 0:
+ *        kernel text+rodata  -> MRAM kernel slot, RO
  *        .data/.bss/extra    -> SRAM, RW
- *        I/O 0xF00000-       -> identity, RW; the monitor's ROM RO and
- *                               executable, its SRAM RW and executable
+ *        I/O 0xF00000-       -> identity, RW; the monitor's ROM RO
+ *      Context 1:
+ *        kernel text+rodata  -> MRAM kernel slot, executable
+ *        the monitor's ROM and SRAM, executable
  *      and everything else invalid, but for a temporary map of this
- *      page at its own address.  The other contexts are the kernel's
+ *      page at its own address in both.  Where text ends is the
+ *      kernel's to know: it takes its text out of context 0 and its
+ *      rodata out of context 1.  The other contexts are the kernel's
  *      to clear when it first uses them.  The root image is not
  *      mapped; the kernel reads it by physical address.
  *   6. Enable the MMU and jump to KERNBASE with the handoff registers
@@ -377,13 +383,26 @@ code_start:
     lsr.l   #4, %d0
     move.w  %d0, V_KPPN(%a5)                /* kernel slot first PPN */
 
-    /* ---- Context 0: clear it, then the kernel's map ---- */
-    move.b  #0x00, CMMC68_MMU_CTRL          /* off; the window shows context 0 */
-    move.l  #CMMC68_MMU_PTW, %a0
-    move.w  #4095, %d2
-.Lclr0:
-    clr.l   (%a0)+
-    dbra    %d2, .Lclr0
+    /* ---- Context 1, what the kernel fetches: clear it, then the
+     * kernel's text (and rodata, which the kernel takes out), the
+     * monitor's ROM and SRAM and this page ---- */
+    move.b  #CMMC68_CTX_KTEXT, CMMC68_MMU_CTRL  /* off; the window shows context 1 */
+    bsr     clr_ctx
+    move.l  #PTW(CMMC68_KERN_VPN), %a0
+    moveq   #0, %d1
+    move.w  V_KPPN(%a5), %d1
+    add.l   #PTE_SRX, %d1
+    move.w  V_TEXTPG(%a5), %d2
+    bsr     fill_seq
+    move.l  #PTW(MON_ROM_VPN), %a0
+    move.l  #MON_ROM_VPN + PTE_SRX, %d1
+    move.w  #0x1000 - MON_ROM_VPN, %d2
+    bsr     fill_seq
+    bsr     map_self
+
+    /* ---- Context 0, the kernel's data: clear it, then the map ---- */
+    move.b  #CMMC68_CTX_KDATA, CMMC68_MMU_CTRL  /* off; the window shows context 0 */
+    bsr     clr_ctx
 
     /* kernel text+rodata: from KERNBASE -> MRAM kernel slot, RO+EX */
     move.l  #PTW(CMMC68_KERN_VPN), %a0
@@ -396,7 +415,8 @@ code_start:
     move.l  #(CMMC68_KDATA_PA >> 12) + PTE_SRW, %d1
     move.w  V_DATAPG(%a5), %d2
     bsr     fill_seq
-    /* I/O: identity, RW; the monitor's ROM RO+EX, its SRAM RW+EX */
+    /* I/O: identity, RW; the monitor's ROM RO, its SRAM RW (the
+     * execute flag of an entry in context 0 is never looked at) */
     move.l  #PTW(CMMC68_IO_VPN), %a0
     move.l  #CMMC68_IO_VPN + PTE_SRW, %d1
     move.w  #MON_ROM_VPN - CMMC68_IO_VPN, %d2
@@ -408,22 +428,7 @@ code_start:
     move.w  #0x1000 - MON_SRAM_VPN, %d2
     bsr     fill_seq
 
-    /*
-     * Temporary map of this page at its own address, for the
-     * instructions between the MMU going on and the jump.  It has to
-     * be below the kernel, which clears those entries.
-     */
-    move.l  %a6, %d0
-    lsr.l   #8, %d0
-    lsr.l   #4, %d0                         /* VPN == PPN of this page */
-    cmp.l   #CMMC68_KERN_VPN, %d0
-    bhs     err_magic
-    move.l  %d0, %d1
-    lsl.l   #2, %d1
-    add.l   #CMMC68_MMU_PTW, %d1
-    move.l  %d1, %a0
-    add.l   #PTE_SRX, %d0
-    move.l  %d0, (%a0)
+    bsr     map_self
 
     lea     str_mmu(%pc), %a0
     bsr     puts
@@ -443,6 +448,38 @@ code_start:
     lea     str_boot(%pc), %a0
     bsr     puts                            /* preserves %d0-%d7 */
     jmp     CMMC68_KERNBASE
+
+/* ----------------------------------------------------------------------
+ * clr_ctx — make every entry of the context in the window invalid.
+ * Clobbers %a0, %d2.
+ * ---------------------------------------------------------------------- */
+clr_ctx:
+    move.l  #CMMC68_MMU_PTW, %a0
+    move.w  #4095, %d2
+1:  clr.l   (%a0)+
+    dbra    %d2, 1b
+    rts
+
+/* ----------------------------------------------------------------------
+ * map_self — a temporary map of this page at its own address in the
+ * context in the window, for the instructions between the MMU going on
+ * and the jump (fetched through context 1) and the string they print
+ * (read through context 0).  It has to be below the kernel, which
+ * clears those entries.  Clobbers %a0, %d0, %d1.
+ * ---------------------------------------------------------------------- */
+map_self:
+    move.l  %a6, %d0
+    lsr.l   #8, %d0
+    lsr.l   #4, %d0                         /* VPN == PPN of this page */
+    cmp.l   #CMMC68_KERN_VPN, %d0
+    bhs     err_magic
+    move.l  %d0, %d1
+    lsl.l   #2, %d1
+    add.l   #CMMC68_MMU_PTW, %d1
+    move.l  %d1, %a0
+    add.l   #PTE_SRX, %d0
+    move.l  %d0, (%a0)
+    rts
 
 /* ----------------------------------------------------------------------
  * fill_seq — write %d2 entries (%d2 may be 0) at (%a0)+, the page number
@@ -521,7 +558,7 @@ puts:
  * Strings
  * ---------------------------------------------------------------------- */
 str_banner:
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v1.0\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v1.1\r\n\0"
 str_sum:
     .ascii  "Kernel: checksum \0"
 str_ok:

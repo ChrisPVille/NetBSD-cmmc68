@@ -19,7 +19,7 @@
  *      the second page of a buffer);
  *   4. the two address spaces: an address the kernel has mapped and
  *      the process has not is refused; a page of the process at the
- *      address of kernel text is the process's page; a buffer that
+ *      address of kernel rodata is the process's page; a buffer that
  *      runs past the end of user space or wraps is refused, one that
  *      ends exactly at the end of user space is allowed.
  *
@@ -61,8 +61,9 @@ int sys_fork(void);
 #define	EFAULT		14
 #define	PAGE		4096
 #define	USER_END	0xFFF000UL	/* CMMC68_USER_END */
-#define	KTEXT		0x010000UL	/* kernel text, through /dev/kmem */
-#define	KTEXT2		0x090000UL	/* more of it; free in this process */
+/* mktest.sh defines KERN_RODATA, where the kernel's rodata starts */
+#define	KTEXT		KERN_RODATA	/* kernel rodata, through /dev/kmem */
+#define	KTEXT2		(KERN_RODATA + 8 * PAGE) /* more of it; free in this process */
 #define	KDATA		0x180000UL	/* somewhere in the kernel's data */
 
 static int con = -1, bad, p[2], kmem;
@@ -172,7 +173,7 @@ resolved(void)
 	char *ref = anon(3 * PAGE), *fresh, *cow;
 	int pid, st, i;
 
-	/* reference: three pages of kernel text into touched memory */
+	/* reference: three pages of kernel rodata into touched memory */
 	for (i = 0; i < 3 * PAGE; i++)
 		ref[i] = 1;
 	want("kmem ref", sys_pread(kmem, ref, 3 * PAGE, 0, 0, KTEXT), 3 * PAGE);
@@ -267,8 +268,8 @@ refused(void)
 	    KTEXT), -EFAULT);
 	want("wrap in", sys_write(p[1], (void *)0xFFFFFFF0UL, 32), -EFAULT);
 	/*
-	 * A page of our own at the address of kernel text: copyin takes
-	 * our bytes, and copyout writes our page (kernel text is read
+	 * A page of our own at the address of kernel rodata: copyin takes
+	 * our bytes, and copyout writes our page (kernel rodata is read
 	 * only, and what it holds is what arrives).
 	 */
 	own = (char *)sys_mmap((void *)KTEXT2, PAGE, 3, 0x1000 | 0x0002 |
