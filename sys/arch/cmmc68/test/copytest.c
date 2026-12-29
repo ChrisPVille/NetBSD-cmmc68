@@ -25,6 +25,11 @@
  *      address of kernel rodata is the process's page; a buffer that
  *      runs past the end of user space or wraps is refused, one that
  *      ends exactly at the end of user space is allowed.
+ *   5. the kernel's end missing: a file read for the first time comes
+ *      from a window on the file's pages that has nothing mapped yet.
+ *      The copy takes the fault with moves and goes on by the borrowed
+ *      page; the same bytes must arrive as in pieces too small to
+ *      borrow for.
  *
  * Result is reported through the kernel's "init died" panic:
  *   exit 44   all checks passed
@@ -354,6 +359,36 @@ refused(void)
 	puts_("TEST: refused faults done\r\n");
 }
 
+/* 5. A file through its window, in one piece and in small ones. */
+static void
+file(void)
+{
+	char *big = anon(4 * PAGE), *ref = anon(4 * PAGE);
+	int fd = sys_open("/sbin/init", 0, 0), n, m, i;
+
+	if (fd < 0) {
+		fail("file open", fd, 0);
+		return;
+	}
+	for (i = 0; i < 4 * PAGE; i++)
+		big[i] = ref[i] = 0x5a;
+	/* first of all, so that the window is new: odd, across pages */
+	n = sys_pread(fd, big + PAGE - 301, 2 * PAGE + 600, 0, 0, 3);
+	if (n < PAGE + 600)
+		fail("file read", n, PAGE + 600);
+	for (m = 0; m < n; m += i) {
+		i = sys_pread(fd, ref + m, n - m < 64 ? n - m : 64, 0, 0, 3 + m);
+		if (i <= 0) {
+			fail("file pieces", i, m);
+			return;
+		}
+	}
+	if (!same(big + PAGE - 301, ref, n))
+		fail("file data", 0, 0);
+	if (big[PAGE - 302] != 0x5a || big[PAGE - 301 + n] != 0x5a)
+		fail("file guard", 0, 0);
+}
+
 int
 cmain(void)
 {
@@ -367,6 +402,7 @@ cmain(void)
 	data();
 	resolved();
 	refused();
+	file();
 	puts_(bad ? "TEST: FAILED\r\n" : "TEST: passed\r\n");
 	sys_exit(bad ? 1 : 44);
 }

@@ -782,6 +782,74 @@ for `emu_run.py`, `EMULOG=cpu` selects the log); `nm` of each object
 file in the compile directory maps functions to files. Make does not
 notice a changed option: remove the object files of the files added.
 
+## A file saved to a SCSI disk (2026-12-29)
+
+What an editor does to save a 104 KB document on FFS (8 KB blocks, on
+`sd0`, default mount): create a temporary file, write it in 8 KB
+pieces, `fsync`, `chmod`, rename it over the old one. Measured in the
+emulator with a program that does each step alone, medians of seven
+rounds, and a profile that charges every cycle to the function it was
+spent in (neither is in the tree: the profile needs a change to the
+emulator's log). The emulated disk answers at once, so this is CPU
+and bus time only; a real disk adds its own.
+
+| Step | Cycles | Of which |
+|---|---:|---|
+| create | 646,000 | 148,000 the DMA card, 2 writes |
+| write, 13 pieces | 5,430,000 | 1,760,000 the DMA card, 7 writes |
+| `fsync` | 1,212,000 | 260,000 to 390,000 the DMA card, 3 writes; 290,000 a Keccak round |
+| `chmod` | 80,000 | |
+| rename over the old file | 2,342,000 | 297,000 the DMA card, 4 writes; was 3,089,000 |
+| The save | 9,935,000 | 1.24 s at 8 MHz; was 10,609,000 |
+| `stat` | 44,000 | |
+| `open` and `close` | 60,000 | |
+| read it back, 4 KB pieces | 2,082,000 | 20 cycles a byte |
+| `flock` and unlock | 24,000 | |
+| `unlink` of 104 KB | 1,623,000 | was 2,464,000 |
+
+Where the time is:
+
+- **The DMA card holds the bus for a quarter of the save.** Data out
+  is a dual-address transfer, 14 clocks a byte, because the memory
+  cards drive both byte lanes in a read (hw/TODO.md SYS-8 in the
+  hardware repository). Data in is single address, 5 clocks. With the
+  memory cards fixed, `flags 0x04` on `esp0` makes data out single
+  address too and the save loses about 1,600,000 cycles. The CPU does
+  nothing meanwhile, interrupts included: a 16 KB write is 29 ms.
+- **The data is written during `write()`, not at `fsync`.** FFS starts
+  the write of each `MAXPHYS` (16 KB) as the file passes it, so
+  `fsync` finds only the last block, the indirect block and the inode.
+  The total is what it has to be: 104 KB of data, and one block
+  written twice (the indirect block, at its allocation and again).
+- **`ffs_indirtrunc()` was 900,000 cycles** for any file of more than
+  96 KB that is removed or replaced, and is 140,000 now (README,
+  "Changes to shared files").
+- **Entropy.** Every disk transfer is a sample, and a full buffer of
+  them is a Keccak round of 290,000 cycles in a soft interrupt, about
+  once in twelve transfers. Once a minute while samples arrive the
+  pool is consolidated and the generators reseed: 2,600,000 cycles
+  (0.3 s) in SHA-256 and Keccak, wherever it lands; one round in the
+  profile had it inside the 13 writes. Not changed: it is what the
+  kernel's random numbers are made from on a machine with no other
+  source. `rndctl -C -d sd0` would stop the disk's samples; `rndctl`
+  is not in the MRAM root.
+- **The rest is flat**: the page cache's radix tree 6%, copies 9%,
+  the clock 8%, locks 4%, and no function but `memcpy` over 3%. `stat`
+  and `open` are the same: 44% in name lookup and vnode code, the
+  largest function 8%.
+
+Tried and left out:
+
+| | Save | Note |
+|---|---:|---|
+| `mount -o async` | 8,340,000 | metadata not written in order: a crash can cost the file system |
+| `options WAPBL`, `mount -o log` | 12,870,000 | `fsync` flushes the log: 4,400,000; 24 KB of kernel |
+| `-O2` for `ffs_inode.c`, `ffs_alloc.c`, `ffs_balloc.c`, `ufs_inode.c`, `ufs_bmap.c`, `vfs_bio.c`, `keccak.c` | 10,560,000 from 11,140,000, one round each | 12 KB; Keccak 291,000 → 280,000 |
+| 4 KB pieces instead of 8 KB | write 11,000,000 | every other piece ends in a fragment: 1,350,000 in `scanc` looking for room |
+
+Without `WAPBL` in the kernel, `mount -o log` mounts without a log
+and says nothing.
+
 ## History
 
 Add a row whenever a change is meant to affect performance, or when a
@@ -806,7 +874,8 @@ regression is found. Use the numbers from `perf.py`.
 | 2026-12-29 | `d35040358fba` | Page fault path. A profile of `zfod_fault` (the emulator's instruction log, 48,700 faults) had 39% of the instructions in `memset` clearing the page, 11% each in `uvm_fault`, the page allocator and pmap, 9% in locks. Four changes: `memset` clears 96 bytes a round with `movem` (22 cycles a long word → 10) and the forward block copy does the same (21 → 19), in libc as well; `rw_enter`/`rw_exit`/`rw_tryenter` fast paths next to the mutex ones; eighteen files of the fault, lock, pool and clock paths built `-O2` (28 KB more text). Not broken down by change. `fork_cow8_exit_wait` 1,278,814 → 1,066,181, `fork_exec_exit_wait` 1,163,733 → 982,270, `pipe_roundtrip` 97,891 → 93,875, `pread_4k` 83,396 → 77,995, `ls` 14,912,000, `ps` 12,832,000, `subshell` 3,512,000, `shloop` 204,320, `catkb` 40,527, `cpkb` 12,574, `user_cpu_avail` 91.65% | 13,372 | 2,722 | 465,846 | 48,579 | 3,224,000 | 243,520,000 |
 | 2026-12-29 | `bd0b31eb5b50` | `copyin`/`copyout` through a borrowed page: from 256 bytes of a page up, the process's page is mapped into a scratch slot of the kernel's table and copied with `memcpy` (19 cycles a long word) instead of with `moves`, where its entry and the kernel's end show that nothing can fault; the rest as before. `pread_4k` 77,995 → 61,139, `catkb` 40,527 → 38,224, `cpkb` 12,574 → 11,773. Small copies are unchanged: `pipe_roundtrip` 94,655, `fork_cow8_exit_wait` 1,065,939, `fork_exec_exit_wait` 976,666, `ls` 15,008,000, `ps` 12,864,000, `subshell` 3,512,000, `shloop` 205,920, `user_cpu_avail` 91.57% | 13,483 | 2,711 | 465,900 | 48,806 | 3,240,000 | 242,880,000 |
 | 2026-12-29 | `9288552f24e5` | Thirty more files at `-O2`, chosen from a profile of the system workloads ("Which files are built for speed"); kernel text 1,231,764 → 1,284,996 bytes. `fork_cow8_exit_wait` 1,035,294, `fork_exec_exit_wait` 943,578, `pipe_roundtrip` 93,726, `pread_4k` 57,823, `subshell` 3,392,000, `shloop` 204,320, `ls` 14,368,000, `ps` 12,256,000, `catkb` 34,900, `cpkb` 10,311, `user_cpu_avail` 91.57% | 13,492 | 2,605 | 449,560 | 48,056 | 3,080,000 | 225,280,000 |
-| 2026-12-29 | (this commit) | The MMU card lost its Referenced and Modified bits; the pmap keeps them from faults (README, "Referenced and modified"). No metric moves by more than 1.5%: `fork_cow8_exit_wait` 1,031,058, `fork_exec_exit_wait` 941,684, `pipe_roundtrip` 92,691, `pread_4k` 57,628, `subshell` 3,416,000, `shloop` 204,960, `ls` 14,240,000, `ps` 12,256,000, `catkb` 35,120, `cpkb` 10,251, `user_cpu_avail` 91.71%. Under paging (`pagetest.py`: 6,628 pages to swap) the pmap settles 13,557 faults of its own | 13,261 | 2,604 | 449,558 | 47,704 | 3,096,000 | 225,600,000 |
+| 2026-12-29 | `4acca3193c7f` | The MMU card lost its Referenced and Modified bits; the pmap keeps them from faults (README, "Referenced and modified"). No metric moves by more than 1.5%: `fork_cow8_exit_wait` 1,031,058, `fork_exec_exit_wait` 941,684, `pipe_roundtrip` 92,691, `pread_4k` 57,628, `subshell` 3,416,000, `shloop` 204,960, `ls` 14,240,000, `ps` 12,256,000, `catkb` 35,120, `cpkb` 10,251, `user_cpu_avail` 91.71%. Under paging (`pagetest.py`: 6,628 pages to swap) the pmap settles 13,557 faults of its own | 13,261 | 2,604 | 449,558 | 47,704 | 3,096,000 | 225,600,000 |
+| 2026-12-29 | (this commit) | A pmap has a list of its own mappings, and exit, exec and a stolen context remove them from it instead of walking the table (`pmap_remove_all()`). `copyout` of a file read tries the borrowed page again after 16 bytes with `moves` have brought the kernel's window in. `ffs_indirtrunc()` no longer does 64-bit arithmetic for pointers that are not set ("A file saved to a SCSI disk"). `fork_cow8_exit_wait` 1,001,371, `fork_exec_exit_wait` 883,317, `subshell` 3,048,000, `ls` 13,952,000, `ps` 11,840,000, `catkb` 35,120 → 32,597, `cpkb` 10,251 → 9,330, `pipe_roundtrip` 93,074, `pread_4k` 57,788, `shloop` 205,120, `user_cpu_avail` 91.54% | 13,529 | 2,593 | 417,253 | 48,352 | 2,776,000 | 222,400,000 |
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.

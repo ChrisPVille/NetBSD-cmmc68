@@ -21,7 +21,7 @@ the emulator's models only.
 
 | Card | Device | Needed | What works |
 |---|---|---|---|
-| CPU, monitor, MMU (28-bit), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 16 MB for every process and 15 MB for the kernel; 128 contexts, fork, copy-on-write, no-execute, hardware referenced and modified bits |
+| CPU, monitor, MMU (28-bit), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 16 MB for every process and 15 MB for the kernel; 128 contexts, fork, copy-on-write, no-execute, referenced and modified kept by the pmap |
 | SDRAM | | | 128 MB (or 112 MB) above the first 16 MB, found by the RAM probe |
 | Serial (MC68681) | `duart0`: `ttyd0`, `ttyd1` | yes | Console and a second login at 38400 baud; speed, parity and RTS/CTS per line; SLIP and PPP; the clock when there is no PI/T |
 | PI/T (MC68230) | `pit0` | no | The 50 Hz clock, and time in 4 us steps |
@@ -292,6 +292,11 @@ user, and writable for `copyout`, and the kernel's end must be mapped
 as well, because it can be pageable memory and a fault there could
 sleep while the page is borrowed. An entry of the process's that is
 waiting for its first write or next access (below) is given it here.
+Where one of the conditions fails, 16 bytes go through `moves`, whose
+fault brings the missing page in, and the rest of the piece is tried
+again: the kernel's end of a file read is a window that has nothing
+mapped until its first fault, and without the second try the first
+page of every 8 KB of a file went through `moves` whole.
 Everything else (a page not
 yet there, copy-on-write, a read-only page, short copies, strings)
 goes through `moves` as before, a page at a time, which resolves the
@@ -487,7 +492,17 @@ software page tables:
   matches: a handler that runs between the two stores must not find
   a value the register does not have yet.
 - **PV lists** (from a pool) track every managed mapping, for
-  page_protect and remove and to find a page's entries.
+  page_protect and remove and to find a page's entries. The same
+  records are on a second list, their pmap's. With no table of its own
+  to look at, that is how a pmap knows what it maps: exit and exec
+  take the address space apart from the list (`pmap_remove_all()`),
+  one write for each page that is mapped, where they used to read the
+  table through the window up to the stack's entries at its far end.
+  So does a context that is stolen. `fork`+`exit` went from 449,558
+  cycles to 417,253 and `exec` from 3,096,000 to 2,776,000. (A
+  per-context epoch on the card, one write to unmap everything, was
+  tried in the emulator and was slower than this: every look at an
+  entry has to compare the epoch.)
 - **Referenced and modified** are the pmap's own: the card has neither
   bit and never writes an entry (the card's design dropped them on
   2026-12-29; they made it too dense to route). Two of the entry's
@@ -1650,6 +1665,7 @@ small and unlikely to conflict.
 | `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c`, `sys/crypto/blake2/blake2s.c` | Under `SELFTEST_ON_REQUEST` (set in the config's `CPPFLAGS`), the three boot-time self-tests run only when the port has set `selftest_requested`, and are named on the console as they run. The bootloader's `[t]est` key sets it. | Optional (speed): the tests take 10.4 s of every boot at 8 MHz. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
 | `sys/dev/ic/ncr53c9x.c` | `NCR53C9X_POLL_COUNT` (set in the config's `CPPFLAGS`): at the end of the interrupt routine, look at the interrupt line that many times for the next interrupt, in place of a wait timed with two `microtime()` calls. | Optional; `microtime()` is a 64-bit multiplication in software here. Measured: no difference in the emulator, where the next interrupt is always there already. |
+| `sys/ufs/ffs/ffs_inode.c` | `ffs_indirtrunc()` passes over the pointers of an indirect block that are not set in a loop of its own and works out the logical block number only for those that are set. | Optional (speed): the loop as it was does 64-bit arithmetic in every pass, 440 cycles each on an MC68010 at `-Os`. A 100 KB file has one indirect block with one pointer set of 2048, and removing the file, or renaming another over it, spent 900,000 cycles there: `unlink` 2,460,000 → 1,620,000, `rename` over it 3,090,000 → 2,340,000. |
 | `sys/kern/kern_physio.c` | `physio()` looks again for a piece that ended short after it has waited for the pieces under way, before it starts the next. | A raw read longer than `MAXPHYS` goes in pieces. From a tape, a record shorter than the first piece ended that piece short, and the next piece was started all the same and read the next record into the same `read()`: `tar` reads 32256 bytes to find a tape's record length, 16 KB is `MAXPHYS` here, and it took two 10 KB records for one of 20 KB and lost its place. With 64 KB of `MAXPHYS` no program asks for more than one piece, which is why other ports don't see it. |
 | `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
 | `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |

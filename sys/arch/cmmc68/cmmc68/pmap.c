@@ -40,7 +40,10 @@
  * The PTEs live only in the hardware: there are no software page
  * tables and no per-process PTE memory, so the number of processes is
  * not limited by the pmap.  Reverse mappings are kept in PV lists
- * hanging off struct vm_page_md.
+ * hanging off struct vm_page_md.  The same records are on a second
+ * list, that of their pmap: with no table of its own to look at, that
+ * is how a pmap knows what it maps without reading 4096 entries
+ * through the window (pmap_remove_all(), for exit and exec).
  *
  * The window
  * ----------
@@ -146,6 +149,7 @@ struct pmap *const kernel_pmap_ptr = &kernel_pmap_store;
 /* Repurposed struct pmap (m68k/pmap_motorola.h) fields */
 #define	PM_CTX(pm)	((pm)->pm_stfree)	/* MMU context, 0 = none (user) */
 #define	PM_STAMP(pm)	((pm)->pm_ptpages)	/* LRU stamp for stealing */
+#define	PM_PVLIST(pm)	(*(struct pmap_pv **)&(pm)->pm_ptab) /* its PV entries */
 
 vaddr_t	lwp0uarea;
 vaddr_t	virtual_avail;
@@ -197,9 +201,12 @@ static volatile u_int pmap_scratch_depth;
 
 /* PV entries */
 struct pmap_pv {
-	struct pmap_pv	*pv_next;
+	struct pmap_pv	*pv_next;	/* of the page */
 	struct pmap	*pv_pmap;
 	vaddr_t		pv_va;		/* page VA | PV_WIRED */
+	struct pmap_pv	*pv_pnext;	/* of the pmap */
+	struct pmap_pv	**pv_pprev;
+	struct vm_page_md *pv_md;
 };
 #define	PV_WIRED	0x1
 #define	PV_VA(pv)	((pv)->pv_va & ~PAGE_MASK)
@@ -377,6 +384,15 @@ pmap_pv_unlink(struct vm_page_md *md, pmap_t pm, vaddr_t va)
 	return NULL;
 }
 
+/* Off its pmap's list, and back to the pool. */
+static void
+pmap_pv_free(struct pmap_pv *pv)
+{
+	if ((*pv->pv_pprev = pv->pv_pnext) != NULL)
+		pv->pv_pnext->pv_pprev = pv->pv_pprev;
+	pool_put(&pmap_pv_pool, pv);
+}
+
 static struct pmap_pv *
 pmap_pv_find(struct vm_page_md *md, pmap_t pm, vaddr_t va)
 {
@@ -415,7 +431,7 @@ pmap_remove_mapping(pmap_t pm, vaddr_t va)
 		return;		/* e.g. a pmap_kenter_pa mapping */
 	if (pv->pv_va & PV_WIRED)
 		pm->pm_stats.wired_count--;
-	pool_put(&pmap_pv_pool, pv);
+	pmap_pv_free(pv);
 }
 
 /*
@@ -452,7 +468,7 @@ pmap_pv_remove_all(struct vm_page_md *md)
 		if (md->mdpg_pvlist == pv) {
 			/* should not happen; drop the stale entry */
 			md->mdpg_pvlist = pv->pv_next;
-			pool_put(&pmap_pv_pool, pv);
+			pmap_pv_free(pv);
 		}
 	}
 }
@@ -546,7 +562,7 @@ pmap_ctx_steal(void)
 		panic("pmap: no MMU context can be stolen");
 
 	pmap_ctx_steals++;
-	pmap_remove(victim, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+	(void)cmmc68_pmap_remove_all(victim);
 	pmap_ctx_free(victim);
 	return best;
 }
@@ -827,7 +843,7 @@ pmap_destroy(pmap_t pm)
 	KASSERT(pm != pmap_kernel());
 	if (PM_CTX(pm) != 0) {
 		if (pm->pm_stats.resident_count != 0)
-			pmap_remove(pm, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+			(void)cmmc68_pmap_remove_all(pm);
 		pmap_ctx_free(pm);
 	}
 	kmem_free(pm, sizeof(*pm));
@@ -951,6 +967,11 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 		pv->pv_va = va | (wired ? PV_WIRED : 0);
 		pv->pv_next = md->mdpg_pvlist;
 		md->mdpg_pvlist = pv;
+		pv->pv_md = md;
+		if ((pv->pv_pnext = PM_PVLIST(pm)) != NULL)
+			pv->pv_pnext->pv_pprev = &pv->pv_pnext;
+		pv->pv_pprev = &PM_PVLIST(pm);
+		PM_PVLIST(pm) = pv;
 		if (wired)
 			pm->pm_stats.wired_count++;
 	}
@@ -958,6 +979,42 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 
 	(void)pmap_ctx_pte_update(ctx, vpn, 0, npte);
 	return 0;
+}
+
+/*
+ * Everything a user pmap maps, from its list of PV entries: an entry
+ * of the table is written for each page that is mapped and none is
+ * read.  A walk of the table, 4096 reads through the window when the
+ * last mapping is high (the stack is), is left for the pmap that maps
+ * something with no PV entry, device memory.  The FPU's page is not
+ * the pmap's mapping and stays (pmap_ctx_free() takes it).
+ */
+bool
+cmmc68_pmap_remove_all(pmap_t pm)
+{
+	struct pmap_pv *pv, *next;
+	u_int prev;
+
+	if (pm == pmap_kernel())
+		return false;
+	if (PM_CTX(pm) == 0) {
+		KASSERT(PM_PVLIST(pm) == NULL);
+		return true;		/* nothing is mapped */
+	}
+	prev = pmap_window(PM_CTX(pm));
+	for (pv = PM_PVLIST(pm); pv != NULL; pv = next) {
+		next = pv->pv_pnext;
+		PTW[VA_VPN(pv->pv_va)] = PTE_INVALID;
+		(void)pmap_pv_unlink(pv->pv_md, pm, PV_VA(pv));
+		pool_put(&pmap_pv_pool, pv);
+		pm->pm_stats.resident_count--;
+	}
+	pmap_window_done(prev);
+	PM_PVLIST(pm) = NULL;
+	pm->pm_stats.wired_count = 0;
+	if (pm->pm_stats.resident_count != 0)
+		pmap_remove(pm, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+	return true;
 }
 
 void
@@ -1342,16 +1399,22 @@ md_phys_read(void *dst, paddr_t src, size_t len)
  * Nothing between the look at the two tables and the end of the copy
  * sleeps, and nothing that runs from an interrupt changes a process's
  * table or pages kernel memory out, so what was seen stays true.  A
- * piece that fails any of this, or is under PMAP_UCOPY_MIN bytes of
- * its page, goes to the moves routine to the end of its page, which
- * brings the page in or returns EFAULT, and the next page is tried
- * again.  The context is the one in the register, pmap_cur_ctx: the
- * memory moves would have reached.
+ * piece under PMAP_UCOPY_MIN bytes of its page goes to the moves
+ * routine.  So do the first PMAP_UCOPY_HEAD bytes of a piece that
+ * fails any of the above: their faults bring in whichever page was
+ * missing, or return EFAULT, and the rest of the piece is tried again.
+ * (The kernel's end of a read is a window on the file's pages that
+ * nothing is mapped in until its first fault, ubc_fault(): without
+ * the second try the first page of every 8 KB of a file went through
+ * moves.)  A piece that fails twice goes to moves whole.  The context
+ * is the one in the register, pmap_cur_ctx: the memory moves would
+ * have reached.
  */
 int	copyin_moves(const void *, void *, size_t);
 int	copyout_moves(const void *, void *, size_t);
 
 #define	PMAP_UCOPY_MIN	256
+#define	PMAP_UCOPY_HEAD	16
 
 static bool
 pmap_kva_present(vaddr_t va, size_t len, bool write)
@@ -1411,6 +1474,7 @@ pmap_ucopy_all(vaddr_t uva, vaddr_t kva, size_t len, bool out)
 {
 	size_t n;
 	int error;
+	bool again = false;
 
 	while (len >= PMAP_UCOPY_MIN) {
 		n = pmap_ucopy(uva, kva, len, out);
@@ -1419,8 +1483,18 @@ pmap_ucopy_all(vaddr_t uva, vaddr_t kva, size_t len, bool out)
 		len -= n;
 		if (len == 0)
 			return 0;
-		/* What stopped it: to the end of that page with moves */
+		if (n != 0)
+			again = false;
+		/*
+		 * What stopped it: a few bytes with moves and then once
+		 * more, or to the end of that page with moves.
+		 */
 		n = MIN(len, PAGE_SIZE - (uva & PAGE_MASK));
+		if (!again && n >= PMAP_UCOPY_MIN + PMAP_UCOPY_HEAD) {
+			n = PMAP_UCOPY_HEAD;
+			again = true;
+		} else
+			again = false;
 		error = out ? copyout_moves((const void *)kva, (void *)uva, n) :
 		    copyin_moves((const void *)uva, (void *)kva, n);
 		if (error)

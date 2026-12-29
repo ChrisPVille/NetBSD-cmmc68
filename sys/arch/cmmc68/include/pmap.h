@@ -47,6 +47,14 @@ do {									\
 int	pmap_fault(struct vm_map *, vaddr_t, vm_prot_t);
 
 /*
+ * An address space that exits or execs is taken apart in one call, from
+ * the pmap's own list of its mappings (see pmap.c); UVM then leaves out
+ * its pmap_remove() of every map entry.
+ */
+bool	cmmc68_pmap_remove_all(struct pmap *);
+#define	pmap_remove_all(pm)	cmmc68_pmap_remove_all(pm)
+
+/*
  * MC68882 peripheral (cmmc68/fpu_periph.c): the FPU card's page is mapped
  * at CMMC68_FPU_UVA only in the context of the LWP that owns the 68882.
  */
