@@ -2,7 +2,8 @@
 
 NetBSD source tree with the cmmc68 port: a custom MC68010 board with a
 24-bit address bus, 8 MB of non-volatile MRAM, 4 MB of SRAM and a custom
-page-table MMU with 128 hardware contexts.
+page-table MMU with 128 hardware contexts, a 28-bit physical address
+and separate address spaces for the kernel and each process.
 
 Based on NetBSD-current 11.99.11 (upstream trunk `85fb4ec73212`,
 2026-12-15), built with the stock GCC 14 / binutils 2.46 toolchain.
@@ -20,7 +21,8 @@ the emulator's models only.
 
 | Card | Device | Needed | What works |
 |---|---|---|---|
-| CPU, monitor, MMU (rev 1), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 128 contexts, fork, copy-on-write |
+| CPU, monitor, MMU (28-bit), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 16 MB for every process and 15 MB for the kernel; 128 contexts, fork, copy-on-write, no-execute, hardware referenced and modified bits |
+| SDRAM | | | 128 MB (or 112 MB) above the first 16 MB, found by the RAM probe |
 | Serial (MC68681) | `duart0`: `ttyd0`, `ttyd1` | yes | Console and a second login at 38400 baud; speed, parity and RTS/CTS per line; SLIP and PPP; the clock when there is no PI/T |
 | PI/T (MC68230) | `pit0` | no | The 50 Hz clock, and time in 4 us steps |
 | FPU (MC68881/2) | `fpu0` | no | Programs linked with libfp882; a state for each process |
@@ -64,8 +66,8 @@ the emulator's models only.
 - The sound card's register page can be mapped by a program
   (`/dev/snd0`); see "Sound Card" below.
 - A context-based pmap using all 128 MMU contexts, with fork and
-  copy-on-write. Up to 40 processes (`NPROC`, set by the 5 MB of kernel
-  address space and by RAM); after that, fork fails with EAGAIN.
+  copy-on-write. Up to 40 processes (`NPROC`, set by the kernel's
+  memory arena and by RAM); after that, fork fails with EAGAIN.
 - Multi-user boot to a login on the console and on the serial card's
   second line (`ttyd1`, enabled in `etc/etc.cmmc68/ttys`), both at
   38400 baud.
@@ -83,9 +85,10 @@ the emulator's models only.
   there is no swap.
 - One serial card only, and no second PI/T or FPU: those three cards
   have no identifier byte yet, so each is looked for at one address.
-- The kernel is built for the MMU as built (rev 1). The new MMU of
-  the hardware repository (28-bit physical address) and the SDRAM
-  card behind it are not supported.
+- The kernel needs the MMU card with the 28-bit physical address
+  (`hw/MMU/extended_address_plan.md` in the hardware repository). The
+  first MMU card is no longer supported: the bootloader stops with a
+  message when it does not find the new card's identifier.
 - The rescue root (initrd) is shelved; see "Physical Memory".
 - Without the DMA card, floppy data is moved by the CPU with
   interrupts off, one sector at a time. Serial input is lost during a
@@ -160,19 +163,22 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 |----------|--------|-----|
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
-| 0xFD0000-0xFDFFFF | I/O | MMU (0xFD0001 ctrl, 0xFD2000 PTE window); twelve 4 KB card slots from 0xFD4000. FPU card 0xFD6000, DUART 0xFD9000 and PIT 0xFDA000 are looked for at those addresses; the DMA, floppy and sound cards are found in any slot by the identifier byte at the end of it (defaults 0xFD4000, 0xFD5000, 0xFD7000). Ethernet cards likewise in the four 64 KB slots at 0xF80000-0xFBFFFF. See `cmmc68/mainbus.c` |
+| 0xFC0000-0xFCFFFF | MMU | Table window 0xFC0000, control register 0xFC4001, identifier 0xFCFFFF. Supervisor cycles only; the card answers them itself, whatever the tables say |
+| 0xFD0000-0xFDFFFF | I/O | Sixteen 4 KB card slots. FPU card 0xFD6000, DUART 0xFD9000 and PIT 0xFDA000 are looked for at those addresses; the DMA, floppy and sound cards are found in any slot by the identifier byte at the end of it (defaults 0xFD4000, 0xFD5000, 0xFD7000). Ethernet cards likewise in the four 64 KB slots at 0xF80000-0xFBFFFF. See `cmmc68/mainbus.c` |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
+| 0x1000000-0xFFFFFFF | SDRAM card, if fitted | Free pages. 128 MB at 0x8000000, or 112 MB at 0x1000000 with its jumper; reached only through the MMU |
 
 The table is the standard configuration, and the bootloader and
 `mkmram.py` assume it. The kernel does not: nothing tells it how much
 memory there is, so `pmap_ram_init()` probes the physical address space
-from 0 to 0xEFFFFF in 256 KB steps (`CMMC68_RAM_PROBE_*`), reading one
+of 256 MB, less the I/O space at 0xF00000, in 256 KB steps
+(`CMMC68_RAM_PROBE_*`), reading one
 byte of each step through a scratch mapping. A bus error means the step
 is not populated; a successful read means it is RAM. Everything found,
 minus the MRAM image slots and the kernel's own SRAM, goes to UVM, so
-memory added anywhere below the I/O space is used without a rebuild.
+memory added anywhere is used without a rebuild.
 The populated ranges are printed at boot (`RAM: ...`) and are what
 `/dev/mem` allows access to.
 
@@ -196,7 +202,7 @@ not part of what it loads. The body is everything behind the header; its
 load address and entry are `0x200`, so an image that is already in MRAM
 is started where it is. The header asks for one card by identifier, the
 serial card (the PI/T is used when it is there and not needed), and
-four address ranges (MRAM, SRAM, MMU, monitor card); the monitor does not start the image if one is missing.
+four address ranges (MRAM, SRAM, the MMU card at 0xFC0000, monitor card); the monitor does not start the image if one is missing.
 The loader passes the header's address in `%a0`. When that is not the
 start of the image (the monitor fetched the image from the network or a
 disk and put only the body in place), the bootloader copies the header
@@ -221,17 +227,29 @@ capacity, so MRAM is spent on read-mostly data.
 
 ## Virtual Address Space
 
-24-bit, 16 MB, 4 KB pages. Every context contains the same kernel half.
+4 KB pages, and two address spaces of 16 MB: the kernel's and the
+running process's. The MMU translates supervisor cycles with context 0
+and user cycles with the process's context, so the same number is a
+different place in each.
 
 ```
-0x000000 ┌──────────────────────────────────┐
-         │ User space (per process)         │ 10 MB (VM_MAXUSER_ADDRESS)
-0xA00000 ├──────────────────────────────────┤ ← USRSTACK, KERNBASE
-         │ Kernel image, then dynamic VA    │ 5 MB
-0xF00000 ├──────────────────────────────────┤
-         │ I/O, identity mapped, sup. RW    │ 1 MB
-0xFFFFFF └──────────────────────────────────┘
+          Kernel (context 0)                    Process (its context)
+0x000000 ┌─────────────────────────────┐       ┌─────────────────────────────┐
+         │ unmapped (null pointers)    │       │ unmapped (null pointers)    │
+0x010000 ├─────────────────────────────┤ 0x1000├─────────────────────────────┤
+         │ Kernel image, then          │       │ text, data, heap, mmap,     │
+         │ dynamic VA: 15 MB           │       │ stack: 16 MB less two pages │
+0xF00000 ├─────────────────────────────┤       │                             │
+         │ I/O, identity mapped        │0xFFF000├────────────────────────────┤
+0xFFFFFF └─────────────────────────────┘       │ FPU card, for its owner     │
+                                               └─────────────────────────────┘
 ```
+
+The kernel reaches a process's memory with `moves` (`copyin`,
+`copyout` and the rest of the shared `m68k/m68k/copy.s`): the MMU
+translates a `moves` with a user function code as a user cycle. A
+fault says whose address it is the same way, by the function code in
+the exception frame (`buserr10` in `locore.s`).
 
 The root image is not mapped at all. md(4) reads it from MRAM by
 physical address (`MEMORY_DISK_PHYS`), a page at a time through a pmap
@@ -247,26 +265,26 @@ shared UVM and genfs files; see "Boot time" in
 
 | VA Range | Backing | Contents |
 |----------|---------|----------|
-| 0xA00000-0xB03FFF | MRAM kernel slot | text + rodata (supervisor RO) |
-| 0xB04000-0xB21FFF | SRAM 0x800000- | .data + .bss (supervisor RW) |
-| 0xB22000-0xB25FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
-| 0xB26000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
-| 0xEF8000-0xEFFFFF | per-context | pmap copy/zero scratch pages |
+| 0x010000-0x120FFF | MRAM kernel slot | text + rodata (RO, executable) |
+| 0x136000-0x153FFF | SRAM 0x800000- | .data + .bss (RW) |
+| 0x154000-0x157FFF | SRAM | lwp0 u-area + msgbuf (`CMMC68_KSTATIC_EXTRA`) |
+| 0x158000-0xEF7FFF | dynamic | kmem arena, exec/pager maps, UBC, u-areas |
+| 0xEF8000-0xEFFFFF | | pmap copy/zero scratch pages |
+| 0xF00000-0xFFFFFF | identity | I/O (RW); the monitor's ROM (RO, executable) and its SRAM (RW, executable) |
 
-(Addresses are for the current kernel; `mkmram.py` prints them.)
+(Addresses are for the current kernel; `mkmram.py` prints them. .data
+follows text by its offset in the MRAM image.)
 
-The kernel has 5 MB of address space. The image takes about 1.16 MB
-(140 KB of it is the network code; 1.4 MB for `CMMC68_DISK`, which
-has NFS), which leaves about 3.8 MB of
-dynamic VA, and every page the kernel allocates
-needs an address there. It was 4 MB until the root on a SCSI disk:
-that kernel, with all 13 MB of RAM to manage and a disk's buffers,
-came up with 12 KB of it free, and the first `fork` slept for ever
-waiting for more. The megabyte came from the programs, which have 10
-MB instead of 11. The boundary is `CMMC68_KERNBASE` in
+The kernel has 15 MB of address space. The image takes about 1.3 MB
+(140 KB of it is the network code; 1.5 MB for `CMMC68_DISK`, which
+has NFS), which leaves more than 13 MB of dynamic VA: 11.5 MB of
+kernel_map are free at an idle login of the MRAM root, and 9.2 MB
+with a 128 MB SDRAM card (its `vm_page` array takes 2.8 MB). While
+the kernel shared the 16 MB with the processes it had 4 MB, then 5,
+and ran out; the sizes below are from then and are now what RAM can
+afford, not address space. The base is `CMMC68_KERNBASE` in
 `cmmc68_mem.h`, and `kern.ldscript`, `Makefile.cmmc68` and the
-`TEXTADDR` of the config repeat it. New contexts copy only the kernel PTEs in use
-(tracked by a high-water mark).
+`TEXTADDR` of the config repeat it.
 
 | Part of the dynamic VA | Size |
 |------|------|
@@ -276,18 +294,16 @@ MB instead of 11. The boundary is `CMMC68_KERNBASE` in
 | UBC windows | 64 KB (8 x 8 KB) |
 | The rest of kernel_map | u-areas (8 KB per LWP, about 24 kernel threads), buffer cache pages (`BUFPAGES` = 32), pipe buffers |
 
-Kernel VA and RAM both limit the process count. Measured, a
+The kmem arena and RAM both limit the process count. Measured, a
 process costs about 12 KB of kmem (proc, lwp, vmspace, map entries, file
 table, sigacts) plus an 8 KB u-area, and at least 8 KB of user memory
 (see "Private pages" below), and walking the whole root file
-system grows the vnode caches by about 140 KB. When kernel VA runs out,
+system grows the vnode caches by about 140 KB. When the arena runs out,
 allocations sleep, which looks like a hang. `NPROC=40` (in the config)
 makes fork return EAGAIN well before that. In the load test
 (`test/multiuser.py`), which fills the process table and then the
-memory of a machine with the standard 4.5 MB, kernel_map never had
-less than 80 KB free (2026-12-28; 200 KB before the SCSI and Ethernet
-drivers went in); that room is meant for the buffer and vnode caches
-of a disk file system.
+memory of the machine, the arena never had less than 288 KB free
+(2026-12-29).
 Since the crunched binary's layout was changed (2026-12-23) the
 process table fills before RAM runs out when the processes are
 small; before, RAM was gone at 24 sleeping processes.
@@ -315,15 +331,12 @@ read at any time:
 
 ```
 # sysctl machdep
-machdep.kva_free = 500
-machdep.kmem_free = 1032
+machdep.kva_free = 11564
+machdep.kmem_free = 988
 machdep.selftest = 0
 ```
 
-(KB; this is an idle login of the MRAM root when the kernel had 4 MB,
-so `kva_free` is 1 MB more now; the disk root's idle login has 828
-and 728. With the DMA card and without the floppy
-card, which takes 20 KB more of kernel_map for its buffer.) The budget is in `include/param.h`. Other
+(KB; an idle login of the MRAM root, 2026-12-29.) The sizes are in `include/param.h`. Other
 knobs: `MAXPHYS` / `MAXBSIZE` are 16 KB (FFS blocks > 16 KB can't be
 mounted).
 
@@ -340,10 +353,18 @@ Programs link at 0x1000; page 0 is an unmapped NULL guard.
 0x001000  text, data, bss; brk() grows up
           +1 MB gap (CMMC68_MMAP_GAP), then the first mmap
           ...  mmap arena
-0x900000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
+0xEFF000  stack reservation (MAXSSIZ = 1 MB), 512 KB initially
           accessible (DFLSSIZ); 64 KB guard below it
-0xA00000  USRSTACK
+0xFFF000  USRSTACK, the end of user space (CMMC68_USER_END)
+0xFFF000  the FPU card's registers, while the LWP owns the 68882
 ```
+
+A process has the 16 MB to itself: nothing of the kernel is in it, and
+an address the kernel uses is free for the process. `test/mmutest.c`
+maps and uses pages at the kernel's addresses and 12 MB in one piece.
+The address bus has 24 lines, so the 68010 ignores the top byte of a
+pointer; a system call given such a pointer reads and writes the page
+the low 24 bits name, if the process has one there.
 
 `VM_DEFAULT_ADDRESS_BOTTOMUP` returns `data end + CMMC68_MMAP_GAP`, so
 the first mmap leaves room for brk() to grow. (Back when the userland was
@@ -358,57 +379,90 @@ failed with ENOMEM.)
 
 ## MMU and pmap
 
-- 128 contexts × 4096 16-bit PTEs, 4 KB pages.
-- PTE: `EX(15) | RW(14) | U(13) | M(12) | PPN(11:0)`. M means mapped.
-- **HACK, MMU rev 1 (current):** on the rev 1 MMU, EX gates every
-  access, so `CMMC68_MMU_REV1` in `include/cmmc68_mem.h` makes the
-  bootloader and the pmap set EX on every mapping and never take it
-  away. Nothing is no-execute, and `test/nxtest.c` fails. The bootloader
-  banner and a `HACK:` line in the kernel's boot messages say so. For
-  the rev 2 MMU, remove the define and rebuild the bootloader and the
-  kernel together; the rest of this list then applies.
-- On rev 2, EX gates instruction fetches only. A mapping gets EX only
-  with `VM_PROT_EXECUTE`, so data, heap and stack are not executable.
-  The bootloader gives EX to the kernel's text and to the monitor ROM
-  (its MFP interrupt handlers stay in use), nothing else.
-- The MMU does not say why it refused an access and the shared `trap()`
-  only knows read and write faults, so `pmap_fault()` recognises the
-  fetch: a read fault on a mapped page can only be a fetch from a page
-  without EX. It asks UVM for execute access, which ends in SIGSEGV or
-  in the page being entered again with EX.
-- RW and U are independent, so a supervisor write to a read-only page
-  faults.
-- Faults arrive as bus errors.
-- Control register 0xFD0001 (write-only): bit 7 = enable, bits 0-6 =
-  context. Writing it also banks the 8 KB PTE window at 0xFD2000 to that
-  context.
+The card (`include/mmu.h`; `hw/MMU/extended_address_plan.md` in the
+hardware repository):
 
-The pmap (`cmmc68/pmap.c`, helpers in `cmmc68/ctx_subr.s`) uses the
-contexts directly, with no software page tables:
+- 128 contexts of 4096 entries, 4 KB pages, a 28-bit physical address
+  (256 MB).
+- An entry is a long word: a flag byte and a 16-bit page number.
+  Flags: `REF(7) MOD(6) EX(3) RW(2) U(1) M(0)`. M means mapped.
+- A supervisor cycle is translated by context 0, whatever the context
+  register holds. A user cycle, and a `moves` with a user function
+  code, by the register's context.
+- U allows user cycles. RW and U are independent, so a supervisor
+  write to a read-only page faults.
+- EX allows cycles in program space: instruction fetches and
+  PC-relative reads. A mapping gets it only with `VM_PROT_EXECUTE`, so
+  data, heap and stack are not executable (`test/nxtest.c`). The
+  bootloader gives it to the kernel's text and to the monitor's ROM
+  and SRAM (its MFP interrupt handlers stay in use, and it has code in
+  its SRAM), nothing else.
+- The card sets REF in an entry on every cycle through it that does
+  not fault and MOD on every such write. It never clears them.
+- Faults arrive as bus errors. There is no fault register: the
+  exception frame has the address, the function code and the
+  direction, and the entry says the rest.
+- Control register 0xFC4001 (write-only): bit 7 = enable, bits 0-6 =
+  context. The table of that context is at 0xFC0000, a long word per
+  page. The card answers supervisor cycles at 0xFC0000-0xFCFFFF
+  itself; they are not translated.
+
+The pmap (`cmmc68/pmap.c`) uses the contexts directly, with no
+software page tables:
 
 - **Context 0 is the kernel's.** User pmaps get a context on first
   activation. When all 127 are in use, the least recently used one is
   stolen: its mappings are removed and it reloads by faulting. The
   current context and wired pmaps are never stolen. A context switch is
   a single register write.
-- **Kernel PTEs** for the dynamic range are kept in a shadow array and
-  broadcast to every live context. A newly allocated context is filled
-  from the shadow and has its user half cleared.
+- **Nothing is shared between contexts.** A kernel mapping is one
+  entry in context 0, and a new process needs no entries copied. A
+  context that is free has no valid entry; one that has never been
+  used is cleared when it is first allocated.
+- **The window.** The register cannot be read, so the pmap keeps its
+  value. At rest it is the running process's context, which user
+  cycles and `moves` need. To change another table the pmap points
+  the register at it and puts it back; the kernel's own cycles do not
+  depend on the register, so this is done with interrupts enabled,
+  and an interrupt handler that maps a page does the same. The
+  register is written every time, also when the kept value already
+  matches: a handler that runs between the two stores must not find
+  a value the register does not have yet.
 - **PV lists** (from a pool) track every managed mapping, for
-  page_protect/remove and for reference/modified emulation. REF is set
-  on fault/enter. Pages are first mapped read-only and become RW (with
-  MOD set) on the first write fault.
-- **Other contexts** are reached through `mmu_ctx_*`. Those helpers mask
-  to IPL 7, switch to a private stack (the PTE window is banked) and
-  restore the context register afterwards.
+  page_protect and remove and to find a page's entries.
+- **Referenced and modified** are the card's bits over all mappings
+  of a page, plus what was collected when a mapping was removed.
+  Pages are mapped with the protection they are to have; there are no
+  faults to emulate the bits.
+- **Faults** (`pmap_fault()`). The shared `trap()` only knows read
+  and write faults, so three cases are settled by looking at the
+  entry. A read fault on a mapped page can only be a fetch from a page
+  without EX: UVM is asked for execute access, which ends in SIGSEGV
+  or in the page being entered again with EX. A write fault on a page
+  that is mapped writable with MOD clear is the write half of a `tas`
+  (the card writes its bits once in a bus cycle, and a `tas` cycle
+  starts as a read): MOD is set and the instruction runs again. A
+  fault that the entry allows was not the MMU's: nothing answered at
+  the physical address, and the process gets a signal instead of
+  faulting for ever.
 - `-DCMMC68_PMAP_NCTX=n` limits the number of contexts the pmap uses,
   to exercise stealing.
+
+The emulator has to be one built since its CPU core drops its
+prefetched word when the processor changes mode. User and kernel
+programs are now at the same addresses, and an older `sim` could run
+a prefetched user instruction at an exception handler's address: an
+interrupt just after a `jsr` at user 0x1013E was served by a user
+`lea` at the kernel's 0x10142, and processes died or the kernel
+panicked at random under disk load. The hardware refills its
+prefetch on every exception; the kernel does nothing about this.
 
 The pmap was stress-tested in the emulator with 16 and with 128
 contexts (`test/pmaptest.c`). The test forks until the process table is
 full (37 concurrent children with `NPROC=40`; 97 when it was 100), checked
 copy-on-write of .data and bss in every child, and went past the
-process limit.
+process limit. `test/mmutest.c` tests the address space and the `tas`
+fault, `test/copytest.c` the copies between the two address spaces.
 
 ## Boot Sequence
 
@@ -427,11 +481,12 @@ process limit.
       is a test boot, for an image as built or a machine in doubt:
       see "Test boot" below.
    4. Copies the kernel .data image to SRAM 0x800000.
-   5. Writes the static map into all 128 contexts:
-      - text: MRAM, RO
+   5. Checks the MMU card's identifier and builds context 0, the
+      kernel's address space:
+      - text: MRAM, RO, executable
       - data/bss: SRAM, RW
-      - I/O
-      - everything else in the kernel half invalid
+      - I/O: identity
+      - everything else invalid
    6. Enables the MMU and jumps to KERNBASE.
 3. **locore.s**:
    1. Saves the handoff registers:
@@ -605,8 +660,9 @@ mkdisk.py --image img/cmmc68-mram.bin --root root.fs --out disk.img [--swap 32] 
   suite, Kerberos, libraries for profiling, `/rescue`, the stock
   `rc.d`), less the programs that cannot run. `mkroot.py` measures
   each program (text, data and bss) against the user address space
-  less 1 MB of stack and 1 MB of heap, 8 MB, and leaves out what is
-  larger: `gdb`, 9.3 MB. `report.txt` in the object directory lists
+  less 1 MB of stack and 1 MB of heap, 14 MB, and leaves out what is
+  larger: nothing now (`gdb`, 9.3 MB, was out while a process had 10
+  MB). `report.txt` in the object directory lists
   what is in, by size, and what is out, with the reason.
 - **Built again** (`rebuild.sh`) without Kerberos and TLS, because
   every program is static and carried all of both: `login`, `su`,
@@ -650,7 +706,7 @@ which has not been tried (`man` itself works).
 
 DUART channel A at 38400 8N1 (`CMMC68_CONS_BAUD`, ACR 0x00 / CSR 0xCC).
 The boot is kept to one 24-line screen. The kernel has no message
-timestamps (`KLOG_NOTIMESTAMP`), prints its banner as three packed lines (four with the MMU rev 1 `HACK:` line)
+timestamps (`KLOG_NOTIMESTAMP`), prints its banner as three packed lines
 (`cpu_startup_print_banner()`) and lists the devices that work as
 `name@address` in fixed columns, four to a line (`mainbus_note()`, which
 each driver calls at the end of a successful attach; the addresses are
@@ -948,7 +1004,8 @@ Four port files provide the fast paths. None changes shared code:
 The 68010 has no coprocessor interface, so the FPU card's MC68881 or MC68882
 ("the 68882" below) is a
 memory-mapped peripheral: its interface registers sit alone in the
-4 KB page at 0xFD6000. Programs do not trap to use it. libfp882
+4 KB page at 0xFD6000, which a process sees at 0xFFF000, the page above
+its address space. Programs do not trap to use it. libfp882
 (`sys/arch/cmmc68/fp882`, with its own README) replaces the soft-float
 arithmetic and the common libm functions with routines that write
 commands and operands straight to those registers from user mode. The
@@ -956,12 +1013,13 @@ compiler and the soft-float ABI are unchanged.
 
 The kernel (`cmmc68/fpu_periph.c`) keeps processes apart:
 
-- The page is mapped supervisor-only in every MMU context. User mode
-  reaches it only in the context of the LWP that owns the 68882, where
-  the pmap sets the PTE's user bit.
+- The card's page is in the kernel's I/O space. A process has it at
+  0xFFF000 (`CMMC68_FPU_UVA`; libfp882 is built for that address when
+  the compiler is NetBSD's), and only in the context of the LWP that
+  owns the 68882.
 - Any other LWP that touches the page takes a bus error. The handler
   saves the owner's state into its PCB, resets the 68882, loads the
-  new LWP's state, moves the user bit and reruns the access. Nothing
+  new LWP's state, moves the mapping and reruns the access. Nothing
   is done on a context switch, so only FPU users pay, and only when
   the owner changes (about 8,100 cycles).
 - State is saved and restored through the interface registers, as a
@@ -1356,8 +1414,6 @@ sys/arch/cmmc68/
                       interrupt stub (traps, rei, context switch and copyin/out
                       are the shared m68k ones)
     pmap.c            Context-based pmap (see above)
-    ctx_subr.s        Cross-context PTE access helpers
-    copy_cmmc68.s     copyin/copyout with plain moves and a range check
     machdep.c         cpu_startup, consinit, machine_reboot (via monitor)
     genassym.cf       Additions to the shared m68k genassym.cf
     intr.c            Vectored interrupt dispatch
@@ -1491,11 +1547,10 @@ small and unlikely to conflict.
 | File | Change | Needed? |
 |------|--------|---------|
 | `sys/dev/md.c`, `sys/dev/md.h`, `sys/conf/files` | Two new md options, off by default. `MEMORY_DISK_RDONLY`: a fixed image refuses writes with EROFS. `MEMORY_DISK_PHYS`: the fixed image address is physical, and reads go through the MD hook `md_phys_read()`. | **Yes**, by design: the root is read-only in MRAM and costs no KVA. |
-| `sys/sys/syslimits.h` | `ARG_MAX` is 64 KB instead of 256 KB when compiling for the 68010 (`__mc68010__`). exec_map is `ARG_MAX` of kernel VA per concurrent exec. | **Yes** with a 4 MB kernel VA: it frees 192 KB of it. No effect on other CPUs. |
+| `sys/sys/syslimits.h` | `ARG_MAX` is 64 KB instead of 256 KB when compiling for the 68010 (`__mc68010__`). exec_map is `ARG_MAX` of kernel VA per concurrent exec. | No longer, with 15 MB of kernel VA (it was, with 4 MB: it freed 192 KB). No effect on other CPUs. |
 | `sys/uvm/uvm_km.c` | No vmem quantum cache on `kmem_va_arena` when kmem is under 2 MB. Otherwise the qcache imports 64 KB spans, which fragments a small KVA. | **Yes** for now. It changes behavior only for kernels with less than 2 MB of kmem, which this port is. |
 | `sys/arch/m68k/m68k/sig_machdep.c` | The FPU part of `cpu_getmcontext()`/`cpu_setmcontext()` is compiled for `__HAVE_M68K_PERIPH_FPU` as well as `M68K_FPCOPROC` (one new macro, `M68K_FPCONTEXT`, replaces the three `#ifdef`s). The port supplies `fpu_save()`/`fpu_restore()`. | **Yes** for the MC68882: signal handlers that use floating point need the interrupted FPU state saved and restored. No effect on other ports. |
 | `sys/arch/m68k/m68k/m68k_machdep.c`, `sys/arch/m68k/include/m68k.h` | `__HAVE_CPU_STARTUP_PRINT_BANNER`: a port can print the whole start-up banner itself (`cpu_startup_print_banner()`), next to the two similar hooks already there. | Only for the one-screen boot; without it the copyright and memory lines come back. |
-| `sys/arch/m68k/m68k/copy.s` | `copyin` and `copyout` are left out under `__HAVE_M68K_MD_COPYINOUT` (two preprocessor lines), which the port defines in its `<machine/asm.h>` to supply its own (`cmmc68/copy_cmmc68.s`). The shared ones use `moves` through a data register; on this MMU a plain supervisor move gets the same checks except the user bit, which a range check replaces. | Optional (speed): `pread_4k` 83.1K → 67.0K cycles in the emulator, `cat` and `cp` 9% and 6% faster; more on a real 68010, which runs the new loop in loop mode. |
 | `sys/kern/kern_entropy.c`, `sys/kern/subr_cprng.c`, `sys/crypto/blake2/blake2s.c` | Under `SELFTEST_ON_REQUEST` (set in the config's `CPPFLAGS`), the three boot-time self-tests run only when the port has set `selftest_requested`, and are named on the console as they run. The bootloader's `[t]est` key sets it. | Optional (speed): the tests take 10.4 s of every boot at 8 MHz. |
 | `sys/kern/init_main.c` | `start_init()` always prints `init: starting <path>`; upstream prints `init: trying` only when asked for the path or falling back. | Optional; it covers 6 s of silence before `/etc/rc` can print. |
 | `sys/dev/ic/ncr53c9x.c` | `NCR53C9X_POLL_COUNT` (set in the config's `CPPFLAGS`): at the end of the interrupt routine, look at the interrupt line that many times for the next interrupt, in place of a wait timed with two `microtime()` calls. | Optional; `microtime()` is a 64-bit multiplication in software here. Measured: no difference in the emulator, where the next interrupt is always there already. |
@@ -1531,6 +1586,11 @@ upstream:
   pagedaemon sleep for a second. Both worked around problems from when
   the bootloader mapped all of kernel VA and KVA ran out; the bootloader
   now leaves dynamic KVA invalid.
+- `sys/arch/m68k/m68k/copy.s` left `copyin` and `copyout` out under
+  `__HAVE_M68K_MD_COPYINOUT` for the port's own, which used plain
+  moves (`pread_4k` 83.1K → 67.0K cycles). The kernel and the process
+  no longer share an address space, so the shared `moves` routines
+  are the ones in use and that gain is given back.
 - `subr_autoconf.c` skipped the two mountroot config threads. They are
   joined and freed once root is mounted, so the saving was temporary.
 - `m68k/include/fcode.h` and `m68k/include/Makefile`: an

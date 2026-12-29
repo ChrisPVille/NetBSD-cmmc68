@@ -20,15 +20,19 @@
 #include <machine/cmmc68_mem.h>
 
 /*
- * CMMC68 virtual address space (MC68010, 24-bit, custom MMU with 128
- * hardware contexts).  All boundaries come from <machine/cmmc68_mem.h>.
+ * CMMC68 virtual address spaces (MC68010, 24-bit, custom MMU with 128
+ * hardware contexts).  The kernel and every process have 16 MB each:
+ * the two ranges below overlap, and an address alone does not say
+ * whose it is.  All boundaries come from <machine/cmmc68_mem.h>.
  *
- * VA 0x000000-0x9FFFFF  User space (10 MB, per MMU context)
- * VA 0xA00000-0xEFFFFF  Kernel (5 MB): the static image at KERNBASE
- *                       (text/rodata in MRAM, data/bss in SRAM), then
- *                       dynamic KVA
- * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped,
- *                       supervisor-only)
+ * Process:
+ * VA 0x000000-0xFFEFFF  the program
+ * VA 0xFFF000-0xFFFFFF  the FPU card, for the LWP that owns it
+ *
+ * Kernel (context 0):
+ * VA 0x010000-0xEFFFFF  the static image at KERNBASE (text/rodata in
+ *                       MRAM, data/bss in SRAM), then dynamic KVA
+ * VA 0xF00000-0xFFFFFF  I/O hardware (1 MB, identity mapped)
  */
 
 /*
@@ -41,20 +45,7 @@
 #define	VM_MIN_KERNEL_ADDRESS	((vaddr_t)CMMC68_KVA_START)
 #define	VM_MAX_KERNEL_ADDRESS	((vaddr_t)CMMC68_KVA_END)
 
-/*
- * MMU and device address space (identity mapped, supervisor-only)
- */
-#define	MMU_CTRL_PHYS		((paddr_t)(CMMC68_MMU_CTRL & ~1))
-#define	MMU_CTRL_REGION_SIZE	0x2000		/* 8 KB */
-#define	MMU_PAGETABLE_PHYS	((paddr_t)CMMC68_MMU_PTW)
-#define	MMU_PAGETABLE_REGION_SIZE	0x2000	/* 8 KB */
-#define	MMU_CTRL_VIRT		((vaddr_t)0x00FD0000)
-#define	MMU_PAGETABLE_VIRT	((vaddr_t)0x00FD2000)
-
-#define	VM_MIN_MMU_ADDRESS	((vaddr_t)0x00FD0000)
-#define	VM_MAX_MMU_ADDRESS	((vaddr_t)0x00FD3FFF)
-#define	VM_MIN_DEVICE_ADDRESS	((vaddr_t)0x00FD0000)
-#define	VM_MAX_ADDRESS		((vaddr_t)0x00FFFFFF)
+#define	VM_MAX_ADDRESS		((vaddr_t)CMMC68_USER_END)
 
 /*
  * User address space layout
@@ -71,7 +62,7 @@
  * plausible program end.
  */
 #define	USRSTACK		CMMC68_USER_END	/* Top of user stack */
-#define	MAXSSIZ			(1*1024*1024)	/* 1 MB — noaccess base at 0x900000 */
+#define	MAXSSIZ			(1*1024*1024)	/* 1 MB — noaccess base at 0xEFF000 */
 #define	DFLSSIZ			(512*1024)	/* 512 KB initial accessible stack */
 #define	MAXDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
 #define	DFLDSIZ			VM_MAXUSER_ADDRESS  /* uncapped — uvm_map enforces */
@@ -81,7 +72,7 @@
  *
  * The default VM_DEFAULT_ADDRESS_BOTTOMUP computes:
  *   round_page(data_addr + maxdmap)
- * On a 24-bit address space (10 MB user VA), maxdmap = MAXDSIZ pushes
+ * On a 24-bit address space (16 MB user VA), maxdmap = MAXDSIZ pushes
  * the hint past VM_MAXUSER_ADDRESS, causing mmap(0,...) to fail with
  * ENOMEM.  Use a fixed gap above the data segment instead.  The hint is
  * not only advisory: exec maps the ELF interpreter (ld.elf_so) at
@@ -112,14 +103,6 @@
  * minimum vm_machdep.c accepts, two MAXPHYS (16 KB) transfers.
  */
 #define	VM_PHYS_SIZE		(2 * MAXPHYS)
-
-/*
- * Address translation macros
- */
-#define	VA_TO_VPN(va)		(((va) >> PGSHIFT) & 0xFFF)
-#define	PA_TO_PPN(pa)		(((pa) >> PGSHIFT) & 0xFFF)
-#define	VPN_TO_PA(vpn)		((vpn) << PGSHIFT)
-#define	PTE_TO_PA(pte)		(((pte) & PTE_PPN) << PGSHIFT)
 
 /*
  * Kernel map

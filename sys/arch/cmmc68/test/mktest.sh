@@ -46,6 +46,11 @@ if grep -q KMEMTEST_DATA "$SRC"; then
 	DEFS=-DKMEMTEST_DATA=0x$($T-nm "$KB/netbsd" |
 	    awk '$3 == "cmmc68_boot_flags" { print $1 }')
 fi
+# mmutest.c reads the pmap's count of TAS faults.
+if grep -q MMUTEST_TASCNT "$SRC"; then
+	DEFS=-DMMUTEST_TASCNT=0x$($T-nm "$KB/netbsd" |
+	    awk '$3 == "pmap_tas_faults" { print $1 }')
+fi
 $T-gcc -m68010 -Os -fno-pic -fno-pie -no-pie -ffreestanding -nostdlib \
     -static -fno-builtin -Wl,-Ttext-segment=0x1000 \
     -Wl,-z,max-page-size=0x1000 -Wl,-e,_start $DEFS \

@@ -9,16 +9,16 @@
  * straight to the 68882's coprocessor interface registers (CIRs).  The
  * kernel's only job is to make that safe between processes:
  *
- *   - The CIRs sit alone in the 4 KB page at CMMC68_FPU_PA.  That page
- *     is mapped supervisor-only at the same address in every MMU
- *     context (the bootloader's identity I/O map).  User mode reaches
- *     it only in the context of the LWP that owns the 68882, where the
- *     pmap sets the PTE's user bit (pmap_fpu_grant()).
+ *   - The CIRs sit alone in the 4 KB page at CMMC68_FPU_PA, in the
+ *     kernel's I/O space, where the kernel uses them.  A process has
+ *     its own 16 MB and sees that page at CMMC68_FPU_UVA, the page
+ *     above its address space, and only while it is the context of
+ *     the LWP that owns the 68882 (pmap_fpu_grant()).
  *
  *   - Any other LWP that touches the page takes a bus error.
  *     buserr10 (locore.s) calls fpu_fault(), which saves the owner's
  *     state into its PCB, loads the faulting LWP's state, moves the
- *     user bit and returns; the faulted bus cycle is then rerun.
+ *     mapping and returns; the faulted bus cycle is then rerun.
  *     Nothing happens on a context switch, so only programs that use
  *     the FPU pay, and only when the owner changes.
  *
@@ -414,6 +414,6 @@ fpu_attach(device_t parent, device_t self, void *aux)
 		return;
 	}
 	fputype = type;
-	aprint_normal(": %s, user mode access at %#x\n", name, CMMC68_FPU_PA);
+	aprint_normal(": %s, user mode access at %#x\n", name, CMMC68_FPU_UVA);
 	mainbus_note(self);
 }

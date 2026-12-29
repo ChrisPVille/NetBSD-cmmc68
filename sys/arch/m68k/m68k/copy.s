@@ -98,7 +98,6 @@
 #define	CHECK_DFC
 #endif	/* DIAGNOSTIC */
 
-#ifndef __HAVE_M68K_MD_COPYINOUT	/* the port has its own */
 /*
  * copyin(void *from, void *to, size_t len);
  * Copy len bytes from the user's address space.
@@ -220,7 +219,6 @@ ENTRY(copyout)
 	rts
 .Lcofault:
 	jra	.Lcodone
-#endif /* !__HAVE_M68K_MD_COPYINOUT */
 
 /*
  * copyinstr(void *from, void *to, size_t maxlen, size_t *lencopied);

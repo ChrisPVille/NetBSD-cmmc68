@@ -4,7 +4,7 @@
  * CMMC68 machine constants — the single source of truth.
  *
  * This header is shared by:
- *   - the kernel (C and locore/ctx_subr assembly, via <machine/cmmc68_mem.h>)
+ *   - the kernel (C and locore assembly, via <machine/cmmc68_mem.h>)
  *   - the bootloader (stand/boot/boot.S, via a relative #include)
  *   - the MRAM image builder (stand/mkmram.sh parses the MRAM_* and
  *     BH_* lines below with a simple "#define NAME value" scanner, so keep
@@ -18,15 +18,6 @@
 #define _CMMC68_MEM_H_
 
 /* ------------------------------------------------------------------ */
-/*
- * HACK: MMU rev 1.  Its EX bit gates every access, not only instruction
- * fetches, so the bootloader and the pmap set EX on every mapping and
- * nothing is no-execute.  Remove this define (and rebuild the
- * bootloader with the kernel) once the rev 2 MMU is in use.
- */
-#define	CMMC68_MMU_REV1
-
-/* ------------------------------------------------------------------ */
 /* Hardware page size (MMU) */
 #define	CMMC68_PGSHIFT		12
 #define	CMMC68_NBPG		0x1000
@@ -34,6 +25,9 @@
 /* ------------------------------------------------------------------ */
 /*
  * Physical memory.
+ *
+ * The physical address is 28 bits, 256 MB.  What follows is all in
+ * the low 16 MB, which is what there is with the MMU off.
  *
  * MRAM is nonvolatile and zero-wait-state.  SRAM is volatile and also
  * zero-wait-state.  Read-only, persistent things (kernel text/rodata,
@@ -54,12 +48,15 @@
 
 /*
  * RAM probe (pmap_ram_init()): the kernel reads one byte at every
- * CMMC68_RAM_PROBE_STEP from PA 0 up to CMMC68_RAM_PROBE_END.  A bus
- * error means that step is not populated; a successful read means all
- * of it is RAM.
+ * CMMC68_RAM_PROBE_STEP of the 256 MB physical address space, less
+ * the megabyte of the I/O space.  A bus error means that step is not
+ * populated; a successful read means all of it is RAM.  Memory above
+ * 16 MB (the SDRAM card) can only be reached through the MMU.
  */
 #define	CMMC68_RAM_PROBE_STEP	0x040000	/* 256 KB */
-#define	CMMC68_RAM_PROBE_END	0xF00000	/* start of the I/O space */
+#define	CMMC68_RAM_PROBE_END	0x10000000	/* 256 MB: PA27-PA0 */
+#define	CMMC68_IO_PA		0xF00000	/* the I/O space: not probed */
+#define	CMMC68_IO_PA_END	0x1000000
 
 /* Monitor ROM/SRAM (identity mapped, owned by the ROM monitor) */
 #define	CMMC68_MON_ROM_PA	0xFE0000
@@ -67,23 +64,40 @@
 #define	CMMC68_MON_SRAM_PA	0xFF0000
 
 /* ------------------------------------------------------------------ */
-/* I/O (identity mapped VA == PA, supervisor only, in every context) */
+/*
+ * I/O (identity mapped VA == PA in the kernel's address space,
+ * supervisor only; no process has any of it).
+ *
+ * The MMU card (hw/MMU/extended_address_plan.md in the hardware
+ * repository) has the 64 KB at 0xFC0000 for supervisor cycles, which
+ * it answers itself and never translates:
+ *   0xFC0000-0xFC3FFF  table window of the context in the control
+ *                      register: a long word for each page,
+ *                      flags << 16 | page number (<machine/mmu.h>)
+ *   0xFC4001           control register, write only: enable | context
+ *   0xFCFFFF           the card's identifier
+ * Supervisor cycles are translated by context 0 whatever the register
+ * holds; user cycles (and moves with a user function code) by the
+ * register's context.
+ */
 #define	CMMC68_IO_VA		0xF00000
 #define	CMMC68_IO_VPN		0xF00
-#define	CMMC68_MMU_CTRL		0xFD0001	/* write-only: ENABLE|CTX */
+#define	CMMC68_MMU_PTW		0xFC0000	/* table window (register's ctx) */
+#define	CMMC68_MMU_CTRL		0xFC4001	/* write-only: ENABLE|CTX */
 #define	CMMC68_MMU_ENABLE	0x80
 #define	CMMC68_MMU_CTX_MASK	0x7F
-#define	CMMC68_MMU_PTW		0xFD2000	/* PTE window (current ctx) */
+#define	CMMC68_MMU_IDENT	0xFCFFFF	/* reads CMMC68_ID_MMU */
 #define	CMMC68_NCONTEXTS	128
 /*
  * Card slots: a card is in any slot of the pool of its size, where its
  * jumpers put it, and says what it is in the last byte of the slot
- * (cmmc68/mainbus.c).  Slots are numbered by rising address.
+ * (cmmc68/mainbus.c).  Slots are numbered by rising address.  The
+ * fifth 64 KB slot is the MMU card's and is not in the pool.
  */
 #define	CMMC68_SLOT_64K_PA	0xF80000
 #define	CMMC68_NSLOTS_64K	4
-#define	CMMC68_SLOT_4K_PA	0xFD4000
-#define	CMMC68_NSLOTS_4K	12
+#define	CMMC68_SLOT_4K_PA	0xFD0000
+#define	CMMC68_NSLOTS_4K	16
 #define	CMMC68_NSLOTS		(CMMC68_NSLOTS_64K + CMMC68_NSLOTS_4K)
 #define	CMMC68_ID_SERIAL	0x01	/* MC68681 */
 #define	CMMC68_ID_PIT		0x02	/* MC68230 */
@@ -94,12 +108,12 @@
 #define	CMMC68_ID_SCSI		0x07	/* 53C90A */
 #define	CMMC68_ID_ETHERNET	0x08	/* Am7990 */
 #define	CMMC68_ID_RTC		0x09
+#define	CMMC68_ID_MMU		0x0A	/* at CMMC68_MMU_IDENT only */
 /*
  * The three cards that have no identifier yet, at the one address each
  * is looked for.  One serial card only until it has one.
  */
 #define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */
-#define	CMMC68_FPU_VPN		0xFD6
 #define	CMMC68_DUART_PA		0xFD9000
 #define	CMMC68_PIT_PA		0xFDA000	/* docs/card_map.ods */
 
@@ -142,25 +156,33 @@
 
 /* ------------------------------------------------------------------ */
 /*
- * Virtual address space.
+ * Virtual address spaces: the kernel has one of 16 MB (MMU context 0,
+ * all supervisor cycles) and every process another (its own context).
  *
- *   0x000000 - 0x9FFFFF  user (per-context), 10 MB
- *   0xA00000 - 0xEFFFFF  kernel, 5 MB.  The static image (text/rodata in
- *                        MRAM, data/bss in SRAM) is linked at
+ * Kernel:
+ *   0x000000 - 0x00FFFF  nothing, so that a null pointer faults
+ *   0x010000 - 0xEFFFFF  kernel, 15 MB.  The static image (text/rodata
+ *                        in MRAM, data/bss in SRAM) is linked at
  *                        CMMC68_KERNBASE; dynamic KVA is the rest of
- *                        the range, above the image.  The budget is in
- *                        <machine/param.h>.
+ *                        the range, above the image.
  *   0xF00000 - 0xFFFFFF  I/O, identity mapped
+ *
+ * Process:
+ *   0x000000 - 0xFFEFFF  the program's (page 0 is left unmapped)
+ *   0xFFF000 - 0xFFFFFF  the FPU card's registers, for the one LWP
+ *                        that owns the MC68882 (cmmc68/fpu_periph.c)
  *
  * The root image in MRAM has no permanent mapping: md(4) reads it a
  * page at a time through the pmap's scratch slots (MEMORY_DISK_PHYS).
  */
-#define	CMMC68_KVA_START	0xA00000	/* == CMMC68_KERNBASE */
-#define	CMMC68_KVA_VPN		0xA00
-#define	CMMC68_KERNBASE		0xA00000
-#define	CMMC68_KERN_VPN		0xA00
+#define	CMMC68_KVA_START	0x010000	/* == CMMC68_KERNBASE */
+#define	CMMC68_KVA_VPN		0x010
+#define	CMMC68_KERNBASE		0x010000
+#define	CMMC68_KERN_VPN		0x010
 #define	CMMC68_KVA_END		0xF00000
-#define	CMMC68_USER_END		0xA00000	/* == CMMC68_KVA_START */
+#define	CMMC68_USER_END		0xFFF000
+#define	CMMC68_FPU_UVA		0xFFF000	/* the FPU's page in a process */
+#define	CMMC68_FPU_UVPN		0xFFF
 
 /*
  * Kernel physical placement: text+rodata stay in the MRAM kernel slot

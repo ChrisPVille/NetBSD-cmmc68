@@ -17,8 +17,9 @@
 
 /*
  * Per-page machine-dependent data: the list of mappings of the page
- * (for pmap_page_protect and friends) and the software referenced /
- * modified attributes (the MMU has no hardware R/M bits).
+ * (for pmap_page_protect and friends) and the referenced / modified
+ * state collected from mappings that are gone (the MMU keeps the two
+ * bits in each mapping's entry).
  */
 struct pmap_pv;
 
@@ -46,8 +47,8 @@ do {									\
 int	pmap_fault(struct vm_map *, vaddr_t, vm_prot_t);
 
 /*
- * MC68882 peripheral (cmmc68/fpu_periph.c): user mode reaches the FPU page
- * only in the context of the LWP that owns the 68882.
+ * MC68882 peripheral (cmmc68/fpu_periph.c): the FPU card's page is mapped
+ * at CMMC68_FPU_UVA only in the context of the LWP that owns the 68882.
  */
 struct lwp;
 struct frame;

@@ -29,7 +29,7 @@ static int mainbus_found;
 
 /*
  * Cards sit in two pools of slots, at addresses their jumpers set:
- * twelve of 4 KB at 0xFD4000-0xFDFFFF and four of 64 KB at
+ * sixteen of 4 KB at 0xFD0000-0xFDFFFF and four of 64 KB at
  * 0xF80000-0xFBFFFF.  A card says what it is with one read-only byte,
  * its identifier, at the last (odd) address of its slot (hw/TODO.md in
  * the hardware repository, SYS-3), and is attached wherever it is

@@ -56,7 +56,7 @@ the one the CMMC-68 examples use.
 make                                   # build/libfp882.a
 make CROSS=/path/to/bin/m68010--netbsdelf-     # NetBSD toolchain
 make BUILD=/some/dir                   # objects and library elsewhere
-make FP882_BASE=0xFD6000               # register address (the default)
+make FP882_BASE=0xFD6000               # register address (the default; 0xFFF000 for NetBSD)
 make OMIT="sqrt sqrtf"                 # leave functions out
 make clean
 ```
@@ -126,6 +126,13 @@ Build the library with the NetBSD toolchain and put it first:
 ```sh
 m68010--netbsdelf-gcc -static -o prog prog.c /path/to/libfp882.a -lm
 ```
+
+A NetBSD process has the 68882's registers at 0xFFF000, the page above
+its address space, not at the card's address: the I/O space is the
+kernel's. `fp882reg.h` chooses that `FP882_BASE` when the compiler
+defines `__NetBSD__`, so the same `make` builds the right library with
+either toolchain, and a library built for one does not work on the
+other.
 
 No setup call is needed. The kernel gives every process (every LWP) a
 68882 state of its own, starting from a reset 68882 with the library's

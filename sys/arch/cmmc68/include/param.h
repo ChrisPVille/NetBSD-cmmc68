@@ -22,17 +22,18 @@
  * UBC window count is replaced below.
  */
 #define	PGSHIFT		12		/* LOG2(NBPG) */
-#define	KERNBASE	0x00A00000	/* start of kernel virtual */
+#define	KERNBASE	0x00010000	/* start of kernel virtual */
 
 /*
  * Minimum and maximum sizes of the kernel malloc arena in PAGE_SIZE-sized
  * logical pages (defined before <m68k/param.h>, which otherwise sets its
  * 68010 defaults).
- * CMMC68 kernel VA: 0xA00000-0xEFFFFF (5 MB).  The static kernel image
- * takes ~1.2 MB of it (1.4 MB with NFS, CMMC68_DISK), leaving ~3.8 MB
- * of dynamic KVA (it was 4 MB in all until the root on a SCSI disk,
- * whose kernel came up with 12 KB of it free; the root image
- * in MRAM is read by physical address and takes none), split as:
+ * CMMC68 kernel VA: 0x010000-0xEFFFFF (15 MB, the kernel's own address
+ * space).  The static kernel image takes ~1.2 MB of it (1.4 MB with
+ * NFS, CMMC68_DISK); the root image in MRAM is read by physical
+ * address and takes none.  Address space is no longer what runs out:
+ * the sizes below are what 12 MB of RAM can afford, from when the
+ * kernel had 4 MB of the processes' 16.
  *   kmem arena (pools, kmem)  1728 KB    ~570 KB used at an idle login
  *   exec_map (NCARGS)           64 KB    (ARG_MAX, <sys/syslimits.h>)
  *   pager_map                   64 KB    (PAGER_MAP_SIZE in the config;
@@ -41,14 +42,15 @@
  *   UBC windows                 64 KB    (8 x 8 KB, below)
  *   kernel_map                the rest:  u-areas (8 KB per LWP, ~24
  *                                        kernel threads), buffer cache
- *                                        pages, pipe buffers
+ *                                        pages, pipe buffers, and the
+ *                                        vm_page array (88 bytes a
+ *                                        page: 2.8 MB for a 128 MB
+ *                                        SDRAM card)
  * Measured: a process costs ~16 KB of kmem (proc, lwp, vmspace, map
  * entries, filedesc, sigacts, ...) plus an 8 KB u-area, and walking the
  * whole root file system grows the vnode caches by ~140 KB of kmem.
- * Once KVA runs out, allocations sleep (a hang, not an error), so NPROC
- * in the config keeps the process count inside this budget.  sysctl
- * machdep.kva_free and machdep.kmem_free show what is left.  vmem
- * qcache is disabled for arenas < 2MB (see uvm_km.c) to avoid 64KB
+ * sysctl machdep.kva_free and machdep.kmem_free show what is left.
+ * vmem qcache is disabled for arenas < 2MB (see uvm_km.c) to avoid 64KB
  * pool page allocations.
  */
 #define	NKMEMPAGES_MIN_DEFAULT	((32 * 1024) >> PAGE_SHIFT)   /* 32KB min */

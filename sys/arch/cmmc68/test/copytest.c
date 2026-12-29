@@ -2,11 +2,12 @@
  * Freestanding copyin()/copyout() test, run as /sbin/init.
  * No libc, no %a5: raw syscalls only.  See README.md.
  *
- * The port's copyin() and copyout() (cmmc68/copy_cmmc68.s) touch user
- * memory with plain supervisor moves, so the checks that "moves" used
- * to get from the MMU are theirs to make.  This tests the copies and
- * those checks, through read and write on a pipe (write = copyin,
- * read = copyout) and pread on /dev/kmem (copyout):
+ * copyin() and copyout() (m68k/m68k/copy.s) reach the process's
+ * address space with "moves": the kernel has an address space of its
+ * own, and the MMU translates a moves with the process's table and
+ * checks it as a user access.  This tests the copies and those checks,
+ * through read and write on a pipe (write = copyin, read = copyout)
+ * and pread on /dev/kmem (copyout):
  *
  *   1. data: every alignment of source and destination, lengths from
  *      1 byte to more than a page, with the bytes around the
@@ -16,9 +17,11 @@
  *   3. faults that must fail with EFAULT and change nothing: a
  *      read-only page, the program's text, an unmapped page (also as
  *      the second page of a buffer);
- *   4. the range check: kernel addresses, a buffer that runs past the
- *      end of user space, one that wraps, and one that ends exactly
- *      at the end of user space (allowed).
+ *   4. the two address spaces: an address the kernel has mapped and
+ *      the process has not is refused; a page of the process at the
+ *      address of kernel text is the process's page; a buffer that
+ *      runs past the end of user space or wraps is refused, one that
+ *      ends exactly at the end of user space is allowed.
  *
  * Result is reported through the kernel's "init died" panic:
  *   exit 44   all checks passed
@@ -57,9 +60,10 @@ int sys_fork(void);
 
 #define	EFAULT		14
 #define	PAGE		4096
-#define	USER_END	0xA00000UL	/* CMMC68_USER_END */
-#define	KTEXT		0xA00000UL	/* kernel text, through /dev/kmem */
-#define	KDATA		0xC10000UL	/* somewhere in the kernel's data */
+#define	USER_END	0xFFF000UL	/* CMMC68_USER_END */
+#define	KTEXT		0x010000UL	/* kernel text, through /dev/kmem */
+#define	KTEXT2		0x090000UL	/* more of it; free in this process */
+#define	KDATA		0x180000UL	/* somewhere in the kernel's data */
 
 static int con = -1, bad, p[2], kmem;
 
@@ -221,7 +225,7 @@ resolved(void)
 static void
 refused(void)
 {
-	char *ro = anon(PAGE), *hole = anon(2 * PAGE);
+	char *ro = anon(PAGE), *hole = anon(2 * PAGE), *own;
 	extern char _start[];
 	unsigned long text0 = *(unsigned long *)_start;
 	int i;
@@ -250,12 +254,11 @@ refused(void)
 	    -EFAULT);
 	want("half in", sys_write(p[1], hole + PAGE - 32, 64), -EFAULT);
 
-	/* kernel addresses: text, data, device space */
-	want("ktext in", sys_write(p[1], (void *)KTEXT, 64), -EFAULT);
+	/* what the kernel has at an address is not the process's */
+	want("ktext in", sys_write(p[1], (void *)KTEXT2, 64), -EFAULT);
 	want("kdata in", sys_write(p[1], (void *)KDATA, 64), -EFAULT);
 	want("kdata out", sys_pread(kmem, (void *)KDATA, 64, 0, 0, KTEXT),
 	    -EFAULT);
-	want("io in", sys_write(p[1], (void *)0xFD9000UL, 4), -EFAULT);
 	/* the top of the stack is mapped: to the end is fine, past it not */
 	want("end in", sys_write(p[1], (void *)(USER_END - 16), 16), 16);
 	want("end read", sys_read(p[0], hole, 16), 16);
@@ -263,7 +266,27 @@ refused(void)
 	want("past out", sys_pread(kmem, (void *)(USER_END - 16), 32, 0, 0,
 	    KTEXT), -EFAULT);
 	want("wrap in", sys_write(p[1], (void *)0xFFFFFFF0UL, 32), -EFAULT);
-	want("high in", sys_write(p[1], (void *)0xFF001000UL, 32), -EFAULT);
+	/*
+	 * A page of our own at the address of kernel text: copyin takes
+	 * our bytes, and copyout writes our page (kernel text is read
+	 * only, and what it holds is what arrives).
+	 */
+	own = (char *)sys_mmap((void *)KTEXT2, PAGE, 3, 0x1000 | 0x0002 |
+	    0x0010, -1, 0, 0, 0);
+	want("own map", (long)own, (long)KTEXT2);
+	if (own == (char *)KTEXT2) {
+		for (i = 0; i < 64; i++)
+			own[i] = pat(i);
+		want("own in", sys_write(p[1], own, 64), 64);
+		want("own read", sys_read(p[0], hole, 64), 64);
+		for (i = 0; i < 64; i++)
+			if ((unsigned char)hole[i] != pat(i))
+				break;
+		want("own data", i, 64);
+		want("own kmem", sys_pread(kmem, own, 64, 0, 0, KTEXT2), 64);
+		want("ref kmem", sys_pread(kmem, hole, 64, 0, 0, KTEXT2), 64);
+		want("own is ktext", same(own, hole, 64), 1);
+	}
 	/* nothing may be left in the pipe by the refused writes */
 	want("probe", sys_write(p[1], "x", 1), 1);
 	want("probe read", sys_read(p[0], hole, 64), 1);

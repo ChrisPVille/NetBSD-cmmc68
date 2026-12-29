@@ -72,13 +72,13 @@ cmain(void)
 	}
 
 	/* Kernel text: read only */
-	check("kmem text", kmem, 0, 0xA00000, 16, 16);
-	check("kmem text", kmem, 1, 0xA00000, 16, -EFAULT);
+	check("kmem text", kmem, 0, 0x010000, 16, 16);
+	check("kmem text", kmem, 1, 0x010000, 16, -EFAULT);
 	/* Kernel data: read and write (the same value back) */
 	check("kmem data", kmem, 0, KMEMTEST_DATA, 4, 4);
 	check("kmem data", kmem, 1, KMEMTEST_DATA, 4, 4);
-	/* User VA, pmap scratch slots, DUART, monitor ROM: refused */
-	check("kmem user", kmem, 0, 0x001000, 4, -EFAULT);
+	/* Below the kernel, pmap scratch slots, DUART, monitor ROM: refused */
+	check("kmem low", kmem, 0, 0x001000, 4, -EFAULT);
 	check("kmem scratch", kmem, 0, 0xEF8000, 4, -EFAULT);
 	check("kmem duart", kmem, 0, 0xFD9000, 4, -EFAULT);
 	check("kmem rom", kmem, 0, 0xFE0000, 4, -EFAULT);

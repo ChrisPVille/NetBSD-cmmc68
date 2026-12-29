@@ -1,10 +1,15 @@
-/*$NetBSD: mmu.h,v 1.2 2024/01/01 00:00:00 cmmc68 Exp $ */
+/*	$NetBSD$	*/
 
 /*
- * Copyright (c) 2024 The NetBSD Foundation, Inc.
- * All rights reserved.
+ * The CMMC-68 MMU card (hw/MMU/extended_address_plan.md in the
+ * hardware repository).
  *
- * Custom MMU definitions for CMMC68 (fully custom design)
+ * A complete table of 4096 entries for each of 128 contexts, in SRAM
+ * on the card: there is no table walk and no TLB.  Supervisor cycles
+ * are translated by context 0, user cycles by the context in the
+ * control register.  The CPU reads and writes the table of the
+ * register's context through the window at CMMC68_MMU_PTW, a long word
+ * for each page.
  */
 
 #ifndef _CMMC68_MMU_H_
@@ -13,53 +18,22 @@
 #include <machine/cmmc68_mem.h>
 
 /*
- * MMU Control Register address (byte at low byte of word, big-endian)
+ * An entry as the window gives it: flags << 16 | page number.  The
+ * top byte reads zero.  The flag byte is byte 1 of the long word, so
+ * a byte write there changes the flags and leaves the page number.
+ *
+ * The card sets PTE_REF in every cycle that does not fault and PTE_MOD
+ * in every such write, and never clears them.
  */
-#define	MMU_CTRL_REG		CMMC68_MMU_CTRL
-#define	MMU_CTRL_REG_SIZE	8
+#define	PTE_REF		0x00800000	/* referenced (set by the card) */
+#define	PTE_MOD		0x00400000	/* modified (set by the card) */
+#define	PTE_EX		0x00080000	/* program space cycles allowed */
+#define	PTE_RW		0x00040000	/* writes allowed */
+#define	PTE_U		0x00020000	/* user cycles allowed */
+#define	PTE_M		0x00010000	/* mapped */
+#define	PTE_PPN		0x0000FFFF	/* PA27-PA12 */
+#define	PTE_INVALID	0x00000000
 
-/*
- * MMU Control Register bits
- */
-#define	MMU_CTRL_ENABLE		CMMC68_MMU_ENABLE/* Bit 7: MMU enable */
-#define	MMU_CTRL_CTX_MASK	CMMC68_MMU_CTX_MASK/* Bits 0-6: Context ID */
-
-/*
- * MMU Page Table Window address
- */
-#define	MMU_PAGETABLE_WIN	CMMC68_MMU_PTW
-#define	MMU_WINDOW_SIZE		0x2000	/* 8KB = 4096 entries × 2 bytes */
-
-/*
- * Page size
- */
-#define	MMU_PAGESIZE		4096
-#define	MMU_PAGESHIFT		12
-#define	MMU_PAGEOFFSET		(MMU_PAGESIZE - 1)
-#define	MMU_PFN_MASK		(~MMU_PAGEOFFSET)
-
-/*
- * Page Table Entry (PTE) format - 16 bits
- * Bit 15: Execute (EX) - 1 = allowed
- * Bit 14: Read-Write (RW) - 1 = read-write
- * Bit 13: User (U) - 1 = user mode allowed
- * Bit 12: Mapped (M) - 1 = mapped
- * Bits 11-0: Physical Page Number (PPN)
- */
-#define	PTE_EX		0x8000	/* Execute allowed */
-#define	PTE_RW		0x4000	/* Read-write */
-#define	PTE_U		0x2000	/* User accessible */
-#define	PTE_M		0x1000	/* Mapped */
-#define	PTE_PPN		0x0FFF	/* Physical page number mask */
-#define	PTE_PPN_SHIFT	12
-
-/* PTE protection combinations */
-#define	PTE_PROT_MASK	(PTE_EX | PTE_RW | PTE_U)
-#define	PTE_INVALID	0x0000
-
-/*
- * Number of contexts (address spaces)
- */
-#define	MMU_NCONTEXTS	CMMC68_NCONTEXTS
+#define	PTE_FLAGS(pte)	((uint8_t)((pte) >> 16))	/* the flag byte */
 
 #endif /* _CMMC68_MMU_H_ */

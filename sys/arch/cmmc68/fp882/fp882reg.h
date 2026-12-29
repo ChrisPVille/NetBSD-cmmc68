@@ -11,9 +11,18 @@
 #ifndef _FP882REG_H_
 #define _FP882REG_H_
 
-/* Where the CMMC-68 FPU card decodes the CIRs (a 4 KB page of its own). */
+/*
+ * Where the CIRs are.  The CMMC-68 FPU card decodes them at 0xFD6000,
+ * a 4 KB page of its own.  A NetBSD/cmmc68 process has that page at
+ * the top of its address space instead (CMMC68_FPU_UVA in
+ * <machine/cmmc68_mem.h>): the I/O space is the kernel's.
+ */
 #ifndef FP882_BASE
+#ifdef __NetBSD__
+#define	FP882_BASE		0xFFF000
+#else
 #define	FP882_BASE		0xFD6000
+#endif
 #endif
 
 /* Coprocessor interface registers (16 bits unless noted) */

@@ -55,11 +55,10 @@
 #include <machine/cmmc68_mem.h>
 
 /*
- * CMMC68 memory map: see <machine/cmmc68_mem.h>.
- *   VA 0x000000-0xAFFFFF  user (per MMU context)
- *   VA 0xA00000-0xEFFFFF  kernel: the static image at KERNBASE
- *                         (text/rodata in MRAM (RO), data/bss in SRAM),
- *                         then dynamic KVA
+ * CMMC68 memory map: see <machine/cmmc68_mem.h>.  The kernel has an
+ * address space of its own (MMU context 0, all supervisor cycles):
+ *   VA 0x010000-0xEFFFFF  the static image at KERNBASE (text/rodata in
+ *                         MRAM (RO), data/bss in SRAM), then dynamic KVA
  *   VA 0xF00000-0xFFFFFF  I/O, identity mapped
  *
  * The bootloader enters at KERNBASE with the MMU on (context 0) and:
@@ -159,38 +158,39 @@ ASENTRY_NOPROFILE(start)
  * MC68010 bus error and address error handlers (vectors.c expects the
  * names buserr10/addrerr10).  The 68010 always pushes a format 8 frame.
  *
- * The CMMC68 MMU has no bus error status register, so faults are told
- * apart by address: a bus error in the identity-mapped I/O window is a
- * real bus error (e.g. a badaddr() probe of a missing card) and goes to
- * buserr_common in trap_subr.s, which honours nofault; anything else is
- * an invalid or write-protected page, reported to trap() as T_MMUFLT.
- * The exception is a supervisor access while nofault is set: that is the
- * kernel probing physical memory through a mapping (pmap_ram_probe()),
- * where the fault address is the mapping's VA, so it too is a real bus
- * error.
- * (The shared buserr_10.s does the same job for the Sun-2 and Phaethon 1
- * MMUs by reading their bus error registers.)
+ * The CMMC68 MMU has no bus error status register: a cycle it refuses
+ * ends in a bus error like one that nothing answers.  What the frame
+ * does say is the function code of the cycle, and that is whose
+ * address the fault address is: the kernel and the process have an
+ * address space each, so the number alone does not tell.
  *
- * One I/O page is special: user mode may reach the FPU card's page, but
- * only in the context of the LWP that owns the 68882 (see fpu_periph.c).  A
- * user-mode bus error there is first offered to fpu_fault(), which
+ * A supervisor cycle (the kernel's own):
+ *   - in the identity-mapped I/O space, a real bus error (a badaddr()
+ *     probe of a card that is not there): buserr_common in trap_subr.s,
+ *     which honours nofault;
+ *   - anywhere while nofault is set, the same: the kernel is probing
+ *     physical memory through a mapping (pmap_ram_probe());
+ *   - else a page fault on a kernel address: T_MMUFLT.
+ *
+ * A user cycle (a process, or the kernel's "moves" in copyin() and its
+ * relatives, m68k/m68k/copy.s) is a page fault on a user address,
+ * T_MMUFLT, which the shared trap() resolves in the process's map
+ * because the function code in the SSW is a user one.  pmap_fault()
+ * looks at the entry and finds the bus errors that were not the MMU's.
+ *
+ * One page of a process is special: CMMC68_FPU_UVA, where the LWP that
+ * owns the 68882 has the FPU card's registers (see fpu_periph.c).  A
+ * bus error there from user mode is first offered to fpu_fault(), which
  * switches the owner and has the access rerun.
  *
  * The SSW passed to trap() has DF (Data Fetch) cleared on writes.  DF
  * says software may complete a faulted read by filling the data input
  * buffer; it is undefined for writes, where RW alone identifies the
  * cycle.  The shared WRFAULT() nevertheless requires DF=0 for a write,
- * so with DF set write faults (copy-on-write, modified-bit emulation)
- * would be handled as reads and loop forever.  Clearing it here keeps
- * that test right without changing shared code; the exception frame
- * itself is left alone.
- *
- * The function code in that SSW is rewritten too, in one case: a
- * supervisor fault on a user address while pcb_onfault is set.  That
- * is copyin() or copyout() (copy_cmmc68.s) touching user memory with
- * plain moves.  The shared trap() resolves supervisor data faults in
- * kernel_map, so it is told "user data", which is what the access
- * stands for.
+ * so with DF set write faults (copy-on-write) would be handled as
+ * reads and loop forever.  Clearing it here keeps that test right
+ * without changing shared code; the exception frame itself is left
+ * alone.
  */
 ENTRY_NOPROFILE(buserr10)
 GLOBAL(addrerr10)
@@ -206,18 +206,24 @@ GLOBAL(addrerr10)
 1:	movl	%sp@(FR_FMT8_ACCADDR),%d1 | fault address is as given in frame
 	movl	%d1,%sp@-		| push fault VA
 	movl	%d0,%sp@-		| and padded SSW
-	movw	%sp@(8+FR_FORVEC),%d0	| get frame format/vector offset
-	andw	#0x0FFF,%d0		| clear out frame format
-	cmpw	#12,%d0			| address error vector?
+	movw	%sp@(8+FR_FORVEC),%d2	| get frame format/vector offset
+	andw	#0x0FFF,%d2		| clear out frame format
+	cmpw	#12,%d2			| address error vector?
 	jeq	Lisaerr			| yes, go to it
 	andl	#0x00FFFFFF,%d1		| 24-bit address bus
-	cmpl	#CMMC68_IO_VA,%d1	| in the I/O window?
-	jcs	Lnotio			| no: MMU fault, unless probing
-	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
+	btst	#2,%d0			| FC2: a supervisor cycle?
+	jeq	Luser			| no
+	cmpl	#CMMC68_IO_VA,%d1	| in the I/O space?
+	jcc	_ASM_LABEL(buserr_common) | yes: real bus error
+	tstl	_C_LABEL(nofault)	| kernel probing for a bus error?
 	jne	_ASM_LABEL(buserr_common) | yes: real bus error
+	jra	Lismmuflt		| a kernel page fault
+Luser:
+	btst	#5,%sp@(8+FR_HW)	| from supervisor mode (moves)?
+	jne	Lismmuflt		| yes: a page fault on a user address
 	andl	#0x00FFF000,%d1
-	cmpl	#CMMC68_FPU_PA,%d1	| user access to the FPU page?
-	jne	_ASM_LABEL(buserr_common) | no: real bus error
+	cmpl	#CMMC68_FPU_UVA,%d1	| the FPU page?
+	jne	Lismmuflt		| no: a page fault
 	pea	%sp@(8)			| trap frame
 	jbsr	_C_LABEL(fpu_fault)	| make this LWP the FPU's owner
 	addql	#4,%sp
@@ -229,22 +235,6 @@ GLOBAL(addrerr10)
 	moveml	%sp@+,#0x7FFF		| and the user registers
 	addql	#8,%sp			| toss SSP and stack adjust
 	rte				| rerun the faulted bus cycle
-Lnotio:
-	tstl	_C_LABEL(nofault)	| kernel probing for a bus error?
-	jeq	1f			| no: MMU fault
-	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
-	jne	_ASM_LABEL(buserr_common) | yes: real bus error
-1:	btst	#5,%sp@(8+FR_HW)	| from supervisor mode?
-	jeq	Lismmuflt		| no
-	cmpl	#CMMC68_USER_END,%d1	| on a user address?
-	jcc	Lismmuflt		| no
-	GET_CURPCB(%a0)
-	tstl	%a0@(PCB_ONFAULT)	| in a copy to or from user space?
-	jeq	Lismmuflt		| no
-	moveq	#~7,%d0			| SSW function code: user data
-	andl	%d0,%sp@
-	moveq	#FC_USERD,%d0
-	orl	%d0,%sp@
 Lismmuflt:
 	movl	#T_MMUFLT,%sp@-		| MMU fault
 	jra	_ASM_LABEL(faultstkadj)	| and deal with it

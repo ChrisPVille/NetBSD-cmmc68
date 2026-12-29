@@ -4,7 +4,8 @@
 #   make CROSS=<prefix>          another toolchain, e.g. the NetBSD one:
 #                                CROSS=<tooldir>/bin/m68010--netbsdelf-
 #   make BUILD=<dir>             object directory (default: build)
-#   make FP882_BASE=0x...        CIR base address (default: 0xFD6000)
+#   make FP882_BASE=0x...        CIR base address (default: fp882reg.h:
+#                                0xFD6000, 0xFFF000 for NetBSD programs)
 #   make OMIT="sqrt sqrtf"       leave functions out of the archive
 #   make clean
 #
@@ -15,11 +16,11 @@ CC          = $(CROSS)gcc
 AR          = $(CROSS)ar
 CPUFLAGS   ?= -m68010
 OPTFLAGS   ?= -O2 -fomit-frame-pointer
-FP882_BASE ?= 0xFD6000
+FP882_BASE ?=
 BUILD      ?= build
 OMIT       ?=
 
-DEFS    = -DFP882_BASE=$(FP882_BASE)
+DEFS    = $(if $(FP882_BASE),-DFP882_BASE=$(FP882_BASE))
 CFLAGS  = $(CPUFLAGS) $(OPTFLAGS) -Wall -Wextra -ffreestanding -fno-pic $(DEFS) -I.
 SFLAGS  = $(CPUFLAGS) $(DEFS) -I.
 

@@ -4,61 +4,70 @@
  * Copyright (c) 2024 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
- * pmap module for CMMC68 with its custom MMU (docs/MMU.md).
+ * pmap module for CMMC68 with its custom MMU (<machine/mmu.h>).
  *
  * Hardware model
  * --------------
- * The MMU holds a complete 4096 x 16-bit page table for each of 128
- * contexts.  The CPU reaches the table of the current context through
- * the window at CMMC68_MMU_PTW; selecting another context in the
- * write-only control register banks the window over to that table.
+ * The MMU holds a complete table of 4096 entries for each of 128
+ * contexts.  A supervisor cycle is translated by context 0 whatever
+ * the control register holds; a user cycle, and a "moves" with a user
+ * function code, by the register's context.  The CPU reads and writes
+ * the table of the register's context through the window at
+ * CMMC68_MMU_PTW.
  *
- *   context 0      kernel pmap: lwp0 and kernel threads
+ *   context 0      the kernel: its own 16 MB, of which it uses
+ *                  [KERNBASE, VM_MAX_KERNEL_ADDRESS) and the I/O space
+ *                  above that, identity mapped by the bootloader
  *   contexts 1-127 user pmaps, allocated on demand, stolen LRU when
  *                  all are in use (a stolen pmap simply loses its
  *                  non-wired mappings and refaults them)
  *
- * The user PTEs live only in the hardware: there are no software page
+ * So the kernel and a process do not share an address space: a
+ * kernel address and a user address may be the same number.  The
+ * kernel reaches user memory with moves (m68k/m68k/copy.s; SFC and DFC
+ * are set to user data once, in pmap_init()), and a fault says whose
+ * address it is by its function code (buserr10 in locore.s, and
+ * KDFAULT() in the shared trap()).
+ *
+ * The PTEs live only in the hardware: there are no software page
  * tables and no per-process PTE memory, so the number of processes is
  * not limited by the pmap.  Reverse mappings are kept in PV lists
  * hanging off struct vm_page_md.
  *
- * Kernel VA (0xA00000-0xFFFFFF) must look the same in every context the
- * kernel may run in.  It is split into:
+ * The window
+ * ----------
+ * The control register cannot be read; pmap_window_ctx mirrors it.  At
+ * rest it holds the context of the process that is running, because
+ * that is what user cycles and moves use.  Code that wants another
+ * table points the register at it and puts it back (pmap_window(),
+ * pmap_window_done()), and since the kernel's own cycles do not depend
+ * on the register, it does so with interrupts enabled.  An interrupt
+ * handler that maps something or looks an address up (pmap_kenter_pa(),
+ * pmap_extract(), the scratch slots) does the same and leaves the
+ * register as it found it; see pmap_ctx_load() for why that is safe.
  *
- *   static   [KERNBASE, kernel_static_end) and I/O 0xF00000-0xFFFFFF.
- *            Written into all 128 contexts by the bootloader (MMU off),
- *            never changed.  Kernel text+rodata are read-only mappings
- *            of the MRAM kernel slot; .data/.bss/lwp0 u-area/msgbuf
- *            are SRAM.  UVM reserves this range in kernel_map.
- *   dynamic  [kernel_static_end, virtual_end).  The authoritative copy
- *            is pmap_kshadow[]; every change is broadcast to all live
- *            contexts.  A context that is (re)allocated gets the
- *            dynamic range refreshed from the shadow before first use,
- *            up to the highest PTE ever set (the bootloader cleared
- *            the rest in every context, and kernel_map allocates first
- *            fit from the bottom).
- *   scratch  the top PMAP_NSCRATCH*2 pages of KVA, used by
- *            pmap_zero_page/pmap_copy_page and pmap_copy_from_phys.
- *            Per context, never broadcast, always invalid except while
- *            in use.
+ * A context that is free has no valid entry: every mapping of a pmap
+ * is removed before its context is given up.  The table of a context
+ * that has never been used holds whatever the SRAM held at power-up
+ * and is cleared when the context is first allocated.
  *
- * User VA ends at CMMC68_USER_END == CMMC68_KVA_START.
+ * Referenced and modified
+ * -----------------------
+ * The card sets PTE_REF in an entry on every cycle through it that
+ * does not fault and PTE_MOD on every such write, and never clears
+ * them.  A page's state is those bits over all of its mappings, plus
+ * what was collected into mdpg_attrs when a mapping was removed.
+ * Entries are changed with interrupts masked where a bit the card
+ * sets in between could be lost.
  *
- * Referenced/modified emulation
- * -----------------------------
- * The PTEs have no R/M bits.  A managed page gets PMAP_ATTR_REF when it
- * is entered and is mapped writable only once PMAP_ATTR_MOD is set (by
- * a write access), so the first write faults and pmap_enter records it.
- * pmap_clear_modify write-protects every mapping again;
- * pmap_clear_reference drops the non-wired mappings so the next access
- * refaults and sets PMAP_ATTR_REF.
+ * One fault comes from this: the write half of a TAS on a writable
+ * page whose PTE_MOD is clear (the card writes the bits back once in
+ * a bus cycle, and that cycle began as a read).  pmap_fault() sets
+ * the bit and the instruction runs again.
  *
  * Concurrency: uniprocessor, no kernel preemption.  Interrupt handlers
- * only use pmap_kenter_pa/pmap_kremove (unmanaged, shadow + broadcast)
- * and the scratch slots, so the PV lists need no interrupt protection.
- * Anything that switches the hardware context runs in ctx_subr.s with
- * interrupts masked.
+ * only use pmap_kenter_pa/pmap_kremove (unmanaged) and the scratch
+ * slots, so the PV lists need no interrupt protection.
  */
 
 #include <sys/param.h>
@@ -81,16 +90,6 @@
 #include <m68k/m68k.h>
 #include <m68k/seglist.h>
 
-/* ------------------------------------------------------------------ */
-/* Context helpers (ctx_subr.s) */
-extern uint8_t	mmu_ctrl;
-void		mmu_set_ctx(u_int);
-u_int		mmu_ctx_read_pte(u_int, u_int);
-void		mmu_ctx_write_pte(u_int, u_int, u_int);
-void		mmu_ctx_copy(u_int, u_int, const uint16_t *, u_int);
-void		mmu_ctx_fill(u_int, u_int, u_int, u_int);
-void		mmu_bcast_pte(const uint8_t *, u_int, u_int, u_int);
-
 /* Forward declarations of non-MI entry points */
 void	pmap_bootstrap1(vaddr_t);
 void	pmap_unwire(pmap_t, vaddr_t);
@@ -99,13 +98,12 @@ void	md_phys_read(void *, paddr_t, size_t);
 
 /* ------------------------------------------------------------------ */
 
-#define	PTW		((volatile uint16_t *)CMMC68_MMU_PTW)
+#define	PTW		((volatile uint32_t *)CMMC68_MMU_PTW)
+#define	MMU_CTRL	(*(volatile uint8_t *)CMMC68_MMU_CTRL)
+#define	NPTE		0x1000			/* entries in a context */
 #define	VA_VPN(va)	(((vaddr_t)(va) >> PGSHIFT) & 0xFFF)
 #define	PTE_PA(pte)	((paddr_t)((pte) & PTE_PPN) << PGSHIFT)
 
-#define	KVPN0		CMMC68_KVA_VPN			/* 0xA00 */
-#define	NKPTE		(0x1000 - KVPN0)		/* VPN 0xA00-0xFFF */
-#define	USER_NPTE	(CMMC68_USER_END >> PGSHIFT)	/* VPN 0x000-0xAFF */
 /* Hardware contexts in use; CMMC68_PMAP_NCTX (2..128) lowers it to test stealing */
 #ifdef CMMC68_PMAP_NCTX
 #define	NCTX		CMMC68_PMAP_NCTX
@@ -113,31 +111,14 @@ void	md_phys_read(void *, paddr_t, size_t);
 #define	NCTX		CMMC68_NCONTEXTS
 #endif
 
-/* Entries written per masked context switch (bounds IRQ latency) */
-#define	PMAP_CTX_CHUNK	64
-
 /* Nesting depth of pmap_zero_page/pmap_copy_page (thread + interrupts) */
 #define	PMAP_NSCRATCH	4
-
-/*
- * PTE_EX gates instruction fetches only (MMU rev2), so a mapping gets
- * it only with VM_PROT_EXECUTE.  A fetch from a page without it is a
- * bus error like any other MMU fault; pmap_fault() tells it apart.
- *
- * HACK: on the rev1 MMU it gates every access, so every mapping gets it
- * and it is never taken away again (see CMMC68_MMU_REV1).
- */
-#ifdef CMMC68_MMU_REV1
-#define	PTE_BASE	(PTE_M | PTE_EX)
-#else
-#define	PTE_BASE	PTE_M
-#endif
 
 CTASSERT(USPACE + round_page(MSGBUFSIZE) <= CMMC68_KSTATIC_EXTRA);
 CTASSERT(CMMC68_USER_END == VM_MAXUSER_ADDRESS);
 CTASSERT(CMMC68_KVA_START == VM_MIN_KERNEL_ADDRESS);
-CTASSERT(CMMC68_KVA_START == CMMC68_USER_END);
 CTASSERT(CMMC68_KVA_START == CMMC68_KERNBASE);
+CTASSERT(CMMC68_FPU_UVA >= VM_MAXUSER_ADDRESS);
 
 /* ------------------------------------------------------------------ */
 
@@ -179,18 +160,14 @@ struct pmap_physrange {
 };
 static u_int	pmap_nphysseg;		/* segments given to UVM */
 
-/* Authoritative kernel PTEs for VPN 0xA00-0xFFF */
-static uint16_t	pmap_kshadow[NKPTE];
-static u_int	pmap_kdyn_vpn;		/* first dynamic VPN, above the image */
-static u_int	pmap_khi_top;		/* 1 + highest dynamic VPN set */
-
 /* Contexts */
 static struct pmap *pmap_ctx_owner[NCTX];
-static uint8_t	pmap_live_ctx[NCTX];	/* broadcast list: 0 + allocated */
-static u_int	pmap_nlive;
-static u_int	pmap_cur_ctx;		/* context in the control register */
+static uint8_t	pmap_ctx_clean[NCTX];	/* its table has been cleared */
+static u_int	pmap_cur_ctx;		/* context of the running process */
+static volatile u_int pmap_window_ctx;	/* context in the control register */
 static u_int	pmap_ctx_clock;		/* LRU stamp source */
 static u_int	pmap_ctx_steals;
+u_int		pmap_tas_faults;	/* see pmap_fault(); test/mmutest.c reads it */
 
 /* Scratch slots (2 pages each) at the top of KVA */
 static vaddr_t	pmap_scratch_va;
@@ -209,6 +186,84 @@ static struct pool pmap_pv_pool;
 static bool	pmap_initialized;
 
 /* ------------------------------------------------------------------ */
+/* The table window */
+
+/*
+ * Load the context register: the mirror first, then the register, and
+ * the register always, also when the mirror already has the value.
+ * That is what makes the pairs below safe against interrupts without
+ * masking them.  A handler that comes between the two stores finds
+ * the new value in the mirror while the register still has the old
+ * one; because it writes the register even for a value the mirror
+ * already holds, it works on the table it asked for, and when it puts
+ * the mirror's value back the register has what the interrupted code
+ * was about to write.  (If the write were skipped when the mirror
+ * already matched, a handler in that gap would read the page table of
+ * the running process for the kernel's.)  The mirror is volatile so
+ * that the compiler keeps both stores and their order.
+ */
+static inline void
+pmap_ctx_load(u_int ctx)
+{
+	pmap_window_ctx = ctx;
+	MMU_CTRL = CMMC68_MMU_ENABLE | ctx;
+}
+
+/*
+ * Point the window at a context's table; returns what to give
+ * pmap_window_done().  The pairs nest, also from interrupt handlers:
+ * each leaves the register as it found it.
+ */
+static inline u_int
+pmap_window(u_int ctx)
+{
+	u_int prev = pmap_window_ctx;
+
+	pmap_ctx_load(ctx);
+	return prev;
+}
+
+static inline void
+pmap_window_done(u_int prev)
+{
+	pmap_ctx_load(prev);
+}
+
+static inline uint32_t
+pmap_ctx_pte_get(u_int ctx, u_int vpn)
+{
+	u_int prev = pmap_window(ctx);
+	uint32_t pte = PTW[vpn];
+
+	pmap_window_done(prev);
+	return pte;
+}
+
+/*
+ * Replace an entry: the new one is (old & keep) | set, or exactly
+ * `set' with keep 0.  Returns the old one.  Interrupts are masked
+ * across the read and the write, so that PTE_MOD and PTE_REF as the
+ * card last wrote them are in what is returned and, if kept, in the
+ * new entry: an interrupt handler's cycle through a kernel mapping in
+ * between would set them in the table and not in our copy.
+ */
+static uint32_t
+pmap_ctx_pte_update(u_int ctx, u_int vpn, uint32_t keep, uint32_t set)
+{
+	uint32_t pte;
+	u_int prev;
+	int s;
+
+	s = splhigh();
+	prev = pmap_window(ctx);
+	pte = PTW[vpn];
+	PTW[vpn] = (pte & keep) | set;
+	pmap_window_done(prev);
+	splx(s);
+	return pte;
+}
+
+/* ------------------------------------------------------------------ */
 /* Small helpers */
 
 static inline bool
@@ -217,10 +272,17 @@ pmap_is_kva(vaddr_t va)
 	return va >= VM_MIN_KERNEL_ADDRESS && va < VM_MAX_KERNEL_ADDRESS;
 }
 
-static inline uint16_t
+/* True if pm has a table: the kernel, or a user pmap with a context */
+static inline bool
+pmap_has_ctx(pmap_t pm)
+{
+	return pm == pmap_kernel() || PM_CTX(pm) != 0;
+}
+
+static inline uint32_t
 pmap_mkpte(paddr_t pa, vm_prot_t prot, bool user)
 {
-	uint16_t pte = PTE_BASE | ((pa >> PGSHIFT) & PTE_PPN);
+	uint32_t pte = PTE_M | ((pa >> PGSHIFT) & PTE_PPN);
 
 	if (prot & VM_PROT_WRITE)
 		pte |= PTE_RW;
@@ -242,67 +304,21 @@ pmap_pa_to_md(paddr_t pa)
 	return pg != NULL ? VM_PAGE_TO_MD(pg) : NULL;
 }
 
-/* Kernel PTEs: shadow + broadcast to every live context */
-static inline uint16_t
-pmap_kpte_get(vaddr_t va)
-{
-	return pmap_kshadow[VA_VPN(va) - KVPN0];
-}
-
-static void
-pmap_kpte_set(vaddr_t va, uint16_t pte)
-{
-	u_int vpn = VA_VPN(va);
-
-	KASSERT(va >= VM_MIN_KERNEL_ADDRESS && va < virtual_end);
-	KASSERT(vpn >= pmap_kdyn_vpn);
-	pmap_kshadow[vpn - KVPN0] = pte;
-	if (vpn >= pmap_khi_top)
-		pmap_khi_top = vpn + 1;
-	mmu_bcast_pte(pmap_live_ctx, pmap_nlive, vpn, pte);
-}
-
-/* User PTEs: in the pmap's own hardware context */
-static inline uint16_t
-pmap_upte_get(pmap_t pm, u_int vpn)
-{
-	u_int ctx = PM_CTX(pm);
-
-	if (ctx == 0)
-		return PTE_INVALID;
-	if (ctx == pmap_cur_ctx)
-		return PTW[vpn];
-	return (uint16_t)mmu_ctx_read_pte(ctx, vpn);
-}
-
-static inline void
-pmap_upte_set(pmap_t pm, u_int vpn, uint16_t pte)
-{
-	u_int ctx = PM_CTX(pm);
-
-	KASSERT(ctx != 0);
-	if (ctx == pmap_cur_ctx)
-		PTW[vpn] = pte;
-	else
-		mmu_ctx_write_pte(ctx, vpn, pte);
-}
-
-/* Any pmap */
-static inline uint16_t
+/* The entry for va in pm; PTE_INVALID if pm has no context */
+static inline uint32_t
 pmap_pte_get(pmap_t pm, vaddr_t va)
 {
-	if (pm == pmap_kernel())
-		return pmap_kpte_get(va);
-	return pmap_upte_get(pm, VA_VPN(va));
+	if (!pmap_has_ctx(pm))
+		return PTE_INVALID;
+	return pmap_ctx_pte_get(PM_CTX(pm), VA_VPN(va));
 }
 
-static inline void
-pmap_pte_set(pmap_t pm, vaddr_t va, uint16_t pte)
+/* What the card recorded in an entry, as PMAP_ATTR_* */
+static inline u_int
+pmap_pte_attrs(uint32_t pte)
 {
-	if (pm == pmap_kernel())
-		pmap_kpte_set(va, pte);
-	else
-		pmap_upte_set(pm, VA_VPN(va), pte);
+	return ((pte & PTE_REF) ? PMAP_ATTR_REF : 0) |
+	    ((pte & PTE_MOD) ? PMAP_ATTR_MOD : 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -335,16 +351,22 @@ pmap_pv_find(struct vm_page_md *md, pmap_t pm, vaddr_t va)
 }
 
 /*
- * Remove the (valid) mapping pte at va from pm: invalidate the PTE,
- * fix the statistics and free the PV entry of a managed page.
+ * Remove the mapping at va from pm, if there is one: invalidate the
+ * entry, fix the statistics, and for a managed page keep what the
+ * card recorded and free the PV entry.
  */
 static void
-pmap_remove_mapping(pmap_t pm, vaddr_t va, uint16_t pte)
+pmap_remove_mapping(pmap_t pm, vaddr_t va)
 {
 	struct vm_page_md *md;
 	struct pmap_pv *pv;
+	uint32_t pte;
 
-	pmap_pte_set(pm, va, PTE_INVALID);
+	if (!pmap_has_ctx(pm))
+		return;
+	pte = pmap_ctx_pte_update(PM_CTX(pm), VA_VPN(va), 0, PTE_INVALID);
+	if ((pte & PTE_M) == 0)
+		return;
 	pm->pm_stats.resident_count--;
 
 	md = pmap_pa_to_md(PTE_PA(pte));
@@ -353,134 +375,83 @@ pmap_remove_mapping(pmap_t pm, vaddr_t va, uint16_t pte)
 	pv = pmap_pv_unlink(md, pm, va);
 	if (pv == NULL)
 		return;		/* e.g. a pmap_kenter_pa mapping */
+	md->mdpg_attrs |= pmap_pte_attrs(pte);
 	if (pv->pv_va & PV_WIRED)
 		pm->pm_stats.wired_count--;
 	pool_put(&pmap_pv_pool, pv);
 }
 
-/* Clear PTE_RW on every mapping of a managed page. */
-static void
-pmap_pv_write_protect(struct vm_page_md *md)
+/*
+ * Clear flag bits in every mapping of a managed page; returns what the
+ * card had recorded in them (PMAP_ATTR_*).
+ */
+static u_int
+pmap_pv_clear(struct vm_page_md *md, uint32_t bits)
 {
 	struct pmap_pv *pv;
-	uint16_t pte;
+	u_int attrs = 0;
+	uint32_t pte;
 
 	for (pv = md->mdpg_pvlist; pv != NULL; pv = pv->pv_next) {
-		pte = pmap_pte_get(pv->pv_pmap, PV_VA(pv));
-		if ((pte & (PTE_M | PTE_RW)) == (PTE_M | PTE_RW))
-			pmap_pte_set(pv->pv_pmap, PV_VA(pv), pte & ~PTE_RW);
+		if (!pmap_has_ctx(pv->pv_pmap))
+			continue;
+		pte = pmap_ctx_pte_update(PM_CTX(pv->pv_pmap),
+		    VA_VPN(pv->pv_va), ~bits, 0);
+		attrs |= pmap_pte_attrs(pte);
 	}
+	return attrs;
 }
 
-/*
- * Remove every mapping of a managed page; with keep_wired, wired ones
- * stay.  Returns true if any wired mapping remains.
- */
-static bool
-pmap_pv_remove_all(struct vm_page_md *md, bool keep_wired)
+/* What the card has recorded over the mappings of a managed page. */
+static u_int
+pmap_pv_attrs(struct vm_page_md *md)
 {
-	struct pmap_pv *pv, *next;
-	bool wired_left = false;
-	uint16_t pte;
+	struct pmap_pv *pv;
+	u_int attrs = 0;
 
-	for (pv = md->mdpg_pvlist; pv != NULL; pv = next) {
-		next = pv->pv_next;
-		if (keep_wired && (pv->pv_va & PV_WIRED)) {
-			wired_left = true;
-			continue;
-		}
-		pte = pmap_pte_get(pv->pv_pmap, PV_VA(pv));
-		if (pte & PTE_M) {
-			/* unlinks and frees pv */
-			pmap_remove_mapping(pv->pv_pmap, PV_VA(pv), pte);
-		} else {
+	for (pv = md->mdpg_pvlist; pv != NULL; pv = pv->pv_next)
+		attrs |= pmap_pte_attrs(pmap_pte_get(pv->pv_pmap,
+		    PV_VA(pv)));
+	return attrs;
+}
+
+/* Remove every mapping of a managed page. */
+static void
+pmap_pv_remove_all(struct vm_page_md *md)
+{
+	struct pmap_pv *pv;
+
+	while ((pv = md->mdpg_pvlist) != NULL) {
+		/* unlinks and frees pv if the entry is valid */
+		pmap_remove_mapping(pv->pv_pmap, PV_VA(pv));
+		if (md->mdpg_pvlist == pv) {
 			/* should not happen; drop the stale entry */
-			(void)pmap_pv_unlink(md, pv->pv_pmap, PV_VA(pv));
+			md->mdpg_pvlist = pv->pv_next;
 			pool_put(&pmap_pv_pool, pv);
 		}
 	}
-	return wired_left;
 }
 
 /* ------------------------------------------------------------------ */
 /* MMU contexts */
 
-static void
-pmap_live_add(u_int ctx)
-{
-	int s = splhigh();
-
-	pmap_live_ctx[pmap_nlive++] = ctx;
-	splx(s);
-}
-
-static void
-pmap_live_del(u_int ctx)
-{
-	u_int i;
-	int s = splhigh();
-
-	for (i = 0; i < pmap_nlive; i++) {
-		if (pmap_live_ctx[i] == ctx) {
-			pmap_live_ctx[i] = pmap_live_ctx[--pmap_nlive];
-			break;
-		}
-	}
-	splx(s);
-}
-
 /*
- * Prepare a free context for use: refresh its dynamic kernel VA from
- * the shadow and clear its user half.  The context is already on the
- * broadcast list, so a kernel PTE change made between two chunks
- * reaches it directly and the following chunk copies the updated
- * shadow; each chunk is atomic with respect to interrupts.
+ * FPU page.  The MC68882's registers are in the kernel's I/O space
+ * like every device.  A process sees them at CMMC68_FPU_UVA, the page
+ * above its own address space, and at most one context has that entry
+ * at a time: that of the LWP that owns the 68882 (fpu_periph.c).  All
+ * of this runs at splhigh().
  */
-static void
-pmap_ctx_copy_kva(u_int ctx, u_int vpn, const volatile u_int *topp)
-{
-	u_int n;
-
-	/* *topp is re-read: it may grow between chunks */
-	for (; vpn < *topp; vpn += n) {
-		n = MIN(PMAP_CTX_CHUNK, *topp - vpn);
-		mmu_ctx_copy(ctx, vpn, &pmap_kshadow[vpn - KVPN0], n);
-	}
-}
-
-static void
-pmap_ctx_init(u_int ctx)
-{
-	u_int vpn, n;
-
-	pmap_ctx_copy_kva(ctx, pmap_kdyn_vpn, &pmap_khi_top);
-	for (vpn = 0; vpn < USER_NPTE; vpn += n) {
-		n = MIN(PMAP_CTX_CHUNK, USER_NPTE - vpn);
-		mmu_ctx_fill(ctx, vpn, PTE_INVALID, n);
-	}
-}
-
-/*
- * FPU page.  The MC68882's registers are mapped supervisor-only in
- * every context by the static I/O map.  User mode may reach them in at
- * most one context at a time, that of the LWP that owns the 68882
- * (fpu_periph.c): pmap_fpu_grant() sets the user bit there.  All of this runs
- * at splhigh().
- */
-static u_int	pmap_fpu_ctx;		/* context with the user bit, or 0 */
+static u_int	pmap_fpu_ctx;		/* context with the entry, or 0 */
 
 void
 pmap_fpu_revoke(void)
 {
 	int s = splhigh();
-	u_int ctx = pmap_fpu_ctx;
 
-	if (ctx != 0) {
-		if (ctx == pmap_cur_ctx)
-			PTW[CMMC68_FPU_VPN] &= ~PTE_U;
-		else
-			mmu_ctx_write_pte(ctx, CMMC68_FPU_VPN,
-			    mmu_ctx_read_pte(ctx, CMMC68_FPU_VPN) & ~PTE_U);
+	if (pmap_fpu_ctx != 0) {
+		(void)pmap_ctx_pte_update(pmap_fpu_ctx, CMMC68_FPU_UVPN, 0,
+		    PTE_INVALID);
 		pmap_fpu_ctx = 0;
 	}
 	splx(s);
@@ -495,7 +466,9 @@ pmap_fpu_grant(void)
 	KASSERT(pmap_cur_ctx != 0);
 	if (pmap_fpu_ctx != pmap_cur_ctx) {
 		pmap_fpu_revoke();
-		PTW[CMMC68_FPU_VPN] |= PTE_U;
+		(void)pmap_ctx_pte_update(pmap_cur_ctx, CMMC68_FPU_UVPN, 0,
+		    pmap_mkpte(CMMC68_FPU_PA, VM_PROT_READ | VM_PROT_WRITE,
+		    true) | PTE_MOD | PTE_REF);
 		pmap_fpu_ctx = pmap_cur_ctx;
 	}
 	splx(s);
@@ -507,21 +480,21 @@ pmap_fpu_granted(void)
 	return pmap_fpu_ctx != 0 && pmap_fpu_ctx == pmap_cur_ctx;
 }
 
+/* Give up pm's context.  Nothing is mapped in it any more. */
 static void
 pmap_ctx_free(pmap_t pm)
 {
 	u_int ctx = PM_CTX(pm);
 
 	KASSERT(ctx != 0 && pmap_ctx_owner[ctx] == pm);
+	KASSERT(pm->pm_stats.resident_count == 0);
 	if (ctx == pmap_fpu_ctx)
 		pmap_fpu_revoke();	/* the owner faults again in its next context */
 	if (ctx == pmap_cur_ctx) {
-		int s = splhigh();
+		/* user cycles now fault: context 0 has no user page */
 		pmap_cur_ctx = 0;
-		mmu_set_ctx(0);
-		splx(s);
+		pmap_ctx_load(0);
 	}
-	pmap_live_del(ctx);
 	pmap_ctx_owner[ctx] = NULL;
 	PM_CTX(pm) = 0;
 }
@@ -556,7 +529,7 @@ pmap_ctx_steal(void)
 static void
 pmap_ctx_alloc(pmap_t pm)
 {
-	u_int ctx;
+	u_int ctx, vpn, prev;
 
 	KASSERT(pm != pmap_kernel() && PM_CTX(pm) == 0);
 	for (ctx = 1; ctx < NCTX; ctx++)
@@ -565,45 +538,16 @@ pmap_ctx_alloc(pmap_t pm)
 	if (ctx == NCTX)
 		ctx = pmap_ctx_steal();
 
+	if (!pmap_ctx_clean[ctx]) {
+		/* first use since power-up: whatever the SRAM came up with */
+		prev = pmap_window(ctx);
+		for (vpn = 0; vpn < NPTE; vpn++)
+			PTW[vpn] = PTE_INVALID;
+		pmap_window_done(prev);
+		pmap_ctx_clean[ctx] = 1;
+	}
 	pmap_ctx_owner[ctx] = pm;
 	PM_CTX(pm) = ctx;
-	pmap_live_add(ctx);
-	pmap_ctx_init(ctx);
-}
-
-/*
- * Temporarily make a live pmap's context current, for bulk work on a
- * pmap that is not active (exit, stealing, fork COW).  Safe because a
- * live context's kernel half is complete, so normal kernel code (and
- * interrupts) can run in it.  Returns the context to go back to.
- */
-static u_int
-pmap_ctx_borrow(pmap_t pm)
-{
-	u_int prev = pmap_cur_ctx;
-	int s;
-
-	KASSERT(PM_CTX(pm) != 0);
-	if (PM_CTX(pm) != prev) {
-		s = splhigh();
-		pmap_cur_ctx = PM_CTX(pm);
-		mmu_set_ctx(pmap_cur_ctx);
-		splx(s);
-	}
-	return prev;
-}
-
-static void
-pmap_ctx_return(u_int prev)
-{
-	int s;
-
-	if (prev != pmap_cur_ctx) {
-		s = splhigh();
-		pmap_cur_ctx = prev;
-		mmu_set_ctx(prev);
-		splx(s);
-	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -620,6 +564,7 @@ pmap_bootstrap1(vaddr_t kend)
 	extern char __data_start[];
 	vaddr_t kend_r = m68k_round_page(kend);
 
+	/* the bootloader left the control register at context 0 */
 	kernel_text_pa = PTE_PA(PTW[CMMC68_KERN_VPN]);
 	kernel_data_va = (vaddr_t)__data_start;
 	kernel_data_pa = PTE_PA(PTW[VA_VPN(kernel_data_va)]);
@@ -690,10 +635,11 @@ pmap_physload(paddr_t start, paddr_t end, const struct pmap_physrange *resv,
  * Find the RAM and give the free part of it to UVM.
  *
  * Neither the bootloader nor the monitor says how much memory there is,
- * so every CMMC68_RAM_PROBE_STEP (256 KB) of the physical address space
- * below the I/O space is probed.  Each run of populated steps becomes
- * an entry of phys_seg_list[] (which is what /dev/mem allows access to,
- * see mm_md_physacc_regular()), and goes to UVM except for:
+ * so every CMMC68_RAM_PROBE_STEP (256 KB) of the 256 MB physical
+ * address space is probed, less the I/O space at the top of the first
+ * 16 MB.  Each run of populated steps becomes an entry of
+ * phys_seg_list[] (which is what /dev/mem allows access to, see
+ * mm_md_physacc_regular()), and goes to UVM except for:
  *   - the MRAM image slots (the bootloader, the kernel's text and .data
  *     image and the root images), or all of MRAM if the residue past
  *     the slots is not to be used as page memory;
@@ -722,7 +668,9 @@ pmap_ram_init(void)
 	u_int nseg = 0;
 
 	for (pa = 0; pa <= CMMC68_RAM_PROBE_END; pa += CMMC68_RAM_PROBE_STEP) {
-		if (pa < CMMC68_RAM_PROBE_END && pmap_ram_probe(pa)) {
+		if (pa < CMMC68_RAM_PROBE_END &&
+		    (pa < CMMC68_IO_PA || pa >= CMMC68_IO_PA_END) &&
+		    pmap_ram_probe(pa)) {
 			if (!inrun) {
 				start = pa;
 				inrun = true;
@@ -742,8 +690,8 @@ pmap_ram_init(void)
 }
 
 /*
- * Second stage, after vec_init.  Sets up the message buffer, the
- * kernel PTE shadow and context 0, and registers physical memory.
+ * Second stage, after vec_init.  Sets up the message buffer and the
+ * kernel's context, and registers physical memory.
  */
 void *
 pmap_bootstrap2(void)
@@ -762,31 +710,23 @@ pmap_bootstrap2(void)
 	/*
 	 * Everything above the static image is dynamic and goes to UVM,
 	 * which reserves [VM_MIN_KERNEL_ADDRESS, virtual_avail), the
-	 * image, in kernel_map (uvm_km_bootstrap()).
+	 * image, in kernel_map (uvm_km_bootstrap()).  The bootloader left
+	 * it all invalid.
 	 */
 	virtual_avail = kernel_static_end;
-	pmap_kdyn_vpn = VA_VPN(kernel_static_end);
-	pmap_khi_top = pmap_kdyn_vpn;
 
 	/* Scratch slots at the very top of KVA, outside UVM's range */
 	virtual_end = VM_MAX_KERNEL_ADDRESS - PMAP_NSCRATCH * 2 * PAGE_SIZE;
 	pmap_scratch_va = virtual_end;
 
-	/*
-	 * Kernel PTE shadow from context 0.  The bootloader cleared the
-	 * dynamic range in every context.
-	 */
-	for (i = 0; i < NKPTE; i++)
-		pmap_kshadow[i] = PTW[KVPN0 + i];
-
-	/* Context 0: drop the bootloader's self-map from the user half */
-	for (i = 0; i < USER_NPTE; i++)
+	/* Drop the bootloader's map of itself, below the kernel */
+	for (i = 0; i < CMMC68_KERN_VPN; i++)
 		PTW[i] = PTE_INVALID;
 
 	pmap_ctx_owner[0] = pmap_kernel();
-	pmap_live_ctx[0] = 0;
-	pmap_nlive = 1;
+	pmap_ctx_clean[0] = 1;
 	pmap_cur_ctx = 0;
+	pmap_ctx_load(0);
 
 	/* Physical memory (needs the scratch slots and vec_init) */
 	pmap_ram_init();
@@ -803,7 +743,9 @@ void
 pmap_init(void)
 {
 	/*
-	 * SFC/DFC = user data so copyin/copyout can use "moves".
+	 * SFC/DFC = user data: copyin, copyout and the rest of
+	 * m68k/m68k/copy.s reach the process's address space with
+	 * "moves".  Nothing else changes the two registers.
 	 */
 	setsfc(FC_USERD);
 	setdfc(FC_USERD);
@@ -860,7 +802,6 @@ pmap_activate(struct lwp *l)
 {
 	struct pmap *pm = l->l_proc->p_vmspace->vm_map.pmap;
 	u_int ctx;
-	int s;
 
 	if (pm == pmap_kernel()) {
 		ctx = 0;
@@ -880,12 +821,12 @@ pmap_activate(struct lwp *l)
 	    l != fpu_lwp)
 		pmap_fpu_revoke();
 
-	if (ctx != pmap_cur_ctx) {
-		s = splhigh();
-		pmap_cur_ctx = ctx;
-		mmu_set_ctx(ctx);
-		splx(s);
-	}
+	/*
+	 * This is not a use of the window that nests: the register's
+	 * resting value changes.  A switch never happens inside one.
+	 */
+	pmap_cur_ctx = ctx;
+	pmap_ctx_load(ctx);
 }
 
 void
@@ -904,7 +845,8 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 	bool wired = (flags & PMAP_WIRED) != 0;
 	struct vm_page_md *md;
 	struct pmap_pv *pv;
-	uint16_t opte, npte;
+	uint32_t opte, npte;
+	u_int ctx, vpn = VA_VPN(va);
 
 	va = trunc_page(va);
 	if (kernel)
@@ -914,20 +856,30 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 
 	npte = pmap_mkpte(pa, prot, !kernel);
 
+	/*
+	 * `flags' has the access that brought us here, if any.  Record
+	 * it now: a page wired for I/O (uvm_vslock()) is then written
+	 * through another mapping or by the DMA card, which this entry
+	 * will not see.  Setting PTE_MOD here also spares the fault of a
+	 * TAS as first write.  A page that is not managed has nobody to
+	 * ask about the bits: set them both.
+	 */
 	md = pmap_pa_to_md(pa);
-	if (md != NULL) {
+	if (md == NULL) {
+		npte |= PTE_MOD | PTE_REF;
+	} else if (flags & VM_PROT_WRITE) {
+		md->mdpg_attrs |= PMAP_ATTR_MOD | PMAP_ATTR_REF;
+		npte |= PTE_MOD | PTE_REF;
+	} else if (flags & VM_PROT_ALL) {
 		md->mdpg_attrs |= PMAP_ATTR_REF;
-		if (flags & VM_PROT_WRITE)
-			md->mdpg_attrs |= PMAP_ATTR_MOD;
-		/* Write-detect: writable only once the page is dirty */
-		if ((md->mdpg_attrs & PMAP_ATTR_MOD) == 0)
-			npte &= ~PTE_RW;
+		npte |= PTE_REF;
 	}
 
 	if (!kernel && PM_CTX(pm) == 0)
 		pmap_ctx_alloc(pm);
+	ctx = PM_CTX(pm);
 
-	opte = pmap_pte_get(pm, va);
+	opte = pmap_ctx_pte_get(ctx, vpn);
 	if (opte & PTE_M) {
 		if ((opte & PTE_PPN) == (npte & PTE_PPN)) {
 			/* Same page: protection and/or wiring change */
@@ -938,10 +890,11 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 					pm->pm_stats.wired_count++;
 				}
 			}
-			pmap_pte_set(pm, va, npte);
+			(void)pmap_ctx_pte_update(ctx, vpn,
+			    PTE_MOD | PTE_REF, npte);
 			return 0;
 		}
-		pmap_remove_mapping(pm, va, opte);
+		pmap_remove_mapping(pm, va);
 	}
 
 	if (md != NULL) {
@@ -960,47 +913,48 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 	}
 	pm->pm_stats.resident_count++;
 
-	pmap_pte_set(pm, va, npte);
+	(void)pmap_ctx_pte_update(ctx, vpn, 0, npte);
 	return 0;
 }
 
 void
 pmap_remove(pmap_t pm, vaddr_t sva, vaddr_t eva)
 {
+	bool kernel = (pm == pmap_kernel());
 	vaddr_t va;
-	uint16_t pte;
 	u_int prev;
 
 	sva = trunc_page(sva);
-	if (pm == pmap_kernel()) {
+	if (kernel) {
 		KASSERT(pmap_is_kva(sva));
-		for (va = sva; va < eva; va += PAGE_SIZE) {
-			pte = pmap_kpte_get(va);
-			if (pte & PTE_M)
-				pmap_remove_mapping(pm, va, pte);
-		}
-		return;
+	} else {
+		if (PM_CTX(pm) == 0)
+			return;		/* nothing is mapped */
+		if (eva > VM_MAXUSER_ADDRESS)
+			eva = VM_MAXUSER_ADDRESS;
 	}
 
-	if (PM_CTX(pm) == 0)
-		return;		/* nothing is mapped */
-	if (eva > VM_MAXUSER_ADDRESS)
-		eva = VM_MAXUSER_ADDRESS;
-	prev = pmap_ctx_borrow(pm);
-	for (va = sva; va < eva && pm->pm_stats.resident_count > 0;
-	    va += PAGE_SIZE) {
-		pte = PTW[VA_VPN(va)];
-		if (pte & PTE_M)
-			pmap_remove_mapping(pm, va, pte);
+	/*
+	 * The window stays on pm's table for the whole range.  A user
+	 * pmap counts every one of its mappings, so the walk can stop
+	 * when none is left (exit removes all 16 MB); the kernel's count
+	 * leaves out those of pmap_kenter_pa().
+	 */
+	prev = pmap_window(PM_CTX(pm));
+	for (va = sva; va < eva; va += PAGE_SIZE) {
+		if (!kernel && pm->pm_stats.resident_count == 0)
+			break;
+		if (PTW[VA_VPN(va)] & PTE_M)
+			pmap_remove_mapping(pm, va);
 	}
-	pmap_ctx_return(prev);
+	pmap_window_done(prev);
 }
 
 void
 pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 {
 	vaddr_t va;
-	uint16_t pte, keep = ~0;
+	uint32_t pte, take = 0;
 	u_int prev;
 
 	if ((prot & VM_PROT_READ) == 0) {
@@ -1009,60 +963,78 @@ pmap_protect(pmap_t pm, vaddr_t sva, vaddr_t eva, vm_prot_t prot)
 	}
 	/*
 	 * Only ever takes permissions away: what is added comes with the
-	 * next fault (a write needs the modified-bit emulation, and a
-	 * fetch gets PTE_EX through pmap_fault()).
+	 * next fault.
 	 */
 	if ((prot & VM_PROT_WRITE) == 0)
-		keep &= ~PTE_RW;
-#ifndef CMMC68_MMU_REV1
+		take |= PTE_RW;
 	if ((prot & VM_PROT_EXECUTE) == 0)
-		keep &= ~PTE_EX;
-#endif
-	if (keep == (uint16_t)~0)
+		take |= PTE_EX;
+	if (take == 0)
 		return;
 
-	if (pm == pmap_kernel()) {
-		for (va = trunc_page(sva); va < eva; va += PAGE_SIZE) {
-			pte = pmap_kpte_get(va);
-			if ((pte & PTE_M) != 0 && (pte & keep) != pte)
-				pmap_kpte_set(va, pte & keep);
-		}
-		return;
+	if (pm != pmap_kernel()) {
+		if (PM_CTX(pm) == 0)
+			return;
+		if (eva > VM_MAXUSER_ADDRESS)
+			eva = VM_MAXUSER_ADDRESS;
 	}
-
-	if (PM_CTX(pm) == 0)
-		return;
-	if (eva > VM_MAXUSER_ADDRESS)
-		eva = VM_MAXUSER_ADDRESS;
-	prev = pmap_ctx_borrow(pm);
+	prev = pmap_window(PM_CTX(pm));
 	for (va = trunc_page(sva); va < eva; va += PAGE_SIZE) {
 		pte = PTW[VA_VPN(va)];
-		if ((pte & PTE_M) != 0 && (pte & keep) != pte)
-			PTW[VA_VPN(va)] = pte & keep;
+		if ((pte & PTE_M) != 0 && (pte & take) != 0)
+			(void)pmap_ctx_pte_update(PM_CTX(pm), VA_VPN(va),
+			    ~take, 0);
 	}
-	pmap_ctx_return(prev);
+	pmap_window_done(prev);
 }
 
 /*
- * Page fault, from trap().  The shared trap code only knows read and
- * write faults, and the MMU does not say why it refused an access.  But
- * a read fault on a page that is mapped can only be an instruction
- * fetch from a page without PTE_EX: tell UVM so.  It then either
- * refuses (the map entry is not executable: SIGSEGV) or enters the page
- * again with VM_PROT_EXECUTE (the entry became executable after the
- * page was mapped).  Without this the fault would be "resolved" by
- * entering the same mapping, and taken again, forever.
+ * Page fault, from trap().  The card has no fault register: a refused
+ * cycle is a bus error and the reason is in the entry.  Three cases
+ * are settled here, the rest is UVM's:
+ *
+ *   - A write to a page that is mapped writable.  The card refuses
+ *     that once: the write half of a TAS on a page whose PTE_MOD is
+ *     clear (see the top of this file).  Set it and run the cycle
+ *     again.
+ *
+ *   - A read fault on a page that is mapped but has no PTE_EX can
+ *     only be an instruction fetch (or a PC-relative read, which is a
+ *     cycle in program space as well).  The shared trap code knows
+ *     only read and write faults: tell UVM, which either refuses (the
+ *     map entry is not executable: SIGSEGV) or enters the page again
+ *     with VM_PROT_EXECUTE (the entry became executable after the
+ *     page was mapped).
+ *
+ *   - Anything else the entry allows was not the card's doing:
+ *     nothing answered at the physical address (a device page that a
+ *     process has mapped, with no device behind it).  Entering the
+ *     mapping again would fault again, forever.
  */
 int
 pmap_fault(struct vm_map *map, vaddr_t va, vm_prot_t ftype)
 {
-	uint16_t pte;
+	pmap_t pm = vm_map_pmap(map);
+	uint32_t pte;
 
-	if (ftype == VM_PROT_READ &&
-	    (map != kernel_map || va >= VM_MIN_KERNEL_ADDRESS)) {
-		pte = pmap_pte_get(vm_map_pmap(map), va);
-		if ((pte & (PTE_M | PTE_EX)) == PTE_M)
+	if (pm == pmap_kernel() ? pmap_is_kva(va) :
+	    (PM_CTX(pm) != 0 && va < VM_MAXUSER_ADDRESS)) {
+		pte = pmap_ctx_pte_get(PM_CTX(pm), VA_VPN(va));
+		if ((pte & PTE_M) == 0)
+			;
+		else if (ftype & VM_PROT_WRITE) {
+			if ((pte & (PTE_RW | PTE_MOD)) == PTE_RW) {
+				(void)pmap_ctx_pte_update(PM_CTX(pm),
+				    VA_VPN(va), ~0, PTE_MOD | PTE_REF);
+				pmap_tas_faults++;
+				return 0;
+			}
+			if (pte & PTE_RW)
+				return EFAULT;
+		} else if ((pte & PTE_EX) == 0)
 			ftype = VM_PROT_EXECUTE;
+		else
+			return EFAULT;
 	}
 	return uvm_fault(map, va, ftype);
 }
@@ -1070,17 +1042,16 @@ pmap_fault(struct vm_map *map, vaddr_t va, vm_prot_t ftype)
 bool
 pmap_extract(pmap_t pm, vaddr_t va, paddr_t *pap)
 {
-	uint16_t pte;
+	uint32_t pte;
 
 	if (pm == pmap_kernel()) {
 		if (va < VM_MIN_KERNEL_ADDRESS)
 			return false;
-		pte = pmap_kpte_get(va);		/* kernel VA and I/O */
 	} else {
 		if (va >= VM_MAXUSER_ADDRESS)
 			return false;
-		pte = pmap_upte_get(pm, VA_VPN(va));
 	}
+	pte = pmap_pte_get(pm, va);		/* kernel: its VA and the I/O space */
 	if ((pte & PTE_M) == 0)
 		return false;
 	if (pap != NULL)
@@ -1093,7 +1064,7 @@ pmap_unwire(pmap_t pm, vaddr_t va)
 {
 	struct vm_page_md *md;
 	struct pmap_pv *pv;
-	uint16_t pte;
+	uint32_t pte;
 
 	pte = pmap_pte_get(pm, trunc_page(va));
 	if ((pte & PTE_M) == 0)
@@ -1131,17 +1102,21 @@ void
 pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 {
 	KASSERT(pmap_is_kva(va));
-	pmap_kpte_set(trunc_page(va), pmap_mkpte(pa, prot, false));
+	(void)pmap_ctx_pte_update(0, VA_VPN(va), 0,
+	    pmap_mkpte(pa, prot, false) | PTE_MOD | PTE_REF);
 }
 
 void
 pmap_kremove(vaddr_t va, vsize_t size)
 {
 	vaddr_t end = va + size;
+	u_int prev;
 
 	KASSERT(pmap_is_kva(va));
+	prev = pmap_window(0);
 	for (va = trunc_page(va); va < end; va += PAGE_SIZE)
-		pmap_kpte_set(va, PTE_INVALID);
+		PTW[VA_VPN(va)] = PTE_INVALID;
+	pmap_window_done(prev);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1155,65 +1130,60 @@ pmap_page_protect(struct vm_page *pg, vm_prot_t prot)
 	if (prot & VM_PROT_WRITE)
 		return;
 	if (prot & (VM_PROT_READ | VM_PROT_EXECUTE))
-		pmap_pv_write_protect(md);
+		(void)pmap_pv_clear(md, PTE_RW);
 	else
-		(void)pmap_pv_remove_all(md, false);
+		pmap_pv_remove_all(md);
 }
 
 bool
 pmap_clear_modify(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
-	bool rv = (md->mdpg_attrs & PMAP_ATTR_MOD) != 0;
+	u_int attrs = md->mdpg_attrs | pmap_pv_clear(md, PTE_MOD);
 
-	md->mdpg_attrs &= ~PMAP_ATTR_MOD;
-	if (rv)
-		pmap_pv_write_protect(md);	/* next write faults */
-	return rv;
+	md->mdpg_attrs = attrs & ~PMAP_ATTR_MOD;
+	return (attrs & PMAP_ATTR_MOD) != 0;
 }
 
 bool
 pmap_clear_reference(struct vm_page *pg)
 {
 	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
-	bool rv = (md->mdpg_attrs & PMAP_ATTR_REF) != 0;
+	u_int attrs = md->mdpg_attrs | pmap_pv_clear(md, PTE_REF);
 
-	if (!rv)
-		return false;
-	md->mdpg_attrs &= ~PMAP_ATTR_REF;
-	/*
-	 * Drop the non-wired mappings so the next access refaults and
-	 * sets PMAP_ATTR_REF again.  A page with wired mappings is in
-	 * use by definition.
-	 */
-	if (pmap_pv_remove_all(md, true))
-		md->mdpg_attrs |= PMAP_ATTR_REF;
-	return rv;
+	md->mdpg_attrs = attrs & ~PMAP_ATTR_REF;
+	return (attrs & PMAP_ATTR_REF) != 0;
 }
 
 bool
 pmap_is_modified(struct vm_page *pg)
 {
-	return (VM_PAGE_TO_MD(pg)->mdpg_attrs & PMAP_ATTR_MOD) != 0;
+	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
+
+	if ((md->mdpg_attrs & PMAP_ATTR_MOD) == 0)
+		md->mdpg_attrs |= pmap_pv_attrs(md);
+	return (md->mdpg_attrs & PMAP_ATTR_MOD) != 0;
 }
 
 bool
 pmap_is_referenced(struct vm_page *pg)
 {
-	return (VM_PAGE_TO_MD(pg)->mdpg_attrs & PMAP_ATTR_REF) != 0;
+	struct vm_page_md *md = VM_PAGE_TO_MD(pg);
+
+	if ((md->mdpg_attrs & PMAP_ATTR_REF) == 0)
+		md->mdpg_attrs |= pmap_pv_attrs(md);
+	return (md->mdpg_attrs & PMAP_ATTR_REF) != 0;
 }
 
 /*
  * Scratch mappings for page zero/copy.  Slots nest LIFO (thread level,
- * then interrupts), so a simple depth counter suffices.  The PTEs are
- * written only in the current context: no context switch can happen
- * while a slot is in use.
+ * then interrupts), so a simple depth counter suffices.
  */
 static vaddr_t
 pmap_scratch_get(paddr_t dst, paddr_t src)
 {
 	vaddr_t va;
-	u_int d;
+	u_int d, prev;
 	int s;
 
 	s = splhigh();
@@ -1222,21 +1192,26 @@ pmap_scratch_get(paddr_t dst, paddr_t src)
 	KASSERT(d < PMAP_NSCRATCH);
 
 	va = pmap_scratch_va + d * 2 * PAGE_SIZE;
+	prev = pmap_window(0);
 	if (dst != (paddr_t)-1)
 		PTW[VA_VPN(va)] = pmap_mkpte(dst, VM_PROT_READ | VM_PROT_WRITE,
-		    false);
+		    false) | PTE_MOD | PTE_REF;
 	if (src != (paddr_t)-1)
 		PTW[VA_VPN(va) + 1] = pmap_mkpte(src, VM_PROT_READ, false);
+	pmap_window_done(prev);
 	return va;
 }
 
 static void
 pmap_scratch_put(vaddr_t va)
 {
+	u_int prev;
 	int s;
 
+	prev = pmap_window(0);
 	PTW[VA_VPN(va)] = PTE_INVALID;
 	PTW[VA_VPN(va) + 1] = PTE_INVALID;
+	pmap_window_done(prev);
 	s = splhigh();
 	pmap_scratch_depth--;
 	splx(s);

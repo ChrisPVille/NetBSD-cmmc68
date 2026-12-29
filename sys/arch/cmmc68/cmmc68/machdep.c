@@ -190,9 +190,7 @@ machine_reboot(int howto, char *bootstr)
         tramp[2] = (uint16_t)(CMMC68_MON_ENTRY >> 16);
         tramp[3] = (uint16_t)CMMC68_MON_ENTRY;
 
-        /* The monitor's SRAM is mapped as data: make this page executable */
-        *(volatile uint16_t *)(CMMC68_MMU_PTW +
-            2 * (CMMC68_MON_SRAM_PA >> PGSHIFT)) |= PTE_EX;
+        /* (The monitor's SRAM is executable: it has code of its own there) */
 
         /* Jump to trampoline */
         ((void (*)(void))CMMC68_MON_SRAM_PA)();
@@ -208,9 +206,9 @@ machine_reboot(int howto, char *bootstr)
  * holds a placeholder for it (uvm_km_bootstrap()): all of it may be read, and
  * all but text and rodata, which are read-only mappings of MRAM, may
  * be written.  Dynamic KVA is left to uvm_kernacc(), which also turns
- * down everything outside kernel_map: user addresses, the pmap's
- * scratch slots and the I/O space, where a stray read could disturb a
- * device.
+ * down everything outside kernel_map: the pmap's scratch slots and
+ * the I/O space, where a stray read could disturb a device.  (No
+ * address here is a process's: the kernel has its own address space.)
  */
 int
 mm_md_kernacc(void *ptr, vm_prot_t prot, bool *handled)
@@ -251,8 +249,8 @@ cpu_startup(void)
 	softint_bytes = 8192;
 
 	/*
-	 * The MI default stack guard (1 MB) would eat a seventh of the
-	 * 7 MB user VA; one 64 KB guard below the stack is plenty here.
+	 * The MI default stack guard is 1 MB, a sixteenth of the user
+	 * VA; one 64 KB guard below the stack is plenty here.
 	 */
 	user_stack_guard_size = CMMC68_USER_STACK_GUARD;
 
@@ -291,9 +289,6 @@ cpu_startup_print_banner(void)
 	printf(" (%luK, %luK free)\n",
 	    (unsigned long)ctob(physmem) / 1024,
 	    (unsigned long)ptoa(uvm_availmem(false)) / 1024);
-#ifdef CMMC68_MMU_REV1
-	printf("HACK: MMU rev 1: EX set on every page, no-execute is off\n");
-#endif
 
 	printf("kernel: text %luK data %luK bss %luK",
 	    (unsigned long)(etext - kernel_text) / 1024,
