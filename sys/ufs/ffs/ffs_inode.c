@@ -732,11 +732,27 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	/*
 	 * Recursively free totally unused blocks.
 	 */
-	for (i = FFS_NINDIR(fs) - 1, nlbn = lbn + 1 - i * factor; i > last;
-	    i--, nlbn += factor) {
+	/*
+	 * (cmmc68: the pointers that are not set are passed over in a
+	 * loop of their own, and nlbn is worked out for those that are
+	 * set.  With the 64-bit arithmetic of the loop below in every
+	 * pass, the 2047 empty pointers of a 100 KB file's indirect block
+	 * cost an MC68010 0.9 million cycles.)
+	 */
+	const int ilast = (int)last;	/* -1, or less than FFS_NINDIR() */
+
+	for (i = FFS_NINDIR(fs) - 1; i > ilast; i--) {
+		if (bap1 != NULL) {
+			while (i > ilast && bap1[i] == 0)
+				i--;
+		} else {
+			while (i > ilast && bap2[i] == 0)
+				i--;
+		}
+		if (i <= ilast)
+			break;
 		nb = RBAP(ip, i);
-		if (nb == 0)
-			continue;
+		nlbn = lbn + 1 - (daddr_t)i * factor;
 
 		if ((ip->i_ump->um_mountp->mnt_wapbl) &&
 		    ((level > SINGLE) || (ITOV(ip)->v_type != VREG))) {
@@ -775,6 +791,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	 * Recursively free blocks on the now last partial indirect block.
 	 */
 	if (level > SINGLE && lastbn >= 0) {
+		nlbn = lbn + 1 - (daddr_t)i * factor;
 		last = lastbn % factor;
 		nb = RBAP(ip, i);
 		if (nb != 0) {
