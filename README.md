@@ -225,9 +225,12 @@ hardware repository (`BH_*` in `cmmc68_mem.h`, the values in
 `stand/boot/boot.S`): a description of the image that a loader reads,
 not part of what it loads. The body is everything behind the header; its
 load address and entry are `0x200`, so an image that is already in MRAM
-is started where it is. The header asks for one card by identifier, the
-serial card (the PI/T is used when it is there and not needed), and
-four address ranges (MRAM, SRAM, the MMU card at 0xFC0000, monitor card); the monitor does not start the image if one is missing.
+is started where it is. The header asks for two cards by identifier,
+the serial card (the PI/T is used when it is there and not needed) and
+the MMU card, and three address ranges (MRAM, SRAM, monitor card); the
+monitor does not start the image if one is missing, and leaves the MMU
+alone for an image that names it. The bootloader looks at the MMU
+card's identifier itself as well.
 The loader passes the header's address in `%a0`. When that is not the
 start of the image (the monitor fetched the image from the network or a
 disk and put only the body in place), the bootloader copies the header

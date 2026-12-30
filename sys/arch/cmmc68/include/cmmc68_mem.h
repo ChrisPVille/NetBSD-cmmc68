@@ -251,6 +251,7 @@
 #define	BH_CARDS		0x034	/* 32 card identifiers, a byte each */
 #define	BH_CARD_SERIAL		0x01
 #define	BH_CARD_PIT		0x02
+#define	BH_CARD_MMU		0x0A	/* CMMC68_ID_MMU */
 #define	BH_RANGES		0x054	/* 8 address ranges: start, end */
 #define	BH_BAUD			0x094	/* console baud rate, for a loader to show */
 #define	BH_KERN_SIZE		0x134	/* bytes of netbsd.bin in the kernel slot */

@@ -117,17 +117,20 @@ img_name:
 
     /* 0x034: Card requirement table (32 identifiers, a byte each, 0 =
      * none): what the kernel cannot start without.  The console is on
-     * the serial card, which is the clock too when there is no PI/T. */
+     * the serial card, which is the clock too when there is no PI/T.
+     * The MMU card is named here and not by its addresses below: a
+     * loader that sees it named leaves the MMU to this program, and
+     * the check of the card's identifier further down is what decides. */
     .byte   BH_CARD_SERIAL
-    .space  31
+    .byte   BH_CARD_MMU
+    .space  30
 
     /* 0x054: Address range table (8 entries x 8 bytes): memory and the
      * devices that are not cards in slots. */
     .long   CMMC68_MRAM_PA, CMMC68_MRAM_PA + CMMC68_MRAM_SIZE - 1
     .long   CMMC68_SRAM_PA, CMMC68_SRAM_PA + CMMC68_SRAM_SIZE - 1
-    .long   0x00FC0000, 0x00FCFFFF          /* MMU */
     .long   0x00FE0000, 0x00FFFFFF          /* ROM/SRAM/MFP */
-    .space  32                              /* 4 unused entries */
+    .space  40                              /* 5 unused entries */
 
     /* 0x094: Suggested baud rate, for a loader to show */
     .long   CMMC68_CONS_BAUD                /* BH_BAUD */
