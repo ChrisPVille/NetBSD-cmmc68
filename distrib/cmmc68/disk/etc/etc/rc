@@ -41,6 +41,19 @@ swapctl -A -t noblk >/dev/null 2>&1
 swapctl -A -t blk >/dev/null
 mount -a -t nonfs
 
+# The entropy seed.  The kernel starts from the seed its image was
+# built with, the same at every boot, and takes nothing from the
+# disks; this file is what makes one boot differ from the last.
+# rndctl -L enters it and writes a new one in its place at once, so
+# no seed is used twice; rc.shutdown saves again, with whatever has
+# been added since.  The first boot has no file and makes one.
+echo -n " seed"
+if [ -s /var/db/entropy-file ]; then
+	rndctl -L /var/db/entropy-file
+else
+	rndctl -S /var/db/entropy-file
+fi
+
 # What the last run left behind
 rm -f /var/run/*.pid /var/run/*.sock /var/spool/lock/LCK.* /etc/nologin
 : > /var/run/utmpx

@@ -1,8 +1,12 @@
 #!/bin/sh
 #
 # /etc/rc.shutdown -- shutdown(8) and reboot(8) run this before the
-# processes are signalled and the file systems unmounted.  Nothing
-# here needs more than that; /etc/rc.shutdown.local is yours.
+# processes are signalled and the file systems unmounted.  The
+# entropy seed is saved for the next boot (see /etc/rc);
+# /etc/rc.shutdown.local is yours.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+rndctl -S /var/db/entropy-file
 
 if [ -f /etc/rc.shutdown.local ]; then
 	. /etc/rc.shutdown.local

@@ -152,9 +152,13 @@ programs from waiting for entropy and is worth nothing as a secret.
 
 The kernel takes no entropy samples from disks, tapes or terminals
 (`options RND_NO_COLLECT_DEVICES`; they cost a third of a second once a
-minute and count for nothing), so the seed is all the pool has until
-something is written to `/dev/random` or a card with a generator
-exists.
+minute and count for nothing), so the image's seed is all the pool
+starts with. On the disk root `/etc/rc` adds a seed file to it,
+`/var/db/entropy-file`: `rndctl -L` enters the file and writes a new
+one in its place at every boot, and `/etc/rc.shutdown` saves once
+more, so no two boots of an installed system start alike. The first
+boot has no file and makes one. The MRAM root is read-only and has
+only the image's seed.
 
 `mkmram.py` reads the layout from `cmmc68_mem.h` and the section
 boundaries from the kernel ELF. It fills in the bootloader header
