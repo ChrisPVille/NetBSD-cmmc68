@@ -253,7 +253,13 @@ def main():
 
     with open(os.path.join(a.obj, 'root.spec'), 'w') as f:
         for rel in sorted(order):
-            f.write(spec[rel])
+            line = spec[rel]
+            # METALOG gives symbolic links no owner (the sets' own
+            # specs have a default); without one makefs takes the
+            # builder's.
+            if 'uname=' not in line:
+                line = line.rstrip('\n') + ' uname=root gname=wheel\n'
+            f.write(line)
         f.writelines(devices)
 
     # ---- the file system ----
