@@ -502,6 +502,18 @@ cpu_count_sync(bool poll)
 		return;
 	}
 
+#ifndef MULTIPROCESSOR
+	/*
+	 * One processor: its counts are the totals.  Summing them is
+	 * 5,300 cycles on an MC68010, and uvm_availmem() comes here
+	 * for every page the page daemon looks at.
+	 */
+	s = splvm();
+	memcpy(cpu_counts, curcpu()->ci_counts, sizeof(cpu_counts));
+	splx(s);
+	return;
+#endif
+
 	s = splvm();
 	curtick = getticks();
 	if (poll && atomic_load_acquire(&lasttick) == curtick) {

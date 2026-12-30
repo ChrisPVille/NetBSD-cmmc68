@@ -50,7 +50,34 @@ struct duart_chan {
 	uint16_t rbuf[DUART_RING_SIZE];	/* (status << 8) | data */
 	volatile u_int rbget;
 	volatile u_int rbput;
+	/*
+	 * Output: the piece of the tty's output queue that is going
+	 * out.  The interrupt sends from it and nothing else; the queue
+	 * and the line discipline are touched once per piece and not
+	 * once per character.
+	 */
+	struct duart_fasttx *tx;	/* next character, how many left */
 };
+
+/*
+ * What the interrupt needs to send the next character, one per unit.
+ * duart_fastintr0 to 3 in locore.s do just that when nothing else is
+ * pending on the chip, and know this layout; everything else goes on
+ * to duart_intr().
+ */
+struct duart_fasttx {
+	const uint8_t *tba;		/* next character */
+	u_int tbc;			/* characters left */
+};
+struct duart_fast {
+	volatile uint8_t *regs;		/*  0: the chip */
+	uint8_t imr;			/*  4: shadow of IMR */
+	uint8_t pad[3];
+	struct duart_fasttx ch[2];	/*  8: channel A, 16: channel B */
+};
+struct duart_fast duart_fast[DUART_NUNITS];
+__CTASSERT(sizeof(struct duart_fast) == 24);
+__CTASSERT(offsetof(struct duart_fast, ch[1].tbc) == 20);
 
 /*
  * Softc: one per MC68681, two channels each.  The tty minor number is
@@ -61,13 +88,17 @@ struct duart_softc {
 	device_t sc_dev;
 	volatile uint8_t *sc_regs;
 	struct duart_chan sc_chan[2];
-	uint8_t sc_imr;			/* shadow of IMR */
+	struct duart_fast *sc_fast;
+#define	sc_imr	sc_fast->imr		/* shadow of IMR */
 	uint8_t sc_acr;			/* shadow of ACR */
 	void *sc_si;			/* softint cookie */
 };
 
 #define	DUART_UNIT(dev)	(minor(dev) >> 1)
 #define	DUART_CHAN(dev)	(minor(dev) & 1)
+
+/* The softcs by unit, for the interrupt: no lock, no lookup */
+static struct duart_softc *duart_scs[DUART_NUNITS];
 
 static int duart_match(device_t, cfdata_t, void *);
 static void duart_attach(device_t, device_t, void *);
@@ -158,9 +189,16 @@ duart_setup(struct duart_softc *sc, int unit)
 {
 	volatile uint8_t *du = sc->sc_regs;
 	volatile uint8_t *ch;
-	extern char intrhand_autovec[];
+	extern char duart_fastintr0[], duart_fastintr1[];
+	extern char duart_fastintr2[], duart_fastintr3[];
+	static char * const fastintr[DUART_NUNITS] = {
+		duart_fastintr0, duart_fastintr1,
+		duart_fastintr2, duart_fastintr3
+	};
 	int i;
 
+	sc->sc_fast = &duart_fast[unit];
+	sc->sc_fast->regs = du;
 	du[DU_IMR] = 0;
 	sc->sc_imr = 0;
 	sc->sc_acr = DUART_BAUD_ACR;
@@ -172,6 +210,7 @@ duart_setup(struct duart_softc *sc, int unit)
 		struct duart_chan *dc = &sc->sc_chan[i];
 
 		dc->regs = ch = du + (i ? 0x10 : 0x00);
+		dc->tx = &sc->sc_fast->ch[i];
 		dc->rbget = dc->rbput = 0;
 		dc->tx_int = (i == 0) ? INT_TXA : INT_TXB;
 		dc->rx_int = (i == 0) ? INT_RXA : INT_RXB;
@@ -196,9 +235,11 @@ duart_setup(struct duart_softc *sc, int unit)
 
 	/* Each chip answers the interrupt acknowledge with its own vector */
 	du[DU_IVR] = DUART_VEC + unit;
-	vec_set_entry(DUART_VEC + unit, intrhand_autovec);
+	vec_set_entry(DUART_VEC + unit, fastintr[unit]);
 
 	sc->sc_si = softint_establish(SOFTINT_SERIAL, duart_soft, sc);
+	if (sc->sc_si != NULL)
+		duart_scs[unit] = sc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -329,12 +370,9 @@ duart_clock_start(void)
 static inline struct duart_softc *
 duart_getsc(dev_t dev)
 {
-	struct duart_softc *sc;
+	u_int unit = DUART_UNIT(dev);
 
-	sc = device_lookup_private(&duart_cd, DUART_UNIT(dev));
-	if (sc == NULL || sc->sc_si == NULL)
-		return NULL;
-	return sc;
+	return unit < DUART_NUNITS ? duart_scs[unit] : NULL;
 }
 
 static inline struct duart_chan *
@@ -465,6 +503,7 @@ duartclose(dev_t dev, int flags, int mode, struct lwp *l)
 	s = spltty();
 	sc->sc_imr &= ~(dc->tx_int | dc->rx_int);
 	sc->sc_regs[DU_IMR] = sc->sc_imr;
+	dc->tx->tbc = 0;
 	duart_release_speed(dc);
 	splx(s);
 	if (tp->t_cflag & HUPCL)
@@ -561,8 +600,18 @@ duartstop(struct tty *tp, int flags)
 {
 	int s;
 
+	struct duart_chan *dc = duart_getchan(tp->t_dev);
+
 	s = spltty();
 	if (tp->t_state & TS_BUSY) {
+		/*
+		 * No more of this piece.  The next transmitter interrupt
+		 * finds nothing to send and takes what did go out off
+		 * the queue (stopped) or leaves the queue alone
+		 * (flushed: it is empty).
+		 */
+		if (dc != NULL)
+			dc->tx->tbc = 0;
 		if ((tp->t_state & TS_TTSTOP) == 0)
 			tp->t_state |= TS_FLUSH;
 	}
@@ -688,7 +737,7 @@ duartstart(struct tty *tp)
 {
 	struct duart_softc *sc = duart_getsc(tp->t_dev);
 	struct duart_chan *dc;
-	int s, c;
+	int s;
 
 	if (sc == NULL)
 		return;
@@ -702,13 +751,18 @@ duartstart(struct tty *tp)
 	if (!ttypull(tp))
 		goto out;
 
+	/*
+	 * The queue's first run of characters, where it lies.  They
+	 * stay in the queue until they are out (duart_intr()).
+	 */
+	dc->tx->tba = tp->t_outq.c_cf;
+	dc->tx->tbc = ndqb(&tp->t_outq, 0);
 	tp->t_state |= TS_BUSY;
 
-	/* Fill TX register (MC68681 has a 1-byte THR, no FIFO) */
-	if (dc->regs[CH_SR] & SR_TXRDY) {
-		c = getc(&tp->t_outq);
-		if (c != -1)
-			dc->regs[CH_THR] = c;
+	/* The MC68681 has a 1-byte THR and no FIFO */
+	if (dc->tx->tbc != 0 && (dc->regs[CH_SR] & SR_TXRDY) != 0) {
+		dc->regs[CH_THR] = *dc->tx->tba++;
+		dc->tx->tbc--;
 	}
 
 	/* Enable TX interrupt to continue sending */
@@ -730,7 +784,7 @@ out:
 void
 duart_intr(int unit, struct clockframe *cf)
 {
-	struct duart_softc *sc = device_lookup_private(&duart_cd, unit);
+	struct duart_softc *sc = duart_scs[unit];
 	volatile uint8_t *du;
 	uint8_t isr_val;
 	int did_rx = 0;
@@ -739,7 +793,11 @@ duart_intr(int unit, struct clockframe *cf)
 	if (sc == NULL)
 		return;
 	du = sc->sc_regs;
-	isr_val = du[DU_ISR];
+	/*
+	 * The chip's ISR is not masked by its IMR: a channel that is
+	 * not sending has its transmitter-ready bit set all the time.
+	 */
+	isr_val = du[DU_ISR] & sc->sc_imr;
 
 	/*
 	 * The system clock, when this chip's timer is it: the tick
@@ -748,7 +806,7 @@ duart_intr(int unit, struct clockframe *cf)
 	 * a level below the PI/T's, so hardclock() gets the level it is
 	 * written for here.
 	 */
-	if ((isr_val & sc->sc_imr & INT_CT) != 0) {
+	if ((isr_val & INT_CT) != 0) {
 		int s;
 
 		(void)du[DU_CT_STOP];
@@ -761,8 +819,6 @@ duart_intr(int unit, struct clockframe *cf)
 	for (i = 0; i < 2; i++) {
 		struct duart_chan *dc = &sc->sc_chan[i];
 		volatile uint8_t *ch = dc->regs;
-		struct tty *tp = dc->tty;
-		int c;
 
 		if (isr_val & dc->rx_int) {
 			while (ch[CH_SR] & SR_RXRDY) {
@@ -779,25 +835,29 @@ duart_intr(int unit, struct clockframe *cf)
 
 		if ((isr_val & dc->tx_int) == 0)
 			continue;
-		if (tp != NULL && (tp->t_state & TS_BUSY)) {
-			tp->t_state &= ~(TS_BUSY | TS_FLUSH);
-
-			/* Send next character if available */
-			c = getc(&tp->t_outq);
-			if (c != -1) {
-				tp->t_state |= TS_BUSY;
-				ch[CH_THR] = c;
-			} else {
-				/* No more data: disable TX interrupt */
-				sc->sc_imr &= ~dc->tx_int;
-				du[DU_IMR] = sc->sc_imr;
-			}
-
-			(*tp->t_linesw->l_start)(tp);
+		if (dc->tx->tbc != 0) {
+			ch[CH_THR] = *dc->tx->tba++;
+			dc->tx->tbc--;
 		} else {
-			/* Nobody waiting: disable TX interrupt */
+			struct tty *tp = dc->tty;
+
+			/*
+			 * The piece is out, or nobody is sending.  Take
+			 * what went out off the queue (after a flush it
+			 * is empty already) and start the next piece.
+			 * This level is spltty: the tty may be touched.
+			 */
 			sc->sc_imr &= ~dc->tx_int;
 			du[DU_IMR] = sc->sc_imr;
+			if (tp != NULL && (tp->t_state & TS_BUSY) != 0) {
+				tp->t_state &= ~TS_BUSY;
+				if (tp->t_state & TS_FLUSH)
+					tp->t_state &= ~TS_FLUSH;
+				else
+					ndflush(&tp->t_outq,
+					    dc->tx->tba - tp->t_outq.c_cf);
+				(*tp->t_linesw->l_start)(tp);
+			}
 		}
 	}
 

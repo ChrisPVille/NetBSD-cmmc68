@@ -111,6 +111,16 @@ UVMHIST_DEFINE(pdhist) = UVMHIST_INITIALIZER(pdhisthist, pdhistbuf);
 static void	uvmpd_scan(void);
 static void	uvmpd_scan_queue(void);
 static void	uvmpd_tune(void);
+/*
+ * a scan frees pages until there are this many times the free target.
+ * the more at once, the less often the daemon runs; and the longer
+ * everything else waits for it on one slow processor, where the port
+ * sets it to 0 (cmmc68).
+ */
+#ifndef UVMPD_FREETARG_SHIFT
+#define	UVMPD_FREETARG_SHIFT	2
+#endif
+
 static void	uvmpd_pool_drain_thread(void *);
 static void	uvmpd_pool_drain_wakeup(void);
 
@@ -981,7 +991,7 @@ uvmpd_scan_queue(void)
 #if defined(VMSWAP)
 		    + swapcluster_nused(&swc)
 #endif /* defined(VMSWAP) */
-		    >= uvmexp.freetarg << 2 ||
+		    >= uvmexp.freetarg << UVMPD_FREETARG_SHIFT ||
 		    dirtyreacts == UVMPD_NUMDIRTYREACTS) {
 			UVMHIST_LOG(pdhist,"  met free target: "
 				    "exit loop", 0, 0, 0, 0);
@@ -1054,6 +1064,24 @@ uvmpd_scan_queue(void)
 
 		if ((p->flags & PG_SWAPBACKED) == 0) {
 			KASSERT(uobj != NULL);
+
+			/*
+			 * a page that is known to be clean has nothing
+			 * for the pager to do: take it out of the pmaps
+			 * and free it here, as a clean swap-backed page
+			 * is below.  the pager's way round (one call of
+			 * pgo_put for one page) costs several times the
+			 * freeing itself.  the object is write-locked,
+			 * and a clean page cannot have a writable
+			 * mapping, so it is still clean afterwards.
+			 */
+			if (uvm_pagegetdirty(p) == UVM_PAGE_STATUS_CLEAN) {
+				pmap_page_protect(p, VM_PROT_NONE);
+				uvm_pagefree(p);
+				atomic_inc_uint(&uvmexp.pdfreed);
+				rw_exit(slock);
+				continue;
+			}
 			(void) (uobj->pgops->pgo_put)(uobj, p->offset,
 			    p->offset + PAGE_SIZE, PGO_CLEANIT|PGO_FREE);
 			continue;

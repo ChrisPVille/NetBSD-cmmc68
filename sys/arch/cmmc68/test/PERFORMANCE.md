@@ -850,6 +850,112 @@ Tried and left out:
 Without `WAPBL` in the kernel, `mount -o log` mounts without a log
 and says nothing.
 
+## Serial output, the page daemon, a journal's `fsync` (2026-12-30)
+
+Three things an application with several users at terminals had
+measured from outside. Each was reproduced with a small program and
+profiled as in the section above (the programs and the profiler are
+not in the tree).
+
+### Serial output
+
+2,800 characters of menu text (cursor addresses and words) written to
+the console line in four `write()` calls. The emulated line takes a
+character at once, so this is what the kernel spends on it:
+
+| Cycles per character | Before | Now |
+|---|---:|---:|
+| Output processing on (`opost`, the default) | 5,358 | 722 |
+| Output processing off (`stty -opost`) | 5,269 | 493 |
+| One `write()` of one character | 60,761 | 56,261 |
+
+The MC68681 holds one character, so each is an interrupt, and each
+interrupt went through `intr_dispatch()`, two `device_lookup()` calls
+under a lock, `getc()` on the output queue and the line discipline's
+start routine: 5,200 cycles, of which no single part was more than a
+fifth. At 38400 baud a line takes 3,840 characters a second: 20 million
+cycles a second of an 8 million cycle processor, so output ran at a
+quarter of the line's speed with nothing left for anybody else.
+
+Now the interrupt sends the next character of a run that
+`duartstart()` set up, in 290 cycles (`duart_fastintr`, `locore.s`);
+the queue and the line discipline are touched once per run. A line at
+full speed takes 14% of the processor at 38400 and 3.5% at 9600. Two
+smaller things on the way: the chip's interrupt status is masked with
+what is enabled (the idle channel's transmitter-ready bit made every
+interrupt look like two), and `intr_dispatch()` reads the packed
+interrupt frame by words (every interrupt, 140 cycles).
+
+With output processing on, every escape character goes through
+`ttyoutput()` by itself, which is the 230 cycles between the two rows:
+a full-screen program should switch `OPOST` off. A `write()` costs
+56,000 cycles before its first character (the file, vnode and device
+layers, three time stamps): one `write()` per screen update, not one
+per field.
+
+### The page daemon
+
+With the page cache full (a 6 MB file read on the 7.5 MB machine), a
+program takes 300 pages of memory one at a time and notes how long
+each took:
+
+| | Before | Now |
+|---|---:|---:|
+| Longest wait for one page | 1,080 ms | 60 to 140 ms |
+| All 300 pages | 4.15 s | 2.9 s |
+
+A scan of the daemon freed pages until there were four times the free
+target (168 pages here, from 32), and for each file page it called the
+pager (`genfs_putpages()` for one page: 50,000 cycles, most of it
+looking through the file's page tree), with `uvm_availmem()` summing
+sixty 64-bit counters once per page on top (5,300 cycles). The daemon
+is a kernel thread, so nothing else ran for that second.
+
+Now a page that is known to be clean is freed in the scan itself, the
+counters are copied instead of summed (one processor), and a scan stops at the
+target (`options UVMPD_FREETARG_SHIFT=0`). What is left is 20 to 30
+pages at about 30,000 cycles each per run; why a run is that many
+pages and not ten was not looked into.
+
+### `fsync` of a journal
+
+A file that gets 300 bytes appended and is then synced, on FFS with
+8 KB blocks, default mount:
+
+| Per record | Cycles |
+|---|---:|
+| `write()` of 300 bytes at the end, no sync | 140,000 |
+| the same and `fsync()` | 1,040,000 |
+| the same and `fdatasync()` | 880,000 |
+| file opened `O_DSYNC`, `write()` at the end | 470,000 |
+| file written to its full size once, opened `O_DSYNC`, `write()` in place | 500,000 to 530,000 |
+
+`fsync()` is two writes to the disk, the 8 KB block of the data and
+the 8 KB block of the inode: 230,000 cycles in which the DMA card has
+the bus (14 clocks a byte going out, see the section above), 50,000
+per command in the SCSI driver, and the rest spread over the page and
+file system code with no part above 4%. `fdatasync()` writes the
+inode as well on FFS without a log. `O_DSYNC` leaves the inode for
+later, so appending that way is half the cost, but the new length is
+not on the disk when `write()` returns; in a file that already has
+its length nothing is missing, which is the last row. The append
+itself is dear because the file's last fragment is moved to a larger
+one each time.
+
+### Not changed: the entropy pool
+
+Every disk transfer is a sample for the entropy pool. Twelve samples
+fill it and it is stirred, one Keccak permutation: 290,000 cycles
+(36 ms) in a soft interrupt. As long as the kernel counts itself short
+of entropy, which without a seed is for ever, it also gathers the pool
+and reseeds its generators once a minute: 2,500,000 cycles (310 ms).
+After `dd if=/dev/urandom of=/dev/random bs=32 count=1` as root
+(`kern.entropy.needed` becomes 0) the minute's work is gone and the
+stirring stays: the longest stretch of entropy code in a 28 s run went
+from 2,499,000 to 334,000 cycles, its share of kernel time from 2.6%
+to 1.4%. That command only tells the kernel it has entropy; a seed
+that is worth the name has to come from outside the machine.
+
 ## History
 
 Add a row whenever a change is meant to affect performance, or when a
@@ -879,3 +985,4 @@ regression is found. Use the numbers from `perf.py`.
 
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.
+| 2026-12-30 | (this commit) | Serial output sent from the interrupt (5,300 → 500 cycles a character), the interrupt frame read by words, the page daemon frees clean file pages itself and in short runs (longest wait 1,080 → 60 to 140 ms): see "Serial output, the page daemon, a journal's `fsync`". `fork_cow8_exit_wait` and `fork_exec_exit_wait` not re-read; `pipe_roundtrip` 93,822, `pread_4k` 57,915, `ls` 13,824,000, `ps` 11,776,000, `subshell` 3,032,000, `catkb` 32,377, `cpkb` 9,210 | 13,011 | 2,592 | 417,060 | 48,386 | 2,744,000 | 218,400,000 |

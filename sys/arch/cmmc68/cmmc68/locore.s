@@ -273,6 +273,58 @@ ENTRY_NOPROFILE(intrhand_autovec)
 	INTERRUPT_EXIT
 
 /*
+ * A serial card's interrupt.  The MC68681 has no transmit FIFO: every
+ * character sent is an interrupt, 3,840 of them a second at 38400
+ * baud.  When a transmitter is all that asks (and it has characters
+ * left), the next character goes out right here, with three registers
+ * saved; anything else is intrhand_autovec's and duart_intr()'s.
+ * struct duart_fast (duart.c): 0 chip, 4 IMR shadow, then next
+ * character and count for channel A (8, 12) and channel B (16, 20).
+ */
+#define	DUART_FASTINTR(name, n)					  \
+ENTRY_NOPROFILE(name)						; \
+	movl	%a0,%sp@-						; \
+	lea	_C_LABEL(duart_fast)+24*n,%a0				; \
+	jra	Lduart_fast
+
+DUART_FASTINTR(duart_fastintr0, 0)
+DUART_FASTINTR(duart_fastintr1, 1)
+DUART_FASTINTR(duart_fastintr2, 2)
+DUART_FASTINTR(duart_fastintr3, 3)
+
+Lduart_fast:
+	movl	%a1,%sp@-
+	movl	%d0,%sp@-
+	movl	%a0@,%a1		| the chip
+	movb	%a1@(0x0b),%d0		| ISR
+	andb	%a0@(4),%d0		| of what is enabled
+	cmpb	#0x01,%d0		| channel A's transmitter alone?
+	jne	1f
+	tstl	%a0@(12)
+	jeq	9f			| nothing left: the piece is done
+	subql	#1,%a0@(12)
+	addql	#1,%a0@(8)
+	movl	%a0@(8),%a0
+	movb	%a0@(-1),%a1@(0x07)	| THR A
+	jra	8f
+1:	cmpb	#0x10,%d0		| channel B's?
+	jne	9f
+	tstl	%a0@(20)
+	jeq	9f
+	subql	#1,%a0@(20)
+	addql	#1,%a0@(16)
+	movl	%a0@(16),%a0
+	movb	%a0@(-1),%a1@(0x17)	| THR B
+8:	movl	%sp@+,%d0
+	movl	%sp@+,%a1
+	movl	%sp@+,%a0
+	rte
+9:	movl	%sp@+,%d0
+	movl	%sp@+,%a1
+	movl	%sp@+,%a0
+	jra	_C_LABEL(intrhand_autovec)
+
+/*
  * The process/lwp switch and context save primitives are the common
  * m68k ones (switch_subr.s).
  */

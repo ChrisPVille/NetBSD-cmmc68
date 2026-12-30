@@ -67,7 +67,14 @@ intr_dispatch(struct clockframe *cf)
 	extern void fdc_intr(void);
 #endif
 
-	int vecnum = (cf->cf_vo & 0x0FFF) >> 2;
+	/*
+	 * The frame is a packed structure, which the compiler reads a
+	 * byte at a time; it lies on a word boundary, so take its
+	 * fields as words: 8 is the SR, 9 and 10 the PC, 11 the vector
+	 * offset.  This runs for every interrupt.
+	 */
+	const uint16_t *w = (const uint16_t *)cf;
+	int vecnum = (w[11] & 0x0FFF) >> 2;
 
 	if (vecnum == (PIT_TIMER_VEC)) {
 		pit_timer_intr(cf);
@@ -95,9 +102,11 @@ intr_dispatch(struct clockframe *cf)
 	 * MC68010 uses restartable atomic sequences (RAS) for CAS.
 	 * If an interrupt fired during a CAS sequence, restart it.
 	 */
-	if (!CLKF_USERMODE(cf) &&
-	    (CLKF_PC(cf) < (u_long)&_atomic_cas_ras_end &&
-	     CLKF_PC(cf) > (u_long)&_atomic_cas_ras_start)) {
-		cf->cf_pc = (u_long)&_atomic_cas_ras_start;
+	if ((w[8] & PSL_S) != 0) {
+		u_long pc = ((u_long)w[9] << 16) | w[10];
+
+		if (pc < (u_long)&_atomic_cas_ras_end &&
+		    pc > (u_long)&_atomic_cas_ras_start)
+			cf->cf_pc = (u_long)&_atomic_cas_ras_start;
 	}
 }
