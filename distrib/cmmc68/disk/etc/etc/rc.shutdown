@@ -6,6 +6,7 @@
 # /etc/rc.shutdown.local is yours.
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
+echo "Saving the entropy seed for the next boot."
 rndctl -S /var/db/entropy-file
 
 if [ -f /etc/rc.shutdown.local ]; then

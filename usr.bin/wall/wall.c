@@ -98,8 +98,6 @@ main(int argc, char **argv)
 	if (pw == NULL)
 		errx(EXIT_FAILURE, "Can't find passwd entry for `nobody'");
 
-	(void)check_sender(NULL, getuid(), egid);
-
 	nobanner = 0;
 	while ((ch = getopt(argc, argv, "g:n")) != -1)
 		switch (ch) {
@@ -115,6 +113,14 @@ main(int argc, char **argv)
 		default:
 			usage();
 		}
+	/*
+	 * The sender is told if nobody can write back to the terminal.
+	 * Not shutdown(8), which asks for no banner: nobody answers
+	 * that message.
+	 */
+	if (!nobanner)
+		(void)check_sender(NULL, getuid(), egid);
+
 	argc -= optind;
 	argv += optind;
 	if (argc > 1)
