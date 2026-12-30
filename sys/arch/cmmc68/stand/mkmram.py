@@ -41,6 +41,7 @@
 #
 
 import argparse
+import hashlib
 import itertools
 import os
 import re
@@ -135,6 +136,9 @@ def main():
                          "prompt (falls back to whichever is present)")
     ap.add_argument("--single", action="store_true",
                     help="boot single user by default")
+    ap.add_argument("--no-seed", action="store_true",
+                    help="leave the kernel's entropy seed empty "
+                    "(two builds of the same kernel are then the same)")
     ap.add_argument("--no-checksum", action="store_true",
                     help="do not record checksums")
     ap.add_argument("--out", default=".", help="output directory")
@@ -168,7 +172,7 @@ def main():
     # ---- Kernel ----
     kbase = d["CMMC68_KERNBASE"]
     syms = elf_symbols(a.kernel, {"__data_start", "_end", "end", "_edata",
-                                  "edata"})
+                                  "edata", "cmmc68_rndseed"})
     if "__data_start" not in syms:
         die("%s: no __data_start symbol" % a.kernel)
     kend = syms.get("_end", syms.get("end"))
@@ -196,6 +200,19 @@ def main():
                 "was netbsd.bin made from this ELF?" % (ksize, edata - kbase))
         kbin += bytes(gap)
         ksize = len(kbin)
+    # The entropy seed: 512 bytes from this machine's generator into
+    # the kernel's cmmc68_rndseed (an rndsave_t: the bits it is worth,
+    # the bytes, SHA-1 of both), new for every image.  The board has
+    # nothing random of its own; see machdep.c.
+    seeded = False
+    if "cmmc68_rndseed" in syms and not a.no_seed:
+        off = syms["cmmc68_rndseed"] - kbase
+        if off < data_off or off + 536 > ksize:
+            die("cmmc68_rndseed (0x%x) is not in the kernel's data"
+                % syms["cmmc68_rndseed"])
+        body = struct.pack(">I", 512 * 8) + os.urandom(512)
+        kbin[off:off + 536] = body + hashlib.sha1(body).digest()
+        seeded = True
     if ksize > d["MRAM_KERN_SIZE"]:
         die("netbsd.bin is %d bytes, kernel slot is %d"
             % (ksize, d["MRAM_KERN_SIZE"]))
@@ -318,6 +335,7 @@ def main():
     print("  default root: %s%s, console %d baud"
           % (a.default_root, ", single user" if a.single else "",
              d["CMMC68_CONS_BAUD"]))
+    print("  entropy seed: %s" % ("new, 512 bytes" if seeded else "none"))
     print("  whole image: %d bytes, sealed" % total)
 
 

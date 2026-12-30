@@ -137,6 +137,19 @@ The wrapper runs `sys/arch/cmmc68/stand/mkmram.py`, which writes:
 | `mram-boot.bin`, `mram-kernel.bin`, `mram-initrd.bin`, `mram-rootfs.bin` | Single slots, so one part can be re-written without rewriting the others |
 | `netbsd.gdb` | Kernel with full DWARF, for debugging crash dumps (never loaded) |
 
+**The entropy seed.** The board has no source of random numbers.
+`mkmram.py` writes 512 bytes from the build machine's generator into
+the kernel's `cmmc68_rndseed`, new for every image it makes, and the
+kernel enters them as its seed at the start of autoconfiguration
+(`entropy: entering seed from bootloader with 4096 bits of entropy` in
+`dmesg`). Two things to know about it: it is in the image file, so
+whoever has the image has the seed; and it is the same at every boot of
+one image, so two boots differ only by what the kernel gathers itself
+(interrupt times). With `--no-seed` the image has none (two builds of
+one kernel are then the same file) and the kernel tells its pool it is
+full from a few words of system state, as it did before: that keeps
+programs from waiting for entropy and is worth nothing as a secret.
+
 `mkmram.py` reads the layout from `cmmc68_mem.h` and the section
 boundaries from the kernel ELF. It fills in the bootloader header
 (sizes, default root, flags, checksums of the kernel and the initrd)

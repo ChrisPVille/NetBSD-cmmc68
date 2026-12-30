@@ -30,6 +30,8 @@
 #include <sys/time.h>
 #include <sys/device.h>
 #include <sys/cpu.h>
+#include <sys/rnd.h>
+#include <sys/rndio.h>
 #include <sys/rndsource.h>
 
 #include <m68k/m68k.h>
@@ -64,18 +66,24 @@ cpu_initclocks(void)
 /*
  * Seed the entropy pool, from cpu_configure(): before anything asks
  * for random numbers, which would otherwise put "WARNING: system needs
- * entropy" on the console a moment before "entropy: ready".
+ * entropy" on the console and leave the first getrandom() waiting for
+ * ever.
  *
- * CMMC68 has no hardware RNG, no persistent storage for saved
- * entropy, and nothing has happened yet whose timing the PI/T
- * timecounter could sample.  Without seeding, the first
- * getrandom() call blocks indefinitely waiting for entropy.
+ * The board has no source of random numbers.  mkmram.py puts 512
+ * bytes of the build machine's generator into cmmc68_rndseed (an
+ * rndsave_t, in .data so that the image has it), new for every image,
+ * and that is the seed.  It is the same seed at every boot of one
+ * image, which a seed is not meant to be: what makes two boots differ
+ * is only what the kernel gathers itself (interrupt times).  A seed
+ * kept on the disk and rewritten at every boot (rndctl -L, rndctl -S)
+ * is better where there is a disk.
  *
- * Provide a boot-time seed from available system state.  This is
- * NOT cryptographically strong entropy, but it's the best we can
- * do on an embedded system with no HWRNG.  Still while cold, so
- * entropy_enter_early() credits bits directly to E->bitsneeded.
+ * An image made with mkmram.py --no-seed has none.  Then the pool is
+ * told it is full with a few words of system state, which is not
+ * entropy at all; it only keeps the system from waiting for some.
  */
+rndsave_t cmmc68_rndseed __attribute__((__section__(".data")));
+
 void
 cmmc68_seed_entropy(void)
 {
@@ -83,6 +91,12 @@ cmmc68_seed_entropy(void)
 	uint32_t seed[8]; /* 32 bytes = 256 bits */
 	extern paddr_t kernel_data_pa;
 	extern volatile uint32_t cmmc68_image_pa;
+
+	if (cmmc68_rndseed.entropy != 0) {
+		/* (verifies the checksum, and zeroes the seed) */
+		rnd_seed(&cmmc68_rndseed, sizeof(cmmc68_rndseed));
+		return;
+	}
 
 	seed[0] = (uint32_t)&seed;		/* stack address */
 	seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;

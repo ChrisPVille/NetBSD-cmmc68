@@ -946,15 +946,20 @@ one each time.
 
 Every disk transfer is a sample for the entropy pool. Twelve samples
 fill it and it is stirred, one Keccak permutation: 290,000 cycles
-(36 ms) in a soft interrupt. As long as the kernel counts itself short
-of entropy, which without a seed is for ever, it also gathers the pool
-and reseeds its generators once a minute: 2,500,000 cycles (310 ms).
-After `dd if=/dev/urandom of=/dev/random bs=32 count=1` as root
-(`kern.entropy.needed` becomes 0) the minute's work is gone and the
-stirring stays: the longest stretch of entropy code in a 28 s run went
-from 2,499,000 to 334,000 cycles, its share of kernel time from 2.6%
-to 1.4%. That command only tells the kernel it has entropy; a seed
-that is worth the name has to come from outside the machine.
+(36 ms) in a soft interrupt. Once a minute, if samples have come in,
+the kernel gathers them into its main pool and every generator
+reseeds: 2,570,000 cycles (320 ms). That is upstream's design ("at
+most once a minute, so there's negligible performance cost") and does
+not depend on whether the kernel has the entropy it wants: over 112 s
+of file system work, an image with the build's seed (see `mkmram.py`)
+and one without both had one such reseed and 1.8% of kernel time in
+entropy and generator code. A hardware generator would not change it
+either. What would is to stop taking samples from the disk and the
+other drivers (`rndctl -C`, per source or per type), which is
+reasonable once the seed is a real one; it has not been done.
+
+An earlier measurement here seemed to show the minute's work gone
+after a write to `/dev/random`. The write only restarted the minute.
 
 ## History
 
