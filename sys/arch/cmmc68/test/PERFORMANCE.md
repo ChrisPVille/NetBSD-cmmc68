@@ -942,24 +942,32 @@ its length nothing is missing, which is the last row. The append
 itself is dear because the file's last fragment is moved to a larger
 one each time.
 
-### Not changed: the entropy pool
+### The entropy pool
 
-Every disk transfer is a sample for the entropy pool. Twelve samples
-fill it and it is stirred, one Keccak permutation: 290,000 cycles
-(36 ms) in a soft interrupt. Once a minute, if samples have come in,
-the kernel gathers them into its main pool and every generator
-reseeds: 2,570,000 cycles (320 ms). That is upstream's design ("at
+Every disk transfer was a sample for the entropy pool. Twelve samples
+filled it and it was stirred, one Keccak permutation: 290,000 cycles
+(36 ms) in a soft interrupt. Once a minute, if samples had come in,
+the kernel gathered them into its main pool and every generator
+reseeded: 2,570,000 cycles (320 ms). That is upstream's design ("at
 most once a minute, so there's negligible performance cost") and does
-not depend on whether the kernel has the entropy it wants: over 112 s
-of file system work, an image with the build's seed (see `mkmram.py`)
-and one without both had one such reseed and 1.8% of kernel time in
-entropy and generator code. A hardware generator would not change it
-either. What would is to stop taking samples from the disk and the
-other drivers (`rndctl -C`, per source or per type), which is
-reasonable once the seed is a real one; it has not been done.
+not depend on whether the kernel has the entropy it wants: an image
+with the build's seed (see `mkmram.py`) and one without measured the
+same. The samples are credited no bits of entropy.
 
-An earlier measurement here seemed to show the minute's work gone
-after a write to `/dev/random`. The write only restarted the minute.
+`options RND_NO_COLLECT_DEVICES` (`kern_entropy.c`, in the config)
+attaches every source that only has the times and values of its
+events to give with collection off: disks, tapes, terminals. Seeds,
+writes to `/dev/random` and a hardware generator are not affected,
+and `rndctl -c` turns a source on again. Over 110 s of file system
+work:
+
+| | Collecting | Off |
+|---|---:|---:|
+| Kernel time in entropy and generator code | 1.8% | 0.07% |
+| Longest stretch of it | 2,570,000 cycles | 42,000 |
+| Saving a 104 KB file (median) | 9,760,000 | 9,530,000 |
+
+What the pool has is then the image's seed and nothing after it.
 
 ## History
 
@@ -991,3 +999,4 @@ regression is found. Use the numbers from `perf.py`.
 \* Measured while the boot background was still running, so it
 counted that work as clock cost. Not comparable with later rows.
 | 2026-12-30 | (this commit) | Serial output sent from the interrupt (5,300 → 500 cycles a character), the interrupt frame read by words, the page daemon frees clean file pages itself and in short runs (longest wait 1,080 → 60 to 140 ms): see "Serial output, the page daemon, a journal's `fsync`". `fork_cow8_exit_wait` and `fork_exec_exit_wait` not re-read; `pipe_roundtrip` 93,822, `pread_4k` 57,915, `ls` 13,824,000, `ps` 11,776,000, `subshell` 3,032,000, `catkb` 32,377, `cpkb` 9,210 | 13,011 | 2,592 | 417,060 | 48,386 | 2,744,000 | 218,400,000 |
+| 2026-12-30 | (this commit) | An entropy seed from the build machine in every image; no entropy samples from disks, tapes and terminals (`RND_NO_COLLECT_DEVICES`): the 36 ms stir every dozen disk transfers and the 320 ms reseed once a minute are gone. Only the file-save figures were taken (see "The entropy pool") | | | | | | |

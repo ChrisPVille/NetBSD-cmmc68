@@ -1824,6 +1824,28 @@ rnd_attach_source(struct krndsource *rs, const char *name, uint32_t type,
 		break;
 	}
 
+#ifdef RND_NO_COLLECT_DEVICES
+	/*
+	 * - Nor with anything else that only has the times and values
+	 *   of its events to give (disks, tapes, terminals...), on a
+	 *   machine where entering them costs more than they are
+	 *   worth: every dozen samples is a Keccak permutation in a
+	 *   soft interrupt, and once a minute they are gathered and
+	 *   every generator reseeds.  They are credited no bits
+	 *   anyway.  Seeds, writes to /dev/random and hardware
+	 *   generators are not touched, and rndctl -c turns a source
+	 *   on again.
+	 */
+	switch (type) {
+	case RND_TYPE_UNKNOWN:
+	case RND_TYPE_RNG:
+		break;
+	default:
+		flags |= RND_FLAG_NO_COLLECT;
+		break;
+	}
+#endif
+
 	/* Sanity-check the callback if RND_FLAG_HASCB is set.  */
 	KASSERT(!ISSET(flags, RND_FLAG_HASCB) || rs->get != NULL);
 

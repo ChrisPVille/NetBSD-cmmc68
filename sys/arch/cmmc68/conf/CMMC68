@@ -55,6 +55,7 @@ options 	INET		# IP + TCP + UDP + ICMP
 # Memory options
 options 	PAGER_MAP_SIZE=0x00010000	# 64KB pager map (KVA budget: param.h)
 options 	UVMPD_FREETARG_SHIFT=0	# page daemon: short runs (uvm_pdaemon.c)
+options 	RND_NO_COLLECT_DEVICES	# no entropy samples from disks etc. (kern_entropy.c)
 # Buffer cache: it holds file system metadata only (file data lives in
 # the page cache) and its pages are wired, so cpu_startup() sizes it
 # from the RAM found: a 64th of it, between 128 KB and 2 MB.

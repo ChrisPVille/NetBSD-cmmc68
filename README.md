@@ -150,6 +150,12 @@ one kernel are then the same file) and the kernel tells its pool it is
 full from a few words of system state, as it did before: that keeps
 programs from waiting for entropy and is worth nothing as a secret.
 
+The kernel takes no entropy samples from disks, tapes or terminals
+(`options RND_NO_COLLECT_DEVICES`; they cost a third of a second once a
+minute and count for nothing), so the seed is all the pool has until
+something is written to `/dev/random` or a card with a generator
+exists.
+
 `mkmram.py` reads the layout from `cmmc68_mem.h` and the section
 boundaries from the kernel ELF. It fills in the bootloader header
 (sizes, default root, flags, checksums of the kernel and the initrd)
@@ -1692,6 +1698,7 @@ small and unlikely to conflict.
 | `sys/ufs/ffs/ffs_inode.c` | `ffs_indirtrunc()` passes over the pointers of an indirect block that are not set in a loop of its own and works out the logical block number only for those that are set. | Optional (speed): the loop as it was does 64-bit arithmetic in every pass, 440 cycles each on an MC68010 at `-Os`. A 100 KB file has one indirect block with one pointer set of 2048, and removing the file, or renaming another over it, spent 900,000 cycles there: `unlink` 2,460,000 → 1,620,000, `rename` over it 3,090,000 → 2,340,000. |
 | `sys/uvm/uvm_pdaemon.c` | The page daemon frees a file page that is known to be clean by itself (out of the pmaps, `uvm_pagefree()`), as it does a clean anonymous page, instead of calling the pager for it. `UVMPD_FREETARG_SHIFT` (`options UVMPD_FREETARG_SHIFT=0` in the config; 2 without it, as upstream) is how many times the free target a scan frees up to. | Optional (speed): one `pgo_put` call for one clean page went through all of `genfs_putpages()`, about 50,000 cycles a page, and a scan freed pages until there were four times the target: 136 pages here, a second in which nothing else ran. Taking 300 pages of memory with the page cache full: longest wait 1,080 ms → 60 to 140 ms, 4.2 s → 2.9 s in all. |
 | `sys/kern/subr_cpu.c` | `cpu_count_sync()` copies the one processor's counts on a kernel without `MULTIPROCESSOR` instead of summing them. | Optional (speed): summing sixty 64-bit counters is 5,300 cycles, and the page daemon asks once for every page it looks at. |
+| `sys/kern/kern_entropy.c` | `RND_NO_COLLECT_DEVICES` (`options` in the config): `rnd_attach_source()` attaches every source but those of type unknown (seeds, `/dev/random`) and hardware generators with collection off, as upstream does for network devices. | Optional (speed): a sample per disk transfer meant a Keccak permutation (36 ms) every dozen transfers and, once a minute, gathering them and reseeding every generator (320 ms), for samples that are credited no entropy. 1.8% of kernel time under file system work, 0.07% without. `rndctl -c` turns a source on again. |
 | `sys/kern/kern_physio.c` | `physio()` looks again for a piece that ended short after it has waited for the pieces under way, before it starts the next. | A raw read longer than `MAXPHYS` goes in pieces. From a tape, a record shorter than the first piece ended that piece short, and the next piece was started all the same and read the next record into the same `read()`: `tar` reads 32256 bytes to find a tape's record length, 16 KB is `MAXPHYS` here, and it took two 10 KB records for one of 20 KB and lost its place. With 64 KB of `MAXPHYS` no program asks for more than one piece, which is why other ports don't see it. |
 | `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
 | `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |
