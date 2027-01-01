@@ -13,7 +13,9 @@
  *     0x780000  residual MRAM (given to UVM by the kernel)
  *
  * Boot steps:
- *   1. DUART channel A at 38400 8N1, banner.
+ *   1. Find the serial card by its identifier (the first one, by
+ *      rising address, is the console's); channel A at 38400 8N1,
+ *      banner.
  *   2. Validate the NetBSD MRAM descriptor in the header and (if the
  *      builder recorded them) the kernel and initrd checksums.  A bad
  *      kernel stops the boot; a bad initrd is reported.
@@ -44,7 +46,8 @@
  * Hardware:
  *   MC68010, 24-bit address bus, the MMU card of include/mmu.h
  *   Entry: a long word, flags << 16 | page number (PA27-PA12)
- *   Flags: REF(7) MOD(6) EX(3) RW(2) U(1) M(0)
+ *   Flags: EX(3) RW(2) U(1) M(0); the card keeps no Referenced and
+ *   no Modified, and the other four bits are the kernel's to use
  *
  * NOTE: in m68k gas '|' starts a comment, so constant expressions below
  * combine bits with '+' rather than '|'.
@@ -57,24 +60,25 @@
  * executed gets it: the kernel's text and the monitor, whose MFP
  * interrupt handlers stay in use under the kernel and which has code
  * in its SRAM as well as its ROM.  None has U: these are the kernel's.
- * REF and MOD are set to begin with (the card would set them at the
- * first cycle; the kernel does not ask about these pages).
  */
-#define	PTE_SRX		0x00890000	/* REF+EX+M: read/execute */
-#define	PTE_SRW		0x00C50000	/* REF+MOD+RW+M: read/write */
-#define	PTE_SRWX	0x00CD0000	/* REF+MOD+EX+RW+M */
+#define	PTE_SRX		0x00090000	/* EX+M: read/execute */
+#define	PTE_SRW		0x00050000	/* RW+M: read/write */
+#define	PTE_SRWX	0x000D0000	/* EX+RW+M */
 #define	MON_ROM_VPN	(CMMC68_MON_ROM_PA >> 12)
 #define	MON_SRAM_VPN	(CMMC68_MON_SRAM_PA >> 12)
 
-/* DUART channel A registers (odd bytes) */
-#define	DU_MRA		(CMMC68_DUART_PA + 0x01)
-#define	DU_SRA		(CMMC68_DUART_PA + 0x03)	/* read: status */
-#define	DU_CSRA		(CMMC68_DUART_PA + 0x03)	/* write: clock select */
-#define	DU_CRA		(CMMC68_DUART_PA + 0x05)
-#define	DU_RHRA		(CMMC68_DUART_PA + 0x07)	/* read: RX holding */
-#define	DU_THRA		(CMMC68_DUART_PA + 0x07)	/* write: TX holding */
-#define	DU_ACR		(CMMC68_DUART_PA + 0x09)
-#define	DU_IMR		(CMMC68_DUART_PA + 0x0B)
+/*
+ * DUART channel A registers (odd bytes), from the card's base in %a4.
+ * The serial card is in any 4 KB slot and is found by its identifier.
+ */
+#define	DU_MRA		0x01(%a4)
+#define	DU_SRA		0x03(%a4)	/* read: status */
+#define	DU_CSRA		0x03(%a4)	/* write: clock select */
+#define	DU_CRA		0x05(%a4)
+#define	DU_RHRA		0x07(%a4)	/* read: RX holding */
+#define	DU_THRA		0x07(%a4)	/* write: TX holding */
+#define	DU_ACR		0x09(%a4)
+#define	DU_IMR		0x0B(%a4)
 
 /*
  * Scratch variables live at a fixed SRAM address just below the boot
@@ -88,6 +92,8 @@
 #define	V_TEXTPG	12
 #define	V_DATAPG	14
 #define	V_KPPN		16
+/* A copy of the vector table while the slots are read (find_serial) */
+#define	VECS_PA		(VARS_PA + 0x400)
 
 #define	PTW(vpn)	(CMMC68_MMU_PTW + (vpn) * 4)
 
@@ -161,6 +167,7 @@ img_name:
  * Register use in the main path:
  *   %a6  image base PA          %d7  boot flags
  *   %a5  scratch variables (VARS_PA, SRAM)
+ *   %a4  the serial card (the console)
  * ====================================================================== */
 .section .text, "ax"
 code_start:
@@ -194,6 +201,38 @@ code_start:
 1:  move.l  (%a0)+, (%a1)+
     dbra    %d0, 1b
 2:
+
+    /*
+     * ---- The serial card: the first 4 KB slot, by rising address,
+     * whose last byte is the serial card's identifier.  A slot with no
+     * card ends in a bus error, which for the length of this search
+     * goes to probe_berr: the vector table is copied to SRAM (whatever
+     * loaded us keeps its other vectors; the monitor's MFP interrupts
+     * at level 7 among them) and the copy's bus error vector changed.
+     * With no serial card there is nowhere to say so: stop. ----
+     */
+    movec   %vbr, %d5
+    movea.l %d5, %a0
+    movea.l #VECS_PA, %a1
+    move.w  #255, %d0
+1:  move.l  (%a0)+, (%a1)+
+    dbra    %d0, 1b
+    lea     probe_berr(%pc), %a0
+    move.l  %a0, VECS_PA + 8
+    move.l  #VECS_PA, %d0
+    movec   %d0, %vbr
+    movea.l %sp, %a3                        /* probe_berr puts it back */
+    movea.l #CMMC68_SLOT_4K_PA, %a4
+    moveq   #CMMC68_NSLOTS_4K - 1, %d1
+2:  lea     3f(%pc), %a2                    /* where a bus error goes on */
+    cmp.b   #CMMC68_ID_SERIAL, 0xFFF(%a4)
+    beq.s   4f
+3:  lea     0x1000(%a4), %a4
+    dbra    %d1, 2b
+    movec   %d5, %vbr
+5:  stop    #0x2700                         /* no serial card */
+    bra.s   5b
+4:  movec   %d5, %vbr
 
     /* DUART channel A: 38400 8N1, polled */
     move.b  #0x10, DU_CRA                   /* reset MR pointer */
@@ -541,6 +580,14 @@ err_stop:
     bra.s   .Lspin
 
 /* ----------------------------------------------------------------------
+ * probe_berr — a bus error while the slots are read for the serial card: nothing is in the
+ * slot.  Drop the exception frame and go on at (%a2).
+ * ---------------------------------------------------------------------- */
+probe_berr:
+    movea.l %a3, %sp
+    jmp     (%a2)
+
+/* ----------------------------------------------------------------------
  * puts — print NUL-terminated string at (%a0).  Clobbers %a0.
  * ---------------------------------------------------------------------- */
 puts:
@@ -561,7 +608,7 @@ puts:
  * Strings
  * ---------------------------------------------------------------------- */
 str_banner:
-    .ascii  "\r\nCMMC-68 MRAM Bootloader v1.1\r\n\0"
+    .ascii  "\r\nCMMC-68 MRAM Bootloader v1.2\r\n\0"
 str_sum:
     .ascii  "Kernel: checksum \0"
 str_ok:

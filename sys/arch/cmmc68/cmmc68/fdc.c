@@ -37,10 +37,12 @@
  * cabled to) none of that: MODE bit DMAEN passes the WD2793's data
  * requests to the MC68450, which moves the bytes between the data
  * register and the card's buffer while the process sleeps, interrupts
- * on.  A disk read is a single-address transfer, one bus cycle a byte
- * (card revision F: MODE bit DMARD); a disk write is dual address, two
- * cycles through the data register, until the memory cards drive one
- * byte lane in a read (hw/TODO.md SYS-8 in the hardware repository).  All the sectors that a request has on a track then go in one
+ * on.  Both directions are single-address transfers, one bus cycle a
+ * byte (card revision F): a disk read with MODE bit DMARD, a disk
+ * write with the card's READY on PCL holding the cycle until the
+ * WD2793 has the byte.  (A write needs memory cards that drive one
+ * byte lane in a byte read, hw/TODO.md SYS-8 in the hardware
+ * repository.)  All the sectors that a request has on a track then go in one
  * command (the m flag), which the driver ends when the channel has
  * moved the last byte (fdc_dmadone()); a track is one command too.
  * The way above stays for a machine without the DMA card and for one
@@ -76,8 +78,6 @@
  *   fdc: 0x01	jumper J9 is set 2-3: the driver, not the WD2793's TG43
  *		output, drives LOW CURRENT (CTRL bit 6)
  *	  0x02	do not use the DMA card
- *	  0x04	disk reads by dual-address DMA too (a DMA link that
- *		carries the request only, without ACK)
  *	  0x30	the DMA channel that J10 is cabled to, 0 to 3
  *   fd:  0x03	step rate, 0-3 for 3/6/10/15 ms (3 ms suits a QumeTrak
  *		242, 10 ms a Shugart SA800)
@@ -233,7 +233,6 @@ struct fdc_softc {
 	int	sc_flags;
 #define	FDCF_LOWCUR	0x01		/* J9 2-3: CTRL bit 6 is LOW CURRENT */
 #define	FDCF_NODMA	0x02		/* J10 is not cabled to the DMA card */
-#define	FDCF_RD_DUAL	0x04		/* J10 has no ACK: reads dual address */
 #define	FDCF_DMACHAN(f)	(((f) >> 4) & 3) /* the port it is cabled to */
 	kmutex_t sc_mtx;		/* what the interrupt, the idle
 					   timer and the thread share */
@@ -702,9 +701,10 @@ fdc_xfer_pio(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
  * The DMA card.  J10 of this card carries the WD2793's DRQ, while MODE
  * DMAEN is set, to the REQ line of one of that card's ports, and the
  * MC68450 answers each request by moving a byte between the WD2793
- * and memory: a disk read in one bus cycle of its own, in which its
- * acknowledge makes the card put the byte on the bus, a disk write in
- * two, through the data register.  The CPU
+ * and memory in one bus cycle of its own at the memory address: its
+ * acknowledge makes the card put the byte on the bus (a disk read) or
+ * take it from there (a disk write, where the card holds the cycle
+ * with READY until the WD2793 has it).  The CPU
  * has no part in it, so interrupts stay on and the process sleeps
  * until the WD2793's interrupt says that the command is over.
  *
@@ -755,10 +755,16 @@ fdc_dmaerror(void *arg)
 	return 1;
 }
 
-/* How the MC68450 is to treat the card: both cycle steal, 8 bits */
-#define	FDC_DCR_DUAL	(DMAC_DCR_XRM_CSWOH | DMAC_DCR_OTYP_EASYNC | \
+/*
+ * How the MC68450 is to treat the card (docs/FLOPPY.md section 8):
+ * cycle steal, 8 bits, single address.  A disk read is a device with
+ * ACK (0xA0); a disk write one with ACK and READY (0xB0).  Not the
+ * other way round: a read would wait for a READY that never comes, and
+ * a write would end before the WD2793 has taken the byte.
+ */
+#define	FDC_DCR_READ	(DMAC_DCR_XRM_CSWOH | DMAC_DCR_OTYP_IA | \
 			 DMAC_DCR_OPS_8BIT | DMAC_DCR_PCL_STATUS)
-#define	FDC_DCR_SINGLE	(DMAC_DCR_XRM_CSWOH | DMAC_DCR_OTYP_IA | \
+#define	FDC_DCR_WRITE	(DMAC_DCR_XRM_CSWOH | DMAC_DCR_OTYP_IAR | \
 			 DMAC_DCR_OPS_8BIT | DMAC_DCR_PCL_STATUS)
 
 /*
@@ -777,7 +783,7 @@ fdc_dma_setup(struct fdc_softc *sc)
 	if (sc->sc_dmachan == NULL)
 		sc->sc_dmachan = dmac_alloc_channel(
 		    FDCF_DMACHAN(sc->sc_flags), "fdc",
-		    fdc_dmadone, sc, fdc_dmaerror, sc, FDC_DCR_DUAL,
+		    fdc_dmadone, sc, fdc_dmaerror, sc, FDC_DCR_READ,
 		    DMAC_OCR_SIZE_BYTE | DMAC_OCR_REQG_EXTERNAL);
 	if (sc->sc_dmachan == NULL)
 		return;
@@ -811,10 +817,8 @@ fdc_dma_report(struct fdc_softc *sc)
 {
 
 	if (sc->sc_dma)
-		aprint_normal_dev(sc->sc_dev, "data by DMA, channel %d "
-		    "(read: %s address, write: dual address)\n",
-		    sc->sc_dmachan->ch_channel,
-		    (sc->sc_flags & FDCF_RD_DUAL) != 0 ? "dual" : "single");
+		aprint_normal_dev(sc->sc_dev, "data by DMA, channel %d\n",
+		    sc->sc_dmachan->ch_channel);
 	else
 		aprint_normal_dev(sc->sc_dev, "data by programmed I/O\n");
 }
@@ -831,7 +835,6 @@ fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 	struct dmac_softc *dmac = sc->sc_dmachan->ch_softc;
 	struct dmac_dma_xfer *xf;
 	const bool writing = (flags & XF_WRITE) != 0;
-	const bool single = !writing && (sc->sc_flags & FDCF_RD_DUAL) == 0;
 	const u_int offset = buf - sc->sc_buf;
 	const int ticks = mstohz(((flags & XF_TRACK) != 0 ?
 	    FDC_INDEX_US : FDC_FIND_US) / 1000) + 1;
@@ -844,7 +847,7 @@ fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 
 	bus_dmamap_sync(t, sc->sc_dmamap, offset, len,
 	    writing ? BUS_DMASYNC_PREWRITE : BUS_DMASYNC_PREREAD);
-	dmac_set_dcr(sc->sc_dmachan, single ? FDC_DCR_SINGLE : FDC_DCR_DUAL);
+	dmac_set_dcr(sc->sc_dmachan, writing ? FDC_DCR_WRITE : FDC_DCR_READ);
 	xf = dmac_prepare_xfer(sc->sc_dmachan, t, sc->sc_dmamap,
 	    writing ? DMAC_OCR_DIR_MTD : DMAC_OCR_DIR_DTM,
 	    DMAC_SCR_MAC_COUNT_UP | DMAC_SCR_DAC_NO_COUNT,
@@ -870,7 +873,7 @@ fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 	 */
 	dmac_start_xfer_offset(dmac, xf, offset, len);
 	r[FDC_WDCMD] = cmd;
-	if (single) {
+	if (!writing) {
 		/*
 		 * Not before the command: DMARD takes the WD2793's
 		 * register address away.  The first DRQ is at the
@@ -907,13 +910,13 @@ fdc_xfer_dma(struct fdc_softc *sc, uint8_t cmd, uint8_t *buf, size_t len,
 		return wd;
 
 	/*
-	 * In a single-address read the card takes every byte from the
+	 * In a disk read the card takes every byte from the
 	 * WD2793 itself, so that never sees one lost: the channel's
 	 * count says it (the check below), and a sector that was found
 	 * with no byte moved is what "lost data" is otherwise.
 	 */
 	if (resid == len && ((wd & WDS_LOSTDATA) != 0 ||
-	    (single && (wd & (WDS_NOTREADY | WDS_RNF)) == 0))) {
+	    (!writing && (wd & (WDS_NOTREADY | WDS_RNF)) == 0))) {
 		/*
 		 * The WD2793 asked and nobody came.  Twice running
 		 * means that its requests do not get to the MC68450.

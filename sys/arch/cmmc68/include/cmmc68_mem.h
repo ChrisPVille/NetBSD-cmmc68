@@ -6,7 +6,7 @@
  * This header is shared by:
  *   - the kernel (C and locore assembly, via <machine/cmmc68_mem.h>)
  *   - the bootloader (stand/boot/boot.S, via a relative #include)
- *   - the MRAM image builder (stand/mkmram.sh parses the MRAM_* and
+ *   - the MRAM image builder (stand/mkmram.py parses the MRAM_* and
  *     BH_* lines below with a simple "#define NAME value" scanner, so keep
  *     those as plain hexadecimal literals on one line each)
  *
@@ -117,13 +117,6 @@
 #define	CMMC68_ID_ETHERNET	0x08	/* Am7990 */
 #define	CMMC68_ID_RTC		0x09
 #define	CMMC68_ID_MMU		0x0A	/* at CMMC68_MMU_IDENT only */
-/*
- * The three cards that have no identifier yet, at the one address each
- * is looked for.  One serial card only until it has one.
- */
-#define	CMMC68_FPU_PA		0xFD6000	/* MC68882 CIRs, alone in their page */
-#define	CMMC68_DUART_PA		0xFD9000
-#define	CMMC68_PIT_PA		0xFDA000	/* docs/card_map.ods */
 
 /* ------------------------------------------------------------------ */
 /*

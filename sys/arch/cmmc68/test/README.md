@@ -26,7 +26,7 @@ which shows up in the kernel's `panic: init died (signal 0, exit N)`.
 | `netboottest.py` | The monitor's `boot net` loads the image by BOOTP and TFTP and NetBSD comes up. See "Network boot test" below |
 | `montest.py` | The ROM monitor's debugger on a running NetBSD: boots over the network through the monitor, then stops the machine with Ctrl-C on the monitor's console, once idle in the kernel and once in a process. Each time the monitor must report the MMU as the kernel set it (it finds that out from the card), give a backtrace with the calls disassembled (the kernel's text is in MMU context 1 only, a process in its own context), show the text with `st:` and no page in context 0, leave no mark of a breakpoint in the page's entry, and NetBSD must answer after `go` |
 | `pagetest.py` | Paging: the full root image with 3 MB of RAM and a SCSI disk to swap on. `awk` builds an array larger than the RAM and reads every element twice, twice over; the sum must be right, pages must have gone to swap and come back, and the pmap must have taken its own faults for Referenced and Modified (the card keeps neither; `KERNEL` names the kernel's ELF file for the counter's address). The only test in which the page daemon runs |
-| `ttytest.py` | Serial output on the full root image: 300 numbered lines and a 6000-character block arrive whole and in order, with and without output processing; Ctrl-S stops the output and Ctrl-Q lets it go on with nothing lost; Ctrl-C flushes it. For the driver's transmit path, which sends from the tty's queue in the interrupt |
+| `ttytest.py` | Serial output on the full root image: 300 numbered lines and a 6000-character block arrive whole and in order, with and without output processing; Ctrl-S stops the output and Ctrl-Q lets it go on with nothing lost; Ctrl-C flushes it. For the driver's transmit path, which sends from the tty's queue in the interrupt It runs the emulator with `-realtime`: the stop and flush steps send a key while the machine prints, and at the emulator's full speed everything is out before the key arrives |
 | `scsitest.py` | SCSI test on the full root image, with the emulator's SCSI card, disks, a CD-ROM drive and a tape drive. See "SCSI test" below |
 | `nettest.py` | Serial networking test on the full root image: loopback, dialling a simulated AT modem with `chat`, `tip`, PPP and SLIP against a peer in the script. See "Network test" below |
 | `fdtest.py` | Floppy disk test on the full root image, with the emulator's floppy card and disk images: formats, raw and file system data, and the timing the driver owes the drive. See "Floppy disk test" below |
@@ -52,7 +52,12 @@ EXIT_ON='init died' ./emu_run.py /tmp/cp/cmmc68-mram.bin 200
 
 `emu_run.py image seconds ['regex=>reply' ...]`. Environment variables:
 
-- `SIM`: emulator binary (default `~/git/cmmc-68/emu/cmmc-68/build/sim`)
+- `SIM`: emulator binary (default `~/git/cmmc-68/emu/cmmc-68/build/sim`).
+  `emu_run.py` passes the emulator no options of its own; a two-line
+  script that adds some and is named here does, for example
+  `-slot pit=FDC000 -slot fpu=FDE000 -slot duart=FD1000` to see the
+  cards found in other slots (`tctest.c`, `fputest.c`, `copytest.c`
+  and `mmutest.c` pass that way, 2027-01-01)
 - `EMULOG`: the `-log` categories (default `serial`; `mmu` is far too
   slow to use)
 - `DUMP_AT=s` and `DUMP_EVERY=s`: send SIGUSR2 to dump the CPU state.
@@ -164,20 +169,17 @@ is itself the far end of one other serial line of the machine:
 | slip | `ifconfig sl0 create`, `slattach`, `ifconfig`, three pings | ICMP echo replies in SLIP framing |
 
 The line is `ttyd2`, the first channel of a second serial card, when
-the emulator has one, which it shows by announcing a `DUART2 Channel A`
-PTY. The emulator in the hardware repository has one DUART; there the
+the emulator has one (`SIMARGS=-duart2`), which it shows by announcing
+a `DUART2 Channel A` PTY. Without it the
 test uses `ttyd1` and stops the getty that runs on it. SLIP is last
 because `slattach` leaves the line in the SLIP discipline for as long
 as anything has it open, and on `ttyd1` the stopped getty does.
 
-All five steps pass on both lines (2026-12-21). A ping takes about
+All five steps pass on both lines (2027-01-01, the second card found
+by its identifier; also with the first card in another slot,
+`SIMARGS="-duart2 -slot duart=FD2000"`). A ping takes about
 220 ms over SLIP and 330 ms over PPP at 38400 baud in the emulator,
 which polls its PTYs; the 84-byte packet alone is 22 ms each way.
-
-The second serial card was tested with a copy of the emulator that had
-a second DUART at an address from the environment. The kernel no longer
-looks for a second card (the PI/T and the SCSI card are at two of its
-addresses), so the test runs on `ttyd1` until it does again.
 
 Notes:
 
@@ -278,6 +280,13 @@ machine without the PI/T card, whose clock is then `duart0`'s timer;
 `scsitest.py`, `ethtest.py` and `fdtest.py` pass that way, also
 together with `-dmac none` (2026-12-28). `tctest.c` needs the PI/T.
 
+The SCSI and floppy drivers move data out of memory by single-address
+DMA, which needs memory cards that drive one byte lane in a byte read
+(`hw/TODO.md` SYS-8 in the hardware repository). The emulator's memory
+cards are those since 2027-01-01; an emulator built before that writes
+wrong data and says `VIOLATION`, at the tests' `model` and `timing`
+steps.
+
 The emulator's DMA card is revision I, with the page map and page flags:
 `dmac0` says "page map" as it attaches and moves every transfer as one
 block through its windows. `SIMARGS="-dmac c"` (`FDARGS` for `fdtest.py`)
@@ -343,7 +352,8 @@ without it (`pio:`, the emulator's `-dmac none`).
 driver still waits 50: the test must then fail at "timing", which is
 how to check that the emulator is watching.
 
-All seventeen steps pass (2026-12-22). The test takes a minute.
+All seventeen steps pass (2027-01-01, disk writes by single-address
+DMA for the first time). The test takes a minute.
 Without DMA one sector read in twenty is read twice (see `fdc.c`);
 the "timing" line says how many bytes that was. With DMA it says how
 many blocks the channel moved and how many commands for several

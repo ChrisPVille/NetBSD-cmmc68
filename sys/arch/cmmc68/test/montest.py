@@ -18,6 +18,7 @@ a backtrace, a disassembly, and "go"; NetBSD must then still answer.
 
 Environment: SIM (emulator binary), MONITOR (monitor.bin), VERBOSE=1.
 """
+import termios
 import os
 import re
 import select
@@ -64,7 +65,7 @@ def main():
                 if m and key not in fds:
                     fds[key] = os.open(m.group(1).decode(),
                                        os.O_RDWR | os.O_NOCTTY)
-                    tty.setraw(fds[key])
+                    tty.setraw(fds[key], termios.TCSANOW)
         if len(fds) < 2:
             sys.exit("no PTYs from the emulator:\n"
                      + out.decode(errors="replace"))

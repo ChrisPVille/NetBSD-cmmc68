@@ -40,7 +40,10 @@ def lines_ok(text):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    m = nettest.Machine(sys.argv[1])
+    # -realtime: the stop and flush steps send a key while the machine
+    # is printing, and the emulator at full speed has printed it all by
+    # the time the key is there
+    m = nettest.Machine(sys.argv[1], ["-realtime"])
     ok = True
 
     def step(name, good, note=""):

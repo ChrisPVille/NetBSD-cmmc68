@@ -61,6 +61,7 @@ bool	cmmc68_pmap_remove_all(struct pmap *);
 struct lwp;
 struct frame;
 extern struct lwp *fpu_lwp;
+extern paddr_t fpu_pa;		/* the FPU card's page (fpu_periph.c) */
 void	pmap_fpu_grant(void);
 void	pmap_fpu_revoke(void);
 bool	pmap_fpu_granted(void);

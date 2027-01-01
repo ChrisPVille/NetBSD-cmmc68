@@ -9,8 +9,9 @@
  * straight to the 68882's coprocessor interface registers (CIRs).  The
  * kernel's only job is to make that safe between processes:
  *
- *   - The CIRs sit alone in the 4 KB page at CMMC68_FPU_PA, in the
- *     kernel's I/O space, where the kernel uses them.  A process has
+ *   - The CIRs sit alone in the 4 KB page of the card's slot (fpu_pa;
+ *     mainbus finds the card by its identifier), in the kernel's I/O
+ *     space, where the kernel uses them.  A process has
  *     its own 16 MB and sees that page at CMMC68_FPU_UVA, the page
  *     above its address space, and only while it is the context of
  *     the LWP that owns the 68882 (pmap_fpu_grant()).
@@ -59,11 +60,14 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <m68k/m68k.h>
 
-#define	FP882_BASE	CMMC68_FPU_PA
+/* The card's slot: set when it attaches, and what pmap_fpu_grant() maps */
+paddr_t	fpu_pa;
+
+#define	FP882_BASE	fpu_pa
 #include <arch/cmmc68/fp882/fp882reg.h>
 
-#define	CIR16(o)	(*(volatile uint16_t *)(CMMC68_FPU_PA + (o)))
-#define	CIR32(o)	(*(volatile uint32_t *)(CMMC68_FPU_PA + (o)))
+#define	CIR16(o)	(*(volatile uint16_t *)(fpu_pa + (o)))
+#define	CIR32(o)	(*(volatile uint32_t *)(fpu_pa + (o)))
 
 /* Polls before giving up on a 68882 that stays busy */
 #define	FPU_SPIN	100000
@@ -371,10 +375,12 @@ fpu_match(device_t parent, cfdata_t cf, void *aux)
 static void
 fpu_attach(device_t parent, device_t self, void *aux)
 {
+	struct mainbus_attach_args *ma = aux;
 	const char *name;
 	int type;
 
 	fpu_attached = 1;
+	fpu_pa = ma->ma_pa;
 
 	/*
 	 * Reset it, run one instruction so that it is idle rather than in

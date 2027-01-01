@@ -11,13 +11,13 @@
  *
  * - By the DMA card, when there is one that works and its port
  *   (ESP_DMACHAN, or the one in the configuration flags) is free: the
- *   card's J10 is cabled to that port.  Data in is a single-address
- *   transfer, one bus cycle a byte.  Data out is dual address through
- *   the card's DMA port at 0x21, two cycles a byte, because the memory
- *   cards drive both byte lanes in a read and the byte of an even
- *   address would collide with them on its way to an 8-bit device
- *   (hw/TODO.md SYS-8 in the hardware repository).  Flag 0x04 says the
- *   memory cards are fixed and data out may be single address too.
+ *   card's J10 is cabled to that port.  Both directions are
+ *   single-address transfers, one bus cycle a byte: the card is not
+ *   addressed, it takes the byte from the bus or puts it there on the
+ *   MC68450's ACK.  (Data out needs memory cards that drive one byte
+ *   lane in a byte read, hw/TODO.md SYS-8 in the hardware repository:
+ *   with the older ones the byte of an even address collides on its
+ *   way to an 8-bit device.)
  *   A buffer whose pages are not adjacent in memory is a table of
  *   blocks for the MC68450 (array chaining), up to ESP_NSEGS of them;
  *   a transfer of more is cut there, and the chip driver asks again
@@ -28,7 +28,7 @@
  *   when the request is there as the transfer starts, else within
  *   two seconds (esp_watch()).
  *
- * - By the CPU, a byte at a time through the same port, when DREQ in
+ * - By the CPU, a byte at a time through the card's port at 0x21, when DREQ in
  *   the card's STATUS says the chip wants one, until the chip's
  *   interrupt.  That is done where the chip driver starts the
  *   transfer, with interrupts from disks off.
@@ -39,7 +39,6 @@
  * Configuration flags (in the low byte; the chip driver has the rest):
  *	0x01	no DMA: every byte by the CPU
  *	0x02	DMA port in bits 4-5 instead of ESP_DMACHAN
- *	0x04	data out by single-address DMA too
  */
 
 #include <sys/cdefs.h>
@@ -74,7 +73,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	ESPF_NODMA	0x01
 #define	ESPF_DMACHAN_P	0x02
 #define	ESPF_DMACHAN(f)	(((f) >> 4) & 3)
-#define	ESPF_OUT_SINGLE	0x04
 #define	ESPF_MASK	0xff		/* ours, of cf_flags */
 
 /* Blocks of memory in one transfer by DMA (at most DMAC_MAPSIZE) */
@@ -296,7 +294,7 @@ esp_dma_attach(device_t self)
 		    (flags & ESPF_DMACHAN_P) ? ESPF_DMACHAN(flags) :
 		    ESP_DMACHAN, "esp",
 		    esp_dmadone, esc, esp_dmaerror, esc,
-		    DMAC_DCR_XRM_BURST | DMAC_DCR_OTYP_EASYNC |
+		    DMAC_DCR_XRM_BURST | DMAC_DCR_OTYP_IA |
 		    DMAC_DCR_OPS_8BIT | DMAC_DCR_PCL_STATUS,
 		    DMAC_OCR_SIZE_BYTE | DMAC_OCR_REQG_EXTERNAL);
 		if (chan != NULL && bus_dmamap_create(&cmmc68_bus_dma_tag,
@@ -311,9 +309,8 @@ esp_dma_attach(device_t self)
 	esc->sc_dmachan = chan;
 	splx(s);
 	if (chan != NULL)
-		aprint_normal_dev(self, "data by DMA, channel %d "
-		    "(out: %s address)\n", chan->ch_channel,
-		    (flags & ESPF_OUT_SINGLE) ? "single" : "dual");
+		aprint_normal_dev(self, "data by DMA, channel %d\n",
+		    chan->ch_channel);
 	else
 		aprint_normal_dev(self, "data by programmed I/O\n");
 }
@@ -509,11 +506,8 @@ esp_dma_setup(struct ncr53c9x_softc *sc, uint8_t **addr, size_t *len,
 
 #if NDMAC > 0
 	if (esc->sc_dmachan != NULL && !esc->sc_nolink && *dmasize > 0) {
-		const int flags = device_cfdata(sc->sc_dev)->cf_flags;
 		struct dmac_channel_stat *chan = esc->sc_dmachan;
 		const bus_dma_tag_t t = &cmmc68_bus_dma_tag;
-		const bool single = datain ||
-		    (flags & ESPF_OUT_SINGLE) != 0;
 		size_t run;
 
 		run = esp_run((vaddr_t)*addr, *dmasize);
@@ -529,13 +523,11 @@ esp_dma_setup(struct ncr53c9x_softc *sc, uint8_t **addr, size_t *len,
 			bus_dmamap_sync(t, esc->sc_dmamap, 0, run, datain ?
 			    BUS_DMASYNC_PREREAD : BUS_DMASYNC_PREWRITE);
 			/*
-			 * Single address: the device is not addressed,
-			 * it answers ACK.  Dual: the port at 0x21.
+			 * Single address, in both directions: one bus
+			 * cycle a byte, at the memory address.  The card
+			 * is not addressed, it answers ACK; the device
+			 * address is not used.
 			 */
-			dmac_set_dcr(chan, DMAC_DCR_XRM_BURST |
-			    (single ? DMAC_DCR_OTYP_IA :
-			    DMAC_DCR_OTYP_EASYNC) |
-			    DMAC_DCR_OPS_8BIT | DMAC_DCR_PCL_STATUS);
 			(void)dmac_prepare_xfer(chan, t, esc->sc_dmamap,
 			    datain ? DMAC_OCR_DIR_DTM : DMAC_OCR_DIR_MTD,
 			    DMAC_SCR_MAC_COUNT_UP | DMAC_SCR_DAC_NO_COUNT,

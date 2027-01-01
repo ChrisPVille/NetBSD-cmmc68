@@ -22,6 +22,7 @@
 #include <uvm/uvm_extern.h>
 #include <uvm/uvm_map.h>
 
+#include <machine/autoconf.h>
 #include <machine/cmmc68_mem.h>
 #include <machine/vmparam.h>
 #include <machine/frame.h>
@@ -45,14 +46,20 @@
  */
 
 /*
- * DUART polled console.  The bootloader has set channel A to
- * CMMC68_CONS_BAUD 8N1 with the transmitter and the receiver on, and
+ * DUART polled console, on the first serial card: mainbus finds it by
+ * its identifier, as the bootloader did.  The bootloader has set
+ * channel A to CMMC68_CONS_BAUD 8N1 with the transmitter and the receiver on, and
  * printed on it; duart_attach() sets both channels up again later.
  */
+volatile uint8_t *cmmc68_cons_regs;	/* the first serial card */
+
 static void
 duart_cnputc(dev_t dev, int c)
 {
-	volatile uint8_t *du = DUART_REGS;
+	volatile uint8_t *du = cmmc68_cons_regs;
+
+	if (du == NULL)
+		return;
 
 	/* Wait for TX ready */
 	while ((du[DU_SRA] & SR_TXRDY) == 0)
@@ -63,8 +70,10 @@ duart_cnputc(dev_t dev, int c)
 static int
 duart_cngetc(dev_t dev)
 {
-	volatile uint8_t *du = DUART_REGS;
+	volatile uint8_t *du = cmmc68_cons_regs;
 
+	if (du == NULL)
+		return -1;
 	/* Wait for RX ready */
 	while ((du[DU_SRA] & SR_RXRDY) == 0)
 		;
@@ -403,6 +412,8 @@ machine_set_model(void)
 void
 consinit(void)
 {
+	cmmc68_cons_regs =
+	    (volatile uint8_t *)mainbus_card_pa(CMMC68_ID_SERIAL);
 	duart_consdev.cn_dev = makedev(14, 0);	/* duart cdevsw, channel A */
 	cn_set_tab(&duart_consdev);
 }

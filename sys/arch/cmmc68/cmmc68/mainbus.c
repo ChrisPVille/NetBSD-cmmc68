@@ -15,8 +15,6 @@
 #include <machine/autoconf.h>
 #include <machine/cpu.h>
 #include <machine/cmmc68_mem.h>
-#include <machine/pitreg.h>
-#include <machine/duartreg.h>
 
 static int mainbus_match(device_t, cfdata_t, void *);
 static void mainbus_attach(device_t, device_t, void *);
@@ -31,33 +29,20 @@ static int mainbus_found;
  * Cards sit in two pools of slots, at addresses their jumpers set:
  * sixteen of 4 KB at 0xFD0000-0xFDFFFF and four of 64 KB at
  * 0xF80000-0xFBFFFF.  A card says what it is with one read-only byte,
- * its identifier, at the last (odd) address of its slot (hw/TODO.md in
- * the hardware repository, SYS-3), and is attached wherever it is
- * found.  Two cards of one kind are units in order of rising address.
- *
- * Three cards have no identifier yet.  They are found as they always
- * were, at one address, when the register named here answers.  A slot
- * taken that way is never read for an identifier: the old card has a
- * register there (register 15 of the MC68681 stops its counter), and
- * what it returns could pass for another card's identifier.  So no
- * other card is found in one of those three slots.  When such a card
- * gets its identifier, its line moves to the second table.  This is
- * what the monitor does too (monitor/src/cards.c).
+ * its identifier, at the last (odd) address of its slot
+ * (docs/SYSTEM_RULES.md in the hardware repository, section 1), and is
+ * attached wherever it is found.  Two cards of one kind are units in
+ * order of rising address.  No card is looked for at a fixed address:
+ * a serial, PI/T or FPU card from before it had an identifier is not
+ * found.
  */
-static const struct {
-	const char *name;
-	paddr_t pa;
-	u_int probe;
-} mainbus_fixed[] = {
-	{ "pit",	CMMC68_PIT_PA,		PIT_TIVR },
-	{ "duart",	CMMC68_DUART_PA,	DU_SRA },
-	{ "fpu",	CMMC68_FPU_PA,		0 },
-};
-
 static const struct {
 	const char *name;
 	uint8_t id;
 } mainbus_ids[] = {
+	{ "duart",	CMMC68_ID_SERIAL },
+	{ "pit",	CMMC68_ID_PIT },
+	{ "fpu",	CMMC68_ID_FPU },
 	{ "snd",	CMMC68_ID_SOUND },
 	{ "dmac",	CMMC68_ID_DMA },
 	{ "fdc",	CMMC68_ID_FLOPPY },
@@ -67,6 +52,7 @@ static const struct {
 
 /* What each slot holds, by rising address: an identifier, or 0 */
 static uint8_t mainbus_slot[CMMC68_NSLOTS];
+static bool mainbus_scanned;
 
 static paddr_t
 mainbus_slot_pa(u_int s)
@@ -81,18 +67,14 @@ mainbus_scan(void)
 {
 	volatile uint8_t *idp;
 	paddr_t pa;
-	u_int s, i;
+	u_int s;
 	uint8_t id;
 
+	if (mainbus_scanned)
+		return;
+	mainbus_scanned = true;
 	for (s = 0; s < CMMC68_NSLOTS; s++) {
 		pa = mainbus_slot_pa(s);
-		for (i = 0; i < __arraycount(mainbus_fixed); i++) {
-			if (mainbus_fixed[i].pa == pa && !badbaddr(
-			    (void *)(pa + mainbus_fixed[i].probe)))
-				break;
-		}
-		if (i < __arraycount(mainbus_fixed))
-			continue;	/* an old card: not read */
 		idp = (volatile uint8_t *)(pa +
 		    (s < CMMC68_NSLOTS_64K ? 0xffff : 0xfff));
 		if (badbaddr(__UNVOLATILE(idp)))
@@ -101,14 +83,26 @@ mainbus_scan(void)
 		if (id == 0xff)
 			continue;	/* a bus that floated */
 		mainbus_slot[s] = id;
-		for (i = 0; i < __arraycount(mainbus_ids); i++) {
-			if (mainbus_ids[i].id == id)
-				break;
-		}
-		if (id != 0 && i == __arraycount(mainbus_ids))
-			aprint_verbose("mainbus0: card with identifier "
-			    "%#x at %#lx, no driver\n", id, (u_long)pa);
 	}
+}
+
+/*
+ * Where the first card with this identifier is, or 0.  consinit() asks
+ * for the serial card with it, long before autoconfiguration: the
+ * slots are read the first time anybody asks (bus errors are caught
+ * from vec_init() on).
+ */
+paddr_t
+mainbus_card_pa(uint8_t id)
+{
+	u_int s;
+
+	mainbus_scan();
+	for (s = 0; s < CMMC68_NSLOTS; s++) {
+		if (mainbus_slot[s] == id)
+			return mainbus_slot_pa(s);
+	}
+	return 0;
 }
 
 /*
@@ -162,6 +156,18 @@ mainbus_attach(device_t parent, device_t self, void *aux)
 	aprint_normal("\n");
 
 	mainbus_scan();
+	for (u_int s = 0; s < CMMC68_NSLOTS; s++) {
+		u_int i;
+
+		for (i = 0; i < __arraycount(mainbus_ids); i++) {
+			if (mainbus_ids[i].id == mainbus_slot[s])
+				break;
+		}
+		if (mainbus_slot[s] != 0 && i == __arraycount(mainbus_ids))
+			aprint_verbose_dev(self, "card with identifier %#x "
+			    "at %#lx, no driver\n", mainbus_slot[s],
+			    (u_long)mainbus_slot_pa(s));
+	}
 	if (mainbus_packed())
 		printf_nolog("%s: ", device_xname(self));
 	config_search(self, NULL, CFARGS(.search = mainbus_search));
@@ -187,14 +193,6 @@ mainbus_search(device_t parent, cfdata_t cf, const int *ldesc, void *aux)
 	bool found = false;
 	u_int i, s;
 
-	for (i = 0; i < __arraycount(mainbus_fixed); i++) {
-		if (strcmp(cf->cf_name, mainbus_fixed[i].name) != 0)
-			continue;
-		if (badbaddr((void *)(mainbus_fixed[i].pa +
-		    mainbus_fixed[i].probe)))
-			continue;
-		found |= mainbus_try(parent, cf, mainbus_fixed[i].pa);
-	}
 	for (i = 0; i < __arraycount(mainbus_ids); i++) {
 		if (strcmp(cf->cf_name, mainbus_ids[i].name) != 0)
 			continue;

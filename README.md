@@ -23,7 +23,7 @@ the emulator's models only.
 |---|---|---|---|
 | CPU, monitor, MMU (28-bit), MRAM, SRAM | | yes | Boot from MRAM, the kernel in place; 16 MB for every process and 15 MB for the kernel; 128 contexts, fork, copy-on-write, no-execute, referenced and modified kept by the pmap |
 | SDRAM | | | 128 MB (or 112 MB) above the first 16 MB, found by the RAM probe |
-| Serial (MC68681) | `duart0`: `ttyd0`, `ttyd1` | yes | Console and a second login at 38400 baud; speed, parity and RTS/CTS per line; SLIP and PPP; the clock when there is no PI/T |
+| Serial (MC68681) | `duart0`: `ttyd0`, `ttyd1`; up to four cards | yes | Console and a second login at 38400 baud; speed, parity and RTS/CTS per line; SLIP and PPP; the clock when there is no PI/T |
 | PI/T (MC68230) | `pit0` | no | The 50 Hz clock, and time in 4 us steps |
 | FPU (MC68881/2) | `fpu0` | no | Programs linked with libfp882; a state for each process |
 | Sound | `snd0` | no | A program maps the card's register page |
@@ -42,11 +42,11 @@ the emulator's models only.
   an `mtree` list of every program's checksum. `sh /etc/rc.test` runs
   the rootfs check at any time.
 - Reboot through the monitor, including after a panic.
-- Autoconfiguration: the serial card, the PI/T and the FPU card are
-  looked for at their addresses; the sound, DMA, floppy, SCSI and
-  Ethernet cards are found in any slot by their identifier byte. A
-  card that is missing leaves its device unattached. Only the serial
-  card is needed.
+- Autoconfiguration: every card is found in any slot by its
+  identifier byte, the serial card (by the bootloader too, for the
+  console), the PI/T and the FPU card included. A card that is
+  missing leaves its device unattached. Only the serial card is
+  needed.
 - The clock is the PI/T's timer, or the serial card's when there is no
   PI/T; see "Clock and Performance" below.
 - IPv4 over a serial line, SLIP (`slattach`) and PPP (`pppd`), with
@@ -82,11 +82,12 @@ the emulator's models only.
   DMA card cannot work with the CPU card as it is drawn (DMA.md
   section 2); the driver finds that out when it attaches and leaves
   the card alone.
-- The root is the read-only image in MRAM. A SCSI disk or a floppy
-  disk can be mounted, but the system does not boot from one, and
-  there is no swap.
-- One serial card only, and no second PI/T or FPU: those three cards
-  have no identifier byte yet, so each is looked for at one address.
+- A serial, PI/T or FPU card as built before it had an identifier
+  byte is not found (with such a serial card the bootloader stops
+  without a word: it has no console). One PI/T and one FPU card are
+  used; of serial cards, four.
+- The system boots from MRAM or from a SCSI disk (the monitor's `boot
+  scsi`), not from a floppy disk: the image is larger than one.
 - The kernel needs the MMU card with the 28-bit physical address
   (`hw/MMU/extended_address_plan.md` in the hardware repository). The
   first MMU card is no longer supported: the bootloader stops with a
@@ -189,7 +190,7 @@ goes through cpp) and `mkmram.py` all read the same file. `vmparam.h`,
 | 0x000000-0x7FFFFF | MRAM 8 MB (non-volatile, 0 ws) | MRAM image, see below |
 | 0x800000-0xBFFFFF | SRAM 4 MB (0 ws) | Kernel .data/.bss, lwp0 u-area, msgbuf; then free pages |
 | 0xFC0000-0xFCFFFF | MMU | Table window 0xFC0000, control register 0xFC4001, identifier 0xFCFFFF. Supervisor cycles only; the card answers them itself, whatever the tables say |
-| 0xFD0000-0xFDFFFF | I/O | Sixteen 4 KB card slots. FPU card 0xFD6000, DUART 0xFD9000 and PIT 0xFDA000 are looked for at those addresses; the DMA, floppy and sound cards are found in any slot by the identifier byte at the end of it (defaults 0xFD4000, 0xFD5000, 0xFD7000). Ethernet cards likewise in the four 64 KB slots at 0xF80000-0xFBFFFF. See `cmmc68/mainbus.c` |
+| 0xFD0000-0xFDFFFF | I/O | Sixteen 4 KB card slots. Every card is found in any slot by the identifier byte at the end of it (as the cards come: DMA 0xFD4000, floppy 0xFD5000, FPU 0xFD6000, sound 0xFD7000, SCSI 0xFD8000, serial 0xFD9000, PI/T 0xFDA000). Ethernet cards likewise in the four 64 KB slots at 0xF80000-0xFBFFFF. See `cmmc68/mainbus.c` |
 | 0xFE0000-0xFEFFFF | Monitor ROM | Cold start at 0xFE0200 |
 | 0xFF0000-0xFFFFBF | Monitor SRAM | Reboot trampoline |
 | 0xFFFFC0-0xFFFFFF | MFP | Monitor's MFP (IRQ7) |
@@ -471,7 +472,9 @@ hardware repository):
 - 128 contexts of 4096 entries, 4 KB pages, a 28-bit physical address
   (256 MB).
 - An entry is a long word: a flag byte and a 16-bit page number.
-  Flags: `REF(7) MOD(6) EX(3) RW(2) U(1) M(0)`. M means mapped.
+  Flags: `EX(3) RW(2) U(1) M(0)`. M means mapped. Bits 4 to 7 are
+  storage: the card keeps what is written there and never looks at
+  it.
 - A supervisor cycle is translated by context 0 if it is a data cycle
   and by context 1 if it is a program cycle, whatever the context
   register holds. A user cycle, and a `moves` with a user function
@@ -484,13 +487,13 @@ hardware repository):
   bootloader gives it to the kernel's text and to the monitor's ROM
   and SRAM (its MFP interrupt handlers stay in use, and it has code in
   its SRAM), nothing else.
-- The card sets REF in an entry on every cycle through it that does
-  not fault and MOD on every such write. It never clears them.
+- The card never writes an entry. It has no Referenced and no
+  Modified bit; the pmap keeps both itself (below).
 - Faults arrive as bus errors. There is no fault register: the
   exception frame has the address, the function code and the
   direction, and the entry says the rest.
-- Control register 0xFC4001 (write-only): bit 7 = enable, bits 0-6 =
-  context. The table of that context is at 0xFC0000, a long word per
+- Control register 0xFC4001 (reads back what was written): bit 7 =
+  enable, bits 0-6 = context. The table of that context is at 0xFC0000, a long word per
   page. The card answers supervisor cycles at 0xFC0000-0xFCFFFF
   itself; they are not translated.
 
@@ -508,8 +511,9 @@ software page tables:
   entry in context 0, and a new process needs no entries copied. A
   context that is free has no valid entry; one that has never been
   used is cleared when it is first allocated.
-- **The window.** The register cannot be read, so the pmap keeps its
-  value. At rest it is the running process's context, which user
+- **The window.** The pmap keeps the register's value in a variable
+  of its own (the register reads back, but the copy is what the rule
+  below is about). At rest it is the running process's context, which user
   cycles and `moves` need. To change another table the pmap points
   the register at it and puts it back; the kernel's own cycles do not
   depend on the register, so this is done with interrupts enabled,
@@ -582,7 +586,9 @@ fault, `test/copytest.c` the copies between the two address spaces.
    MMU off. The `reset` instruction re-enables the overlay, so a kernel
    reboot goes back through the monitor.
 2. **Bootloader** (`stand/boot/boot.S`, 4 KB, PIC, never writes to MRAM):
-   1. Sets the console to 38400 8N1.
+   1. Finds the serial card (the first 4 KB slot, by rising address,
+      with the serial card's identifier) and sets its channel A, the
+      console, to 38400 8N1. Without one it stops.
    2. Validates the header magic and the kernel checksum (0.65 s; a
       bad kernel stops the boot), then the initrd checksum (0.76 s;
       `Initrd: checksum MISMATCH` is a warning, because the rootfs
@@ -614,10 +620,9 @@ fault, `test/copytest.c` the copies between the two address spaces.
 4. **Kernel init**:
    1. `pmap_bootstrap2()` probes for RAM and loads what is free (SRAM
       past the kernel, residual MRAM, any extra RAM) into UVM.
-   2. Autoconfiguration: mainbus looks for the serial card, the PI/T
-      and the FPU card at their addresses, reads the identifier byte
-      of every other slot, and attaches what it found through
-      `config_search`.
+   2. Autoconfiguration: mainbus has read the identifier byte of
+      every slot (for the console, before anything is printed) and
+      attaches what it found through `config_search`.
    3. Mounts md0 from the root image's physical address.
    4. Starts `/sbin/init`.
 5. **Userland**: `/etc/rc` runs `rcinit`, which mounts tmpfs on `/tmp`
@@ -824,8 +829,8 @@ The boot is kept to one 24-line screen. The kernel has no message
 timestamps (`KLOG_NOTIMESTAMP`), prints its banner as three packed lines
 (`cpu_startup_print_banner()`) and lists the devices that work as
 `name@address` in fixed columns, four to a line (`mainbus_note()`, which
-each driver calls at the end of a successful attach; the addresses are
-in the `mainbus_devs` table in `mainbus.c`). A device that is absent or
+each driver calls at the end of a successful attach; the address is
+the slot mainbus found the card in). A device that is absent or
 failed is not listed. `/etc/rc` reports
 its steps on one line as well. The copyright, the kernel's layout and the
 usual line per device go to the message buffer only: see `dmesg`.
@@ -855,16 +860,14 @@ setup in the autoconf softc.
 
 ## Serial Ports
 
-Each serial card is one MC68681 with two channels. The first card is at
-0xFD9000 and has the console (`ttyd0`, the same line as `/dev/console`)
-and `ttyd1`, where `/etc/ttys` runs a second login. The kernel looks
-for this one card only. The driver takes more than one (the second
-would be `duart1` with `ttyd2` and `ttyd3`, and the images have the
-device nodes), and mainbus used to try the three other addresses the
-card's jumper J4 allows; it no longer does, because the SCSI card and
-the PI/T are at two of them now. Further serial cards come back when
-the serial card has an identifier byte, by which the newer cards are
-found in any slot.
+Each serial card is one MC68681 with two channels, found in any 4 KB
+slot by its identifier byte. The first card, by rising address, is
+`duart0` and has the console (`ttyd0`, the same line as
+`/dev/console`) and `ttyd1`, where `/etc/ttys` runs a second login;
+the bootloader finds its console the same way, so the two agree. A
+second card is `duart1` with `ttyd2` and `ttyd3` (the images have the
+device nodes), and so on up to four cards, one interrupt vector each.
+A card from before it had an identifier is not found.
 
 When there is no PI/T card the first serial card's counter/timer is
 the system clock; see "Clock and Performance".
@@ -1152,7 +1155,8 @@ table in `test/PERFORMANCE.md`).
 The 68010 has no coprocessor interface, so the FPU card's MC68881 or MC68882
 ("the 68882" below) is a
 memory-mapped peripheral: its interface registers sit alone in the
-4 KB page at 0xFD6000, which a process sees at 0xFFF000, the page above
+4 KB page of the card's slot (0xFD6000 as the card comes; found by
+its identifier), which a process sees at 0xFFF000, the page above
 its address space. Programs do not trap to use it. libfp882
 (`sys/arch/cmmc68/fp882`, with its own README) replaces the soft-float
 arithmetic and the common libm functions with routines that write
@@ -1202,7 +1206,8 @@ save, not the live registers.
 ## Sound Card
 
 The NES sound card (an FPGA bridging the bus to a 2A03, FDS and VRC6,
-with 512 KB of SRAM for the 6502) is one page at 0xFD7000. It is a
+with 512 KB of SRAM for the 6502) is one page, found by its identifier
+(0xFD7000 as the card comes). It is a
 chiptune player that one program drives directly, so the kernel does
 not model it: `snd0` (`cmmc68/snd.c`) attaches if the card answers, and
 `/dev/snd0` (major 15, mode 600) can be mapped with `mmap(2)`, one page
@@ -1237,8 +1242,8 @@ compared with the model's SRAM. Nothing here has run on the real card.
 ## Floppy Disks
 
 The floppy controller card (`hw/Floppy` and `docs/FLOPPY.md` in the
-hardware repository, revision D) is a WD2793 at 0xFD5000 with up to
-four 8" drives. `fdc0` (`cmmc68/fdc.c`) attaches if the card answers,
+hardware repository, revision F) is a WD2793 with up to
+four 8" drives, found by its identifier (0xFD5000 as the card comes). `fdc0` (`cmmc68/fdc.c`) attaches if the card answers,
 and `fd0` and `fd1` if a drive answers a restore with TRACK 00; a
 drive that is not there costs 0.4 s of boot. The interrupt is level 3,
 vector 0x54.
@@ -1303,17 +1308,18 @@ The `fdc` flags:
 |---|---|
 | `0x01` | jumper J9 is set 2-3: the driver drives LOW CURRENT (from track 44 for writes, track 60 for reads) |
 | `0x02` | do not use the DMA card |
-| `0x04` | disk reads by dual-address DMA too, for a DMA link that carries the request only (no ACK) |
 | `0x30` | the port of the DMA card that the DMA link J10 is cabled to, 0 to 3 |
 
 **Data transfer by DMA.** If `dmac0` works and its channel is free,
-the card says `data by DMA` when it attaches. A disk read is a
-single-address transfer, one bus cycle a byte (card revision F: MODE
-bit DMARD, set after the command is written and cleared before the
-CPU touches the WD2793 again; the WD2793 cannot report a lost byte
-then, the channel's count does). A disk write is dual address, two
-cycles through the data register, until the memory cards drive one
-byte lane in a read (`hw/TODO.md`, SYS-8). For a read, write or
+the card says `data by DMA` when it attaches. Both directions are
+single-address transfers, one bus cycle a byte (card revision F). A
+disk read has MODE bit DMARD, set after the command is written and
+cleared before the CPU touches the WD2793 again; the WD2793 cannot
+report a lost byte then, the channel's count does. In a disk write
+the card holds the MC68450's cycle with its READY until the WD2793
+has taken the byte. (A write needs memory cards that drive one byte
+lane in a byte read, `hw/TODO.md` SYS-8; until 2027-01-01 it was dual
+address, two cycles through the data register.) For a read, write or
 format the driver starts the channel on the card's buffer (which is
 one piece of physical memory for that), sets MODE DMAEN, gives the
 WD2793 its command and sleeps; the MC68450 answers each data request
@@ -1387,11 +1393,11 @@ card:
 - **Interrupt**: level 3, vector 0x6a.
 - **Data by the DMA card** when `dmac0` works and its port 1 is free
   (the card's J10 is cabled there; `flags 0x02` and bits 4-5 name
-  another). Data in is a single-address transfer, one bus cycle a
-  byte. Data out is dual address through the card's port at 0x21, two
-  cycles a byte, because the memory cards drive both byte lanes in a
-  read (`hw/TODO.md`, SYS-8); `flags 0x04` makes data out single
-  address for memory cards without the fault. A buffer whose pages
+  another). Both directions are single-address transfers, one bus
+  cycle a byte. (Data out needs memory cards that drive one byte lane
+  in a byte read, `hw/TODO.md` SYS-8; until 2027-01-01 it was dual
+  address through the card's port at 0x21, two cycles a byte.) A
+  buffer whose pages
   are not adjacent in memory goes as a table of blocks (array
   chaining), 16 at most. The 53C90A counts the bytes itself and its
   interrupt ends the transfer; the MC68450's own "block done" is
@@ -1424,7 +1430,8 @@ Device nodes in the image: `sd0` and `sd1` (`a`, `c`, and `b` of
 `disklabel`, `newfs`, `fsck_ffs`, `swapctl`, `scsictl`, `mount_cd9660`,
 `eject`, `mt`, `pax` (`tar`, `cpio`), `dump` and `restore`.
 
-The root stays in MRAM for now; a disk is for data and swap:
+With the root in MRAM a disk is for data and swap (the root on a disk
+is "Root on a SCSI disk" above):
 
 ```
 disklabel -i -r sd0             # or -R -r sd0 <file>
@@ -1436,7 +1443,7 @@ mount -t cd9660 -r /dev/cd0a /mnt
 Measured in the emulator, whose devices answer at once (so this is
 the machine's own cost): a command costs about 20 ms of CPU time
 whatever it moves, and `MAXPHYS` is 16 KB, so the raw disk reads at
-about 300 KB/s and writes at about 190 KB/s in 16 KB pieces. The
+about 300 KB/s and writes at about 240 KB/s in 16 KB pieces. The
 kernel grew by 103 KB (53C90A driver, SCSI layer, `sd`, `st`, `cd`,
 ISO 9660).
 
@@ -1570,8 +1577,8 @@ sys/arch/cmmc68/
     pit.c             MC68230 PI/T: system clock at hz, timecounter
     clock.c           cpu_initclocks() (PI/T or MC68681), delay(),
                       boot-time entropy seed
-    mainbus.c         Finds the cards (three at fixed addresses, the rest
-                      by identifier), attaches via config_search
+    mainbus.c         Finds the cards by their identifiers, attaches via
+                      config_search
     fpu_periph.c      MC68881/2 as a peripheral: per-LWP state, lazy ownership
     snd.c             NES sound card: mmap of its register page (/dev/snd0)
     fdc.c             Floppy card (WD2793) and 8" drives: fdc0, fd0...
@@ -1586,13 +1593,14 @@ sys/arch/cmmc68/
     atomic_68010.s    68010 atomic_* operations (uniprocessor)
   conf/
     CMMC68            Kernel config
-    kern.ldscript     Kernel link (text at 0xB00000, data page aligned,
+    kern.ldscript     Kernel link (text at 0x010000, data page aligned,
                       .eh_frame discarded)
   fp882/              libfp882: user-mode MC68881/2 library (bare metal and
                       NetBSD), self-test and bare-metal example
   stand/
     boot/boot.S       MRAM bootloader (cpp'd, includes cmmc68_mem.h)
     mkmram.py         MRAM image builder
+    mkdisk.py         SCSI disk image builder (boot image, label, root, swap)
   test/               Kernel self-tests, device and load tests against the
                       emulator, performance suite (README.md, PERFORMANCE.md)
 distrib/cmmc68/initrd/, distrib/cmmc68/rootfs/

@@ -32,7 +32,7 @@ if not pty:
     sys.exit(1)
 
 fd = os.open(pty, os.O_RDWR | os.O_NOCTTY)
-tty.setraw(fd)
+tty.setraw(fd, termios.TCSANOW)
 # BOOTKEY: a key for the bootloader's menu, sent before the menu is up:
 # the emulator runs faster than real time, so a key sent when the prompt
 # has been seen arrives after the menu's wait is over.

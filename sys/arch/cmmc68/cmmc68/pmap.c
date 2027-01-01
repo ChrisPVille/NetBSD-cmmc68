@@ -47,7 +47,9 @@
  *
  * The window
  * ----------
- * The control register cannot be read; pmap_window_ctx mirrors it.  At
+ * pmap_window_ctx is the pmap's copy of the control register (the
+ * register reads back, but the copy and the order it is written in are
+ * what pmap_ctx_load() relies on).  At
  * rest it holds the context of the process that is running, because
  * that is what user cycles and moves use.  Code that wants another
  * table points the register at it and puts it back (pmap_window(),
@@ -508,7 +510,7 @@ pmap_fpu_grant(void)
 	if (pmap_fpu_ctx != pmap_cur_ctx) {
 		pmap_fpu_revoke();
 		(void)pmap_ctx_pte_update(pmap_cur_ctx, CMMC68_FPU_UVPN, 0,
-		    pmap_mkpte(CMMC68_FPU_PA, VM_PROT_READ | VM_PROT_WRITE,
+		    pmap_mkpte(fpu_pa, VM_PROT_READ | VM_PROT_WRITE,
 		    true));
 		pmap_fpu_ctx = pmap_cur_ctx;
 	}

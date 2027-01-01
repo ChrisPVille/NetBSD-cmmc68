@@ -31,6 +31,7 @@ all of the emulator's RAM.
 Environment: SIM (emulator binary), BALLAST_KB (3072), MEM_KB (128),
 SLOW_S (120), MAXUSERS (12), VERBOSE=1 (echo both consoles).
 """
+import termios
 import os, re, select, subprocess, sys, time, tty
 
 BALLAST_KB = int(os.environ.get("BALLAST_KB", "3072"))
@@ -68,7 +69,7 @@ class Machine:
         self.buf = {}
         for ch, path in ptys.items():
             self.fd[ch] = os.open(path, os.O_RDWR | os.O_NOCTTY)
-            tty.setraw(self.fd[ch])
+            tty.setraw(self.fd[ch], termios.TCSANOW)
             self.buf[ch] = b""
         self.seq = 0
         self.kernel = []        # kernel messages seen on the console

@@ -16,6 +16,7 @@ reads at offset 0x030, which must be the file's less the 512-byte header.
 Environment: SIM (emulator binary), MONITOR (monitor.bin), VERBOSE=1.
 About 20 seconds.
 """
+import termios
 import os, re, select, subprocess, sys, time, tty
 
 EMU = os.path.expanduser("~/git/cmmc-68/emu/cmmc-68")
@@ -55,7 +56,7 @@ def main():
                 if m and key not in fds:
                     fds[key] = os.open(m.group(1).decode(),
                                        os.O_RDWR | os.O_NOCTTY)
-                    tty.setraw(fds[key])
+                    tty.setraw(fds[key], termios.TCSANOW)
         if len(fds) < 2:
             sys.exit("no PTYs from the emulator:\n"
                      + out.decode(errors="replace"))

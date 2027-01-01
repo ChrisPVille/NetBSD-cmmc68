@@ -33,6 +33,7 @@ static void pit_attach(device_t, device_t, void *);
 CFATTACH_DECL_NEW(pit, 0,
     pit_match, pit_attach, NULL, NULL);
 
+static volatile uint8_t *pit_regs;	/* the card, wherever its jumpers put it */
 int pit_present;		/* set by pit_attach, checked by cpu_initclocks */
 
 static u_int pit_get_timecount(struct timecounter *);
@@ -58,9 +59,11 @@ pit_match(device_t parent, cfdata_t cf, void *aux)
 static void
 pit_attach(device_t parent, device_t self, void *aux)
 {
-	volatile uint8_t *pit = PIT_REGS;
+	struct mainbus_attach_args *ma = aux;
+	volatile uint8_t *pit;
 	extern char intrhand_autovec[];
 
+	pit = pit_regs = (volatile uint8_t *)ma->ma_pa;
 	pit_present = 1;
 
 	/* Set Timer Interrupt Vector Register */
@@ -86,7 +89,7 @@ pit_attach(device_t parent, device_t self, void *aux)
 void
 pit_timer_start(void)
 {
-	volatile uint8_t *pit = PIT_REGS;
+	volatile uint8_t *pit = pit_regs;
 	const uint32_t preload = PIT_PRELOAD(hz);
 
 	/* pit_get_timecount() reads the low two counter bytes only */
@@ -120,7 +123,7 @@ pit_timer_start(void)
 static u_int
 pit_get_timecount(struct timecounter *tc)
 {
-	volatile uint8_t *pit = PIT_REGS;
+	volatile uint8_t *pit = pit_regs;
 	uint32_t count, left;
 	uint8_t mid, low;
 	bool zds;
@@ -194,7 +197,7 @@ pit_get_timecount(struct timecounter *tc)
 void
 pit_timer_intr(struct clockframe *cf)
 {
-	volatile uint8_t *pit = PIT_REGS;
+	volatile uint8_t *pit = pit_regs;
 
 	/* Clear zero detect status (write 1 to clear) */
 	pit[PIT_TSR] = TSR_ZDS;

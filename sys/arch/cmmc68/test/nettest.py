@@ -24,6 +24,7 @@ Exit status 0 means every step passed.
 Environment: SIM (emulator binary), VERBOSE=1 (echo the console and
 the traffic on the line).
 """
+import termios
 import os, re, select, struct, subprocess, sys, time, tty
 
 VERBOSE = os.environ.get("VERBOSE")
@@ -248,7 +249,7 @@ class Machine:
                 if name not in fds:
                     fds[name] = os.open(path.decode(),
                                         os.O_RDWR | os.O_NOCTTY)
-                    tty.setraw(fds[name])
+                    tty.setraw(fds[name], termios.TCSANOW)
         if b"DUART Channel A" not in fds or b"DUART Channel B" not in fds:
             self.p.kill()
             sys.exit("no PTYs from the emulator:\n"
@@ -333,7 +334,7 @@ class Machine:
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    m = Machine(sys.argv[1])
+    m = Machine(sys.argv[1], os.environ.get("SIMARGS", "").split())
     peer = m.peer
     dev = "/dev/" + m.line
     results = []

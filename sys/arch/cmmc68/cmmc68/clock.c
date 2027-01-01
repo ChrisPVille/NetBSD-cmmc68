@@ -102,7 +102,7 @@ cmmc68_seed_entropy(void)
 	seed[1] = (uint32_t)kernel_data_pa ^ cmmc68_image_pa;
 	seed[2] = physmem;
 	seed[3] = hz;
-	seed[4] = (uint32_t)DUART_REGS[DU_SRA];  /* DUART state */
+	seed[4] = (uint32_t)cmmc68_cons_regs[DU_SRA];  /* DUART state */
 	seed[5] = (uint32_t)curcpu();
 	seed[6] = (uint32_t)&boot_rndsource;	/* BSS address */
 	seed[7] = 0xCCCC6810;			/* platform tag */

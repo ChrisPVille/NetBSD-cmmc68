@@ -144,6 +144,13 @@ COPY	${NETBSDSRCDIR}/etc/etc.cmmc68/ttys	etc/ttys
 COPY	${CURDIR}/../common/motd				etc/motd
 COPY	${CURDIR}/../common/remote			etc/remote
 COPY	${CURDIR}/../common/ppp.options			etc/ppp/options
+# Time zones: a handful of the 1.9 MB database (the disk root has all
+# of it), 4 KB together.  TZ=Europe/Berlin and the like then work.
+COPY	${DESTDIR}/usr/share/zoneinfo/UTC		usr/share/zoneinfo/UTC
+COPY	${DESTDIR}/usr/share/zoneinfo/America/New_York	usr/share/zoneinfo/America/New_York
+COPY	${DESTDIR}/usr/share/zoneinfo/Asia/Tokyo	usr/share/zoneinfo/Asia/Tokyo
+COPY	${DESTDIR}/usr/share/zoneinfo/Australia/Sydney	usr/share/zoneinfo/Australia/Sydney
+COPY	${DESTDIR}/usr/share/zoneinfo/Europe/Berlin	usr/share/zoneinfo/Europe/Berlin
 # fdformat -t
 COPY	${CURDIR}/../common/floppytab			etc/floppytab
 # make(1) needs its system rules

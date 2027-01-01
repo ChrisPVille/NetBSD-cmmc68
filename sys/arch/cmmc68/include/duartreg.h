@@ -5,9 +5,9 @@
  * register definitions for CMMC68.
  *
  * Active on LDS (odd bytes): register N is at base + N*2 + 1.
- * The DUART is at physical address 0xFD9000 on CMMC68.  Jumper J4 of
- * the serial card can move a further card, but the kernel looks for
- * one card only until cards are found by their identifiers.
+ * A serial card is in any 4 KB slot and is found by its identifier
+ * (cmmc68/mainbus.c); the first, by rising address, is duart0 and has
+ * the console.
  *
  * Read/Write aliasing: same offset may have different functions
  * depending on read vs. write.
@@ -15,9 +15,6 @@
 
 #ifndef _CMMC68_DUARTREG_H_
 #define _CMMC68_DUARTREG_H_
-
-#define DUART_BASE	0xFD9000
-#define DUART_REGS	((volatile uint8_t *)DUART_BASE)
 
 /*
  * Register offsets (odd byte offsets from base).
@@ -149,7 +146,7 @@
  * supplies its own vector.
  */
 #define DUART_VEC	0x58
-#define DUART_NUNITS	4	/* one per address the jumpers select */
+#define DUART_NUNITS	4	/* serial cards: as many vectors */
 
 /* RX ring buffer size (must be power of 2) */
 #define DUART_RING_SIZE	256

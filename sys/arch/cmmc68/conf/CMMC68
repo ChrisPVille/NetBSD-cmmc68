@@ -27,7 +27,7 @@ makeoptions	DEBUG="-g"		# netbsd.gdb: full DWARF for external
 maxusers	2
 
 # Process limit.  The pmap does not cap it (user page tables live in the
-# 127 MMU contexts, taken from a process that is not running when there
+# 126 MMU contexts, taken from a process that is not running when there
 # are more processes than that); the kmem arena and RAM do.  A process
 # costs 10-16 KB of kmem plus an 8 KB u-area: 250 of them fit the 5 MB
 # arena (include/param.h) twice over.  This is the most there can be;
@@ -41,8 +41,8 @@ no options	AIO			# POSIX async I/O
 no options	MQUEUE			# POSIX message queues
 no options	COREDUMP		# Core dumps impractical on 8MB
 no options	COMPAT_UTILS		# No compat needed
-# There is no disk to swap to.  Swap encryption is the only thing that
-# brings AES into this kernel (about 20 KB).  VMSWAP itself stays: the
+# Swap (on a SCSI disk) is not encrypted: swap encryption is the only
+# thing that brings AES into this kernel (about 20 KB).  VMSWAP itself stays: the
 # MI code does not compile without it.
 no options	VMSWAP_ENCRYPTION
 no options	VMSWAP_DEFAULT_PLAINTEXT
@@ -97,20 +97,20 @@ file-system	CD9660		# CD-ROMs (ISO 9660, Rock Ridge)
 # Mainbus (system bus)
 mainbus0	at root
 
-# MC68230 PI/T (timer + parallel port)
+# MC68230 PI/T (timer + parallel port; optional, found by identifier)
 pit0		at mainbus0
 
-# MC68681 DUART (dual serial).  duart0 is the console's card; further
-# cards are found at the other addresses their jumper selects.
+# MC68681 DUART (dual serial).  duart0, the first by rising address, is
+# the console's card; up to four are found, by their identifiers.
 duart*		at mainbus0
 
-# MC68882 FPU card (optional; probed)
+# MC68882 FPU card (optional; found by identifier)
 fpu0		at mainbus0
 
-# NES sound card (optional; probed)
+# NES sound card (optional; found by identifier)
 snd0		at mainbus0
 
-# Floppy disk controller card (optional; probed) and its 8" drives.
+# Floppy disk controller card (optional; found by identifier) and its 8" drives.
 # Each drive listed costs the boot up to 0.4 s when it is not there.
 # fdc flags: 0x01 jumper J9 set 2-3 (LOW CURRENT from the driver); 0x02
 # the card's DMA link (J10) is not cabled to the DMA card; 0x30 the port
@@ -138,8 +138,9 @@ le*		at mainbus0 flags 0x20
 # SCSI card (optional): NCR 53C90A, single-ended SCSI-2, the card is ID 7.
 # esp flags, low byte: 0x01 every byte by the CPU, not by the DMA card;
 # 0x02 the card's DMA link (J10) is cabled to the port of the DMA card
-# in bits 4-5, not to port 1; 0x04 data out by single-address DMA (only
-# with memory cards that drive one byte lane in a byte read).  The rest
+# in bits 4-5, not to port 1.  (Data by DMA is single address in both
+# directions: the memory cards must drive one byte lane in a byte read.)
+# The rest
 # is the chip driver's: 0x0000ff00 no synchronous transfers with the
 # target of that bit, 0x00ff0000 no disconnection.
 esp0		at mainbus0
@@ -160,7 +161,7 @@ pseudo-device	pty		# Pseudo ttys
 options		PIPE_SOCKETPAIR
 
 # Root configuration
-# No dump device: there is no disk, and no "dumps on md0b" at boot.
+# No dump device (no "dumps on md0b" at boot): crash dumps are not supported.
 config		netbsd root on ? type ? dumps on none
 
 # Make options

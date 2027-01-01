@@ -39,6 +39,7 @@ Exit status 0 means every step passed.
 Environment: SIM (emulator binary), VERBOSE=1 (echo the console),
 FDARGS (more emulator options, for example "-fdload 35").
 """
+import termios
 import os, re, select, subprocess, sys, tempfile, time, tty
 
 VERBOSE = os.environ.get("VERBOSE")
@@ -76,7 +77,7 @@ class Machine:
             sys.exit("no console PTY from the emulator:\n"
                      + open(log, errors="replace").read())
         self.cons = os.open(path, os.O_RDWR | os.O_NOCTTY)
-        tty.setraw(self.cons)
+        tty.setraw(self.cons, termios.TCSANOW)
         self.buf = b""
         self.seq = 0
 

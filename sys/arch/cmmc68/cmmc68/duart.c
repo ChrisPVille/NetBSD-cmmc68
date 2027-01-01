@@ -245,24 +245,14 @@ duart_setup(struct duart_softc *sc, int unit)
 /* ------------------------------------------------------------------ */
 
 /*
- * The first card is where the bootloader and the console expect it.
- * At the other addresses the card's jumpers can select, make sure that
- * what answers is a DUART: its interrupt vector register reads back
- * what was written.
+ * mainbus has read the card's identifier.  The first card, by rising
+ * address, is duart0 and has the console: the bootloader and
+ * consinit() find it the same way.
  */
 static int
 duart_match(device_t parent, cfdata_t cf, void *aux)
 {
-	struct mainbus_attach_args *ma = aux;
-	volatile uint8_t *du = (volatile uint8_t *)ma->ma_pa;
-
-	if (ma->ma_pa == CMMC68_DUART_PA)
-		return 1;
-	du[DU_IVR] = 0x55;
-	if (du[DU_IVR] != 0x55)
-		return 0;
-	du[DU_IVR] = 0xaa;
-	return du[DU_IVR] == 0xaa;
+	return 1;
 }
 
 static void

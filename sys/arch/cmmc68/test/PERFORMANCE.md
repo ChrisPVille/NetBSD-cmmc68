@@ -237,7 +237,7 @@ instructions costs ~300–450 cycles per FPU instruction with a lean
 assembly handler, or ~4K through `trap()`, and needs a hard-float
 userland build.
 
-## Device data with and without the DMA card (2026-12-23)
+## Device data with and without the DMA card (2027-01-01)
 
 The DMA card is optional. Every driver that uses it works without it:
 the floppy and SCSI cards move their data by the CPU (programmed
@@ -257,47 +257,58 @@ seek and no rotation there, a tape no tape, and only the floppy drive
 keeps real time. So for SCSI they are the machine's side alone, the
 most it could do with a device that is never the limit. The emulator
 also moves DMA data in no time; the column "on the bus" adds the
-MC68450's bus cycles from the data sheets (0.5 us a byte single
-address, 1.0 us dual address, at 8 MHz with no wait states; in burst
+MC68450's bus cycles from the data sheets (0.5 us a byte, single
+address in both directions, at 8 MHz with no wait states; in burst
 mode the CPU stands still that long). Measure on hardware when there
 is some, with the tool below, and replace this table.
 
 Measured with `iobench` (below): raw device, 4 MB for the SCSI disk
 and CD-ROM, 2 MB for the tape, 0.5 MB for the floppy disk. KB is 1024
-bytes. "CPU left" is the idle share of the run.
+bytes. "CPU left" is the idle share of the run. Taken again on
+2027-01-01, when data out became single address like data in (the
+memory cards drive one byte lane in a byte read now, `hw/TODO.md`
+SYS-8, and so do the emulator's); the figures of 2026-12-23, with
+data out dual address and a kernel a week older, are in the last
+column for the rows that the change is about.
 
-| Transfer | Without the DMA card | CPU left | With it, emulator | With it, on the bus | CPU left |
-|---|---:|---:|---:|---:|---:|
-| SCSI disk, read, 16 KB a command | 62 KB/s | 0% | 266 KB/s | 234 KB/s | 0% |
-| SCSI disk, write, 16 KB | 54 KB/s | 0% | 172 KB/s | 146 KB/s | 0% |
-| SCSI disk, read, 512 bytes | 11.2 KB/s | 0% | 12.6 KB/s | 12.5 KB/s | 0% |
-| SCSI disk, write, 512 bytes | 10.8 KB/s | 0% | 12.0 KB/s | 11.9 KB/s | 0% |
-| SCSI CD-ROM, read, 16 KB | 63 KB/s | 0% | 266 KB/s | 234 KB/s | 0% |
-| SCSI tape, write, 10 KB records | 49 KB/s | 0% | 126 KB/s | 112 KB/s | 0% |
-| SCSI tape, read, 10 KB records | 57 KB/s | 0% | 185 KB/s | 169 KB/s | 0% |
-| Floppy disk (8" DSDD, 26 x 256), read, a track a call | 12.9 KB/s | 0% | 19.5 KB/s | 19.5 KB/s | 91% (about 88%) |
-| Floppy disk, write, a track a call | 12.9 KB/s | 0% | 19.5 KB/s | 19.5 KB/s | 88% (about 82%) |
-| Floppy disk, read, one sector a call | 1.4 KB/s | 0% | 1.4 KB/s | 1.4 KB/s | 86% |
-| Ethernet, TCP in (700 KB) | 46 KB/s | | 46 KB/s | 46 KB/s | |
-| Ethernet, TCP out | 46 KB/s | | 46 KB/s | 46 KB/s | |
+| Transfer | Without the DMA card | CPU left | With it, emulator | With it, on the bus | CPU left | On the bus, 2026-12-23 |
+|---|---:|---:|---:|---:|---:|---:|
+| SCSI disk, read, 16 KB a command | 68 KB/s | 0% | 307 KB/s | 266 KB/s | 0% | 234 KB/s |
+| SCSI disk, write, 16 KB | 60 KB/s | 0% | 240 KB/s | 214 KB/s | 0% | 146 KB/s |
+| SCSI disk, read, 512 bytes | 13.6 KB/s | 0% | 15.5 KB/s | 15.4 KB/s | 0% | 12.5 KB/s |
+| SCSI disk, write, 512 bytes | 12.9 KB/s | 0% | 15.0 KB/s | 14.9 KB/s | 0% | 11.9 KB/s |
+| SCSI CD-ROM, read, 16 KB | 67 KB/s | 0% | 310 KB/s | 268 KB/s | 0% | 234 KB/s |
+| SCSI tape, write, 10 KB records | 56 KB/s | 0% | 189 KB/s | 172 KB/s | 0% | 112 KB/s |
+| SCSI tape, read, 10 KB records | 63 KB/s | 0% | 232 KB/s | 208 KB/s | 0% | 169 KB/s |
+| Floppy disk (8" DSDD, 26 x 256), read, a track a call | 12.9 KB/s | 0% | 19.5 KB/s | 19.5 KB/s | 89% (about 86%) | |
+| Floppy disk, write, a track a call | 12.9 KB/s | 0% | 19.6 KB/s | 19.6 KB/s | 89% (about 81%) | |
+| Floppy disk, read, one sector a call | 1.4 KB/s | 0% | 1.4 KB/s | 1.4 KB/s | 88% | |
+| Ethernet, TCP in (700 KB) | 53 KB/s | | 53 KB/s | 53 KB/s | | |
+| Ethernet, TCP out | 50 KB/s | | 50 KB/s | 50 KB/s | | |
+
+What single address did for data out is the write rows against the
+read rows: a disk write went from 146 to 214 KB/s on the bus and a
+tape write from 112 to 172. The reads, which were single address
+before, gained a seventh (234 to 266 KB/s) and the rows without the
+card a tenth: that much is not the DMA card's doing but the kernel's,
+which is a week newer; which of its changes it was has not been
+looked for.
 
 What the table says:
 
 - **SCSI, large transfers: four times the rate.** By the CPU a byte
   costs a loop of about 100 clocks (read STATUS, test, move, count);
-  by DMA nothing, or one or two bus cycles. What is left with DMA is
+  by DMA one bus cycle. What is left with DMA is
   the cost of a command, about 20 ms whatever it moves (five
   interrupts and the SCSI layer), and the 16 KB limit of one command
-  (`MAXPHYS`): 16 KB in 62 ms. Writes are slower than reads by the
-  second bus cycle (dual address until the memory cards are fixed,
-  `hw/TODO.md` SYS-8; single address would give about 158 KB/s) and
-  by the copy into the kernel.
+  (`MAXPHYS`): 16 KB in 53 ms. Writes are still slower than reads
+  (68 ms), though no longer by a second bus cycle; where the rest
+  goes has not been measured.
 - **SCSI, single sectors: no difference worth having.** 512 bytes are
   4 ms by the CPU against 80 ms for the command.
 - **SCSI never leaves the CPU idle in the emulator**, with or without
   DMA, because the device is never waited for. With a real disk the
-  DMA card's transfers are bursts of 16 KB at most (8 ms single
-  address, 16 ms dual address) and the time the disk takes is idle
+  DMA card's transfers are bursts of 16 KB at most (8 ms) and the time the disk takes is idle
   either way. By the CPU the data phase runs with disk interrupts
   off, 0.2 s for 16 KB.
 - **Floppy disk: half as fast again and the CPU back.** The disk
@@ -309,11 +320,12 @@ What the table says:
   nothing else runs and serial input is lost; with DMA the process
   sleeps and nine tenths of the machine are free. (The figures in
   brackets take the MC68450's cycles off: 0.5 us of every 16 us a
-  byte for a read, 1.0 us for a write.)
+  byte for a read and about 1.3 us for a write, whose cycle the card
+  holds until the WD2793 has the byte.)
 - **Ethernet: none.** TCP at this rate is the protocol code and the
   checksum, not the copy between the card's window and the mbufs:
   a 1500 byte frame is about 1 ms by the CPU and 0.75 ms by the DMA
-  card, against 30 ms a frame for everything else. (The peer here is
+  card, against 28 ms a frame for everything else. (The peer here is
   a script on the host; "Ethernet test" in `README.md` has what that
   does to the figures.)
 
@@ -816,6 +828,8 @@ Where the time is:
   memory cards fixed, `flags 0x04` on `esp0` makes data out single
   address too and the save loses about 1,600,000 cycles. The CPU does
   nothing meanwhile, interrupts included: a 16 KB write is 29 ms.
+  (Since 2027-01-01 data out is single address and there is no flag;
+  this table has not been taken again.)
 - **The data is written during `write()`, not at `fsync`.** FFS starts
   the write of each `MAXPHYS` (16 KB) as the file passes it, so
   `fsync` finds only the last block, the indirect block and the inode.
