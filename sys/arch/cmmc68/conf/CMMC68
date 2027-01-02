@@ -61,17 +61,10 @@ options 	RND_NO_COLLECT_DEVICES	# no entropy samples from disks etc. (kern_entro
 # from the RAM found: a 64th of it, between 128 KB and 2 MB.
 
 # Console options
-# Clock tick rate.  Each tick costs ~12K cycles (1.5 ms at 8 MHz) in the
-# MI timecounter, callout and scheduler code, 7.5% of the CPU at 50 Hz.
+# Clock tick rate.  Each tick costs ~17.6K cycles (2.2 ms at 8 MHz) in
+# the MI timecounter, callout and scheduler code, 11% of the CPU at 50 Hz.
 # Timers and sleeps round to 20 ms.
 options 	HZ=50
-
-# Clock ticks between timecounter updates (tc_windup()), 100 ms.  The
-# update costs ~6K cycles and with the PI/T as the timecounter the
-# precise time does not depend on it: clock_gettime() and gettimeofday()
-# read the counter.  Only the cached time (file timestamps, time_second)
-# is up to 100 ms old instead of 20.
-options 	TC_TICK=5
 
 options 	CONSPEED=38400	# Console speed (CMMC68_CONS_BAUD)
 

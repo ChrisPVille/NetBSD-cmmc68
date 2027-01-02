@@ -1040,7 +1040,7 @@ The scheduler is NetBSD's 4BSD one. Its round among equal processes is
 at its second, so one that computes keeps the processor for 100 to
 200 ms when others wait; that is in `sys/kern/sched_4bsd.c`, not a
 setting of the port. A trial kernel with the M2 scheduler (`no options
-SCHED_4BSD`, `options SCHED_M2`, `HZ=100`, `TC_TICK=10`), whose time slices are sysctls (`kern.sched.mints` 20 ms and
+SCHED_4BSD`, `options SCHED_M2`, `HZ=100`), whose time slices are sysctls (`kern.sched.mints` 20 ms and
 `kern.sched.maxts` 150 ms as it comes), was built and measured on
 2027-01-02. M2 refuses less than 100 Hz, so its clock was 100 Hz, and
 the shell workloads of `perf.py system` took 2 to 4.5 % longer on it.
@@ -1113,14 +1113,18 @@ Everything else is the same; the device tests pass on the emulator
 with `-pit none` (`test/README.md`). The cost of a tick is the same
 within the suite's resolution (`clock_tick` 15,519 against 15,588).
 
-The timecounter update (`tc_windup()`, ~6K cycles) runs every fifth
-tick (`options TC_TICK=5`). The precise time does not depend on it;
-only the cached time that file timestamps and `time_second` use is up
-to 100 ms old instead of 20.
+The timecounter update (`tc_windup()`, ~4.3K cycles) runs every
+tick, as NetBSD has it. From 2026-12-19 to 2027-01-02 it ran every
+fifth (an `options TC_TICK=5` of the port's, with a hook in
+`sys/kern/kern_tc.c`), which left the kernel's cached time up to
+100 ms old, and `poll()` and `select()` count the time they have
+waited by the cached time: one wait in 25 ended up to 100 ms early
+(a 200 ms wait after 126 ms; `test/polltest.c`). The option and the
+hook are gone.
 
-At 8 MHz the clock tick is the main fixed cost: ~12K cycles (1.5 ms)
-in the MI timecounter, callout and scheduler code, 7.5% of the CPU at
-50 Hz. About 3K of that are the protocol timers (`pffasttimo`,
+At 8 MHz the clock tick is the main fixed cost: ~17.6K cycles
+(2.2 ms) in the MI timecounter, callout and scheduler code, 11% of
+the CPU at 50 Hz. About 3K of that are the protocol timers (`pffasttimo`,
 `pfslowtimo`: seven soft interrupts a second, each two context
 switches).
 
@@ -1742,7 +1746,6 @@ small and unlikely to conflict.
 | `sys/kern/kern_entropy.c` | `RND_NO_COLLECT_DEVICES` (`options` in the config): `rnd_attach_source()` attaches every source but those of type unknown (seeds, `/dev/random`) and hardware generators with collection off, as upstream does for network devices. | Optional (speed): a sample per disk transfer meant a Keccak permutation (36 ms) every dozen transfers and, once a minute, gathering them and reseeding every generator (320 ms), for samples that are credited no entropy. 1.8% of kernel time under file system work, 0.07% without. `rndctl -c` turns a source on again. |
 | `usr.bin/wall/wall.c` | `wall -n`, which is how `shutdown(8)` sends its message, no longer warns that the sender's terminal has write permission off. | Optional: `getty` leaves a terminal at mode 0600, so every shutdown from the console printed `wall: You have write permission turned off; no reply possible` about a message nobody answers. |
 | `sys/kern/kern_physio.c` | `physio()` looks again for a piece that ended short after it has waited for the pieces under way, before it starts the next. | A raw read longer than `MAXPHYS` goes in pieces. From a tape, a record shorter than the first piece ended that piece short, and the next piece was started all the same and read the next record into the same `read()`: `tar` reads 32256 bytes to find a tape's record length, 16 KB is `MAXPHYS` here, and it took two 10 KB records for one of 20 KB and lost its place. With 64 KB of `MAXPHYS` no program asks for more than one piece, which is why other ports don't see it. |
-| `sys/kern/kern_tc.c` | `TC_TICK` (set by `options TC_TICK=5` in the config) overrides the number of clock ticks between `tc_windup()` calls, which is otherwise 1 below 1000 Hz. Three lines. | Optional (speed): 5.5K cycles per tick, a quarter of the clock's cost. |
 | `sys/kern/sched_4bsd.c` | `sched_tick()` does not ask a process that used up its time slice to yield when there is one CPU and nothing else is runnable; the yield only switched to the same process again. No change with more than one CPU. | Optional (speed). |
 
 ### Reverted
