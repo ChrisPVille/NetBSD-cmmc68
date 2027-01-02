@@ -6,3 +6,7 @@
 d1|ttyd1:dv=/dev/ttyd1:br#38400:pa=none:dc:
 d2|ttyd2:dv=/dev/ttyd2:br#38400:pa=none:dc:
 d3|ttyd3:dv=/dev/ttyd3:br#38400:pa=none:dc:
+d4|ttyd4:dv=/dev/ttyd4:br#38400:pa=none:dc:
+d5|ttyd5:dv=/dev/ttyd5:br#38400:pa=none:dc:
+d6|ttyd6:dv=/dev/ttyd6:br#38400:pa=none:dc:
+d7|ttyd7:dv=/dev/ttyd7:br#38400:pa=none:dc:

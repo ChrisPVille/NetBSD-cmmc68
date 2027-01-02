@@ -245,7 +245,7 @@ class Machine:
             if r:
                 out += os.read(self.p.stdout.fileno(), 4096)
             for name, path in re.findall(
-                    rb"(DUART2? Channel [AB]) PTY: (/dev/pts/\d+)", out):
+                    rb"(DUART[234]? Channel [AB]) PTY: (/dev/pts/\d+)", out):
                 if name not in fds:
                     fds[name] = os.open(path.decode(),
                                         os.O_RDWR | os.O_NOCTTY)
@@ -255,9 +255,16 @@ class Machine:
             sys.exit("no PTYs from the emulator:\n"
                      + out.decode(errors="replace"))
         self.cons = fds[b"DUART Channel A"]
-        if b"DUART2 Channel A" in fds:
-            self.line = "ttyd2"
-            self.peer = Peer(fds[b"DUART2 Channel A"])
+        # The line under test: channel A of the last serial card (the
+        # emulator's -duart2, -duart3, -duart4; units go by rising
+        # address, which is that order unless -slot moves a card), or
+        # the first card's channel B when there is no other card.
+        self.fds = fds
+        cards = [c for c in (b"DUART", b"DUART2", b"DUART3", b"DUART4")
+                 if c + b" Channel A" in fds]
+        if len(cards) > 1:
+            self.line = "ttyd%d" % (2 * (len(cards) - 1))
+            self.peer = Peer(fds[cards[-1] + b" Channel A"])
         else:
             self.line = "ttyd1"
             self.peer = Peer(fds[b"DUART Channel B"])

@@ -767,6 +767,13 @@ programs but as much of NetBSD as the machine can run, read-write,
 with swap. 583 MB, of which 493 MB are used, 11,100 files and 673
 programs.
 
+The root is mounted `noatime,nodevmtime` (`/etc/fstab`). `/dev` is on
+it, and without `nodevmtime` every line written to a terminal leaves
+that terminal's node to be written at the next 30 s sync: 5 to 6 disk
+writes in two minutes of a line a second, none with it (2027-01-02).
+A small write is about 30 ms in which no process runs ("Device data
+with and without the DMA card" in `test/PERFORMANCE.md`).
+
 ```bash
 nbmake-cmmc68 -C distrib/cmmc68/extra fetch     # once: sc, dma, popa3d, lrzsz
 nbmake-cmmc68 -C distrib/cmmc68/disk            # root.fs and report.txt
@@ -865,8 +872,9 @@ slot by its identifier byte. The first card, by rising address, is
 `duart0` and has the console (`ttyd0`, the same line as
 `/dev/console`) and `ttyd1`, where `/etc/ttys` runs a second login;
 the bootloader finds its console the same way, so the two agree. A
-second card is `duart1` with `ttyd2` and `ttyd3` (the images have the
-device nodes), and so on up to four cards, one interrupt vector each.
+second card is `duart1` with `ttyd2` and `ttyd3`, and so on up to four
+cards, one interrupt vector each. The roots have the device nodes to
+`ttyd7`, and `/etc/remote` a `tip` entry for each (`tip d4`).
 A card from before it had an identifier is not found.
 
 When there is no PI/T card the first serial card's counter/timer is
@@ -1026,6 +1034,24 @@ over TCP, IP, the socket layer, the scheduler and the locks, about
 clocks for a word moved to or from the window.)
 
 ## Clock and Performance
+
+The scheduler is NetBSD's 4BSD one. Its round among equal processes is
+`hz / 10` ticks, 100 ms at any `hz`, and a process is asked to yield
+at its second, so one that computes keeps the processor for 100 to
+200 ms when others wait; that is in `sys/kern/sched_4bsd.c`, not a
+setting of the port. A trial kernel with the M2 scheduler (`no options
+SCHED_4BSD`, `options SCHED_M2`, `HZ=100`, `TC_TICK=10`), whose time slices are sysctls (`kern.sched.mints` 20 ms and
+`kern.sched.maxts` 150 ms as it comes), was built and measured on
+2027-01-02. M2 refuses less than 100 Hz, so its clock was 100 Hz, and
+the shell workloads of `perf.py system` took 2 to 4.5 % longer on it.
+The trial went against it: in the GUS
+project's four-user typing test (128 runs a setting, 2027-01-02) the
+95th percentile of a key fell from 145 to 133 ms at best
+(`maxts=100`), but a session typing while another computed without
+pause waited 4.2 to 4.9 s where it waits 1.6 s with 4BSD (longest key
+14 to 16 s against 3.7 s), an answer every 4 s took 157 ms against
+69, and the kernel's share at rest rose from 8.4 to 11 %. The trial
+changed scheduler and clock rate together; they were not separated.
 
 The clock is the PI/T card's timer when that card is fitted, and the
 counter/timer of the first serial card's MC68681 when it is not
