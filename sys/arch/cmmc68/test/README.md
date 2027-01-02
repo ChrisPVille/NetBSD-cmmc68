@@ -1,5 +1,25 @@
 # cmmc68 kernel test harness
 
+## All of it at once
+
+```sh
+./runall.py -b          # build the unit test images, then run everything
+./runall.py             # the same with the unit test images as they are
+./runall.py -k fdtest,scsitest
+```
+
+`runall.py` starts every unit test below (as init, through
+`emu_run.py`) and every test of the full image at the same time and
+prints a line for each as it ends, then `RESULT: PASS` or the names
+that failed; the exit status says the same. Each test is one emulator
+and one host thread, so the whole takes as long as the longest:
+5 minutes (`pagetest.py`), against 11.5 minutes one after the other
+(2027-01-02, 21 tests). `-b` builds the unit tests in the build
+container (`BUILDING.md`); they carry the kernel, so build them again
+after every kernel build. `perf.py` is not part of it: it measures and
+has no verdict.
+
+
 These are freestanding tests that run as `/sbin/init`, plus a script that
 drives the emulator. They test the kernel without depending on libc or
 the userland ABI. Every test reports its result through its exit code,
